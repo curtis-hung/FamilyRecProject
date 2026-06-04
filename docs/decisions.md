@@ -1,0 +1,269 @@
+# Decision Log
+
+Running log of meaningful decisions and their reasoning. Newest entries at the top. Superseded decisions are kept (not deleted) and clearly marked. Consult this log before re-opening settled questions.
+
+---
+
+## 2026-06-04 — Category lifecycle: cascade-delete + bulk-reassign as first-class affordances
+
+**Decision:** The Categories panel exposes three distinct ways to remove or relocate transactions tagged with a category:
+
+1. **Deactivate.** Reversible. Row stays in the DB and on every transaction tagged with it; only the inline-edit dropdown filters it out. Used when the category isn't in active use but its history should still display under that name.
+2. **Bulk reassign** (`POST /api/categories/{from}/reassign-to/{to}`). Available on every row that has transactions, **including the sentinel `Uncategorized`**. Moves all tagged transactions from one category to another in one atomic update. This is the "press a button to recategorize every blank cell at once" affordance.
+3. **Delete.** By default, blocked if any transaction still references the category (returns 409 with the count). Pass `?cascade=true` (exposed in the panel's confirm dialog) to also delete the tagged transactions. Sentinels are never deletable, cascade or not.
+
+Every category in the list response now carries a `transaction_count` so the panel can show "N tagged" inline and decide which affordances to expose per row.
+
+**Reasoning:** The original design required the operator to reassign-then-delete in two manual steps, which is friction without much safety benefit (the cascade is destructive but recoverable — deleted transactions can be re-imported from CSV because the dedupe slot is freed). Exposing cascade behind an explicit confirm gives the operator a one-button "I want this gone" path while still preserving the default "safe" behavior. Bulk reassign generalizes the "empty Uncategorized into a real category" use case: the same mechanic also handles "I'm killing this category, move its history into Other" and "I just deactivated X, consolidate its old transactions into Y."
+
+The sentinel `Uncategorized` participates in bulk reassign (as a source) but never in deactivate, rename, delete, reorder, or be-a-reassign-target (it's always active; reassigning *into* the sentinel would be a manual downgrade and isn't supported).
+
+---
+
+## 2026-06-04 — Multi-project capability acknowledged as a future direction; forward-compat constraints documented; no code change now
+
+**Decision:** Multiple isolated workspaces in one install ("projects") is a planned future capability for use cases like reconciling for multiple unrelated families, taking financial-close snapshots, and sandboxed experimentation. It is **not** scoped into Phase 1A, 1B, or Phase 2. A new architecture §13.8 documents the intended file-system layout (`projects/<name>/{db.sqlite,secrets.enc,source_files/}`), the forward-compatibility constraints on current code (chiefly: code that wants the DB path must call `settings.db_path` and never hardcode a fixed location), and the open design questions that are deliberately deferred (copy-from-existing UX, per-install vs per-project API key, archive semantics). No refactor is performed now; the current single-project codebase already satisfies the forward-compat constraints because `app/config.py` derives paths from `data_dir` and `app/db.py`'s lock/unlock primitives map cleanly to "switch project."
+
+**Reasoning:** A new calendar year of reconciliation does not by itself require multi-project — `reconciliation_start_date`, date-windowed dashboards (§5.4), and Phase 2's per-window reconciliation runs already handle the rolling-data case within a single DB. Multi-project is only needed when the *dimensional* data differs (different family, different cards) or when the operator wants a sealed snapshot. Building it now would require designing the copy-from-existing UX before we know which data is worth carrying across projects, and would add operational surface (project picker, switching, archiving) before there's a real second project to test against. Documenting it as a future capability with cheap forward-compat constraints lets us add it cleanly later if it becomes the right answer — or stay single-project indefinitely if it doesn't.
+
+---
+
+## 2026-06-04 — Recurring-expectation "expected card" mismatch is yellow-flag-not-block (decided)
+
+**Decision:** When a recurring expectation matches a transaction but the transaction landed on a different card than the expectation's `expected_card`, the match still fires and the entity-axis flag is upgraded to yellow with the explanation "matched recurring expectation on unexpected card." This is no longer an open question.
+
+**Reasoning:** Cards rotate (lost card replaced, new credit card opened, family member switches their default), and the operator paying with a different card this month is a normal occurrence — not a signal that the rule is wrong. Blocking the match (red flag) would generate noise; matching silently (green) would hide a real signal worth a glance. Yellow tells the operator "this matched, but worth a look in case you want to update the expected card."
+
+---
+
+## 2026-06-04 — Phase 1B slice 1B.1 (historical Excel import) scope-slim: no Costco/Amazon item linking, no `transaction_annotations`
+
+**Decision:** Slice 1B.1 implements only: per-sheet historical transaction ingest, canonical-category derivation (proposing additions to the starter list), learned vendor map seed-rule generation, and the slimmed `seed.db` export. Costco/Amazon item-list linking and the `transaction_annotations` table are out of scope for Phase 1 entirely (both 1A and 1B). Item-level review re-enters scope no earlier than after Phase 2, when transaction splits become a first-class concept.
+
+**Reasoning:** §14 open-question #5 already acknowledged item-level handling was likely to be deferred. Building annotation infrastructure for a feature that may end up subsumed by a real splits model is wasted work. Keeping 1B.1 focused on the three artefacts that actually shape the shippable seed (categories, learned map, transactions) makes the slice testable in roughly a session and avoids coupling the seed-production step to splits-design decisions that haven't been made.
+
+---
+
+## 2026-06-04 — Phase 1 split into Phase 1A (working app on Mac) and Phase 1B (distribution to Windows)
+
+**Decision:** The previously single Phase 1 splits into two sub-phases. Phase 1A is slices 1A.1–1A.10 (formerly 1.1–1.10): full working categorization + grid + rules + learned map + geography + Claude API + dashboards on Mac, used by the trainer on real CSV data for several weeks. Phase 1B is slices 1B.1–1B.3 (formerly 1.11–1.13): historical Excel import, Tauri + sidecar + Windows MSI, smoke tests, handoff dry-run. Phase 1B does not begin until Phase 1A's categorization correctness has been validated on real data over multiple weeks of trainer use.
+
+**Reasoning:** The original 13-slice Phase 1 bundled the working app with full Windows distribution. Distribution is a different kind of risk (packaging, cross-platform, installer signing) than categorization correctness, and introducing it before the categorizer's behavior is trusted would interleave the two concerns. Validating Phase 1A on real data first means the seed DB shipped in Phase 1B carries trained categorization the trainer already trusts.
+
+---
+
+## 2026-06-04 — Claude API payload expanded beyond merchant/amount/date; field list enumerated in house rules
+
+**Decision:** The house rule on outbound API payload, which previously said "scrub to merchant text, amount, and date only," is updated to explicitly enumerate the permitted fields: merchant, scrubbed description, amount_cents, transaction_date, currency, location_city, location_state, recent confirmed `(merchant → category)` few-shot pairs, the candidate canonical category list, and (on the entity-cascade call only) the resolved category plus anonymized cost-center kinds (`personal`/`business` with anonymized slugs like `Building-1`). Personal cost-center identity (which family member) is **never** sent.
+
+**Reasoning:** The original house rule was written before the architecture had a category cascade and a learned vendor map. As the cascade design crystallized, several useful signals (the canonical category list, few-shot examples) became natural to include in the API call without expanding what's actually sensitive. The expansion needs to be in the house rules — not just the architecture doc — so that future feature work that wants to add a new field to the payload bumps into an explicit rule rather than silently growing the wire format.
+
+---
+
+## 2026-06-04 — Soft card defaults: every transaction goes through full inference; card default is a prior, not an override
+
+**Decision:** A card's `default_cost_center_id` participates in the entity cascade as a low-confidence (0.6, yellow) fallback layer (entity cascade layer 4). It does not short-circuit earlier layers. If any earlier layer (recurring expectation, one-off rule, geography rule) fires, that wins. Transactions whose final cost center came from `card_default` carry `entity_source = 'card_default'` and a yellow `entity_flag`, prompting the operator to confirm.
+
+**Reasoning:** Cards are shared in practice — even cards nominally assigned to one person see significant overlap. A hard override would silently misattribute the deviation cases. Treating the card's default as a prior keeps the affordance ("most charges on this card are Curtis's") while forcing every transaction through inference, so the geography rule and the recurring expectation still get their say. Yellow-flagging the card-default cases makes the silent-misattribution failure mode visible.
+
+---
+
+## 2026-06-04 — Two-sub-flag model: `category_flag` and `entity_flag` stored independently
+
+**Decision:** Each transaction carries two flag columns — `category_flag` and `entity_flag` — each independently green/yellow/red. The displayed colour is `max(category_flag, entity_flag)`. The per-transaction "why?" view shows them separately so the operator can see exactly which axis is shaky.
+
+**Reasoning:** A single combined flag would hide which axis is uncertain. A transaction with a confidently-resolved category but a location-inferred entity, and a transaction with an uncertain category but a confidently-attributed entity, both display as yellow at the row level — but the operator's review action is completely different in the two cases. Storing the axes independently lets the side panel be precise about which axis to focus on, while a single combined display colour keeps the grid scannable.
+
+---
+
+## 2026-06-04 — Sentinel cost centers are real, populated values, not NULLs
+
+**Decision:** The database schema enforces `NOT NULL` on `transactions.cost_center_id` (and `transactions.category_id`). When the categorizer cannot make a confident pick, the row is tagged with a sentinel cost center (`Unassigned-Personal`, `Unassigned-Business`, or `Needs-Review`) or category (`Uncategorized`) and paired with a red flag. Sentinels are real rows in `cost_centers` / `categories` with reserved slugs that the UI prevents from being deleted or renamed.
+
+**Reasoning:** The house rules require "no untagged state." But the categorizer cannot always make a confident pick at ingest time, and blocking ingest on every ambiguous row would make CSV imports painful. Using sentinel values rather than NULLs lets the schema stay strict (no `NULL` cost center anywhere downstream), the UI stay coherent (every row has a cost center to display), and uncertain rows surface clearly via the red flag and the sentinel's name — the operator sees "Unassigned-Personal" in the cell rather than an empty cell or a NULL.
+
+---
+
+## 2026-06-04 — Two-track dev workflow: `build/seed.db` as deterministic build input
+
+**Decision:** The MSI build (Track A) reads `build/seed.db` as a pre-existing binary asset. Running the Historical Excel wizard and producing a fresh `seed.db` (Track B) is a separate, infrequent step. `make installer` never invokes the wizard; if `build/seed.db` is missing, the build fails fast with a message pointing at Track B. A dev-only "Reset to seed" Settings action lets the trainer rehearse the operator's first-launch flow locally without spinning up a Windows VM.
+
+**Reasoning:** The trainer iterates on app code far more often than on training data. Coupling every code rebuild to a wizard walk would be painful and would also tempt accidental seed regeneration. Treating `build/seed.db` as a versioned build asset (gitignored, produced by Track B, consumed by Track A) makes the daily dev loop fast and the training step explicit.
+
+---
+
+## 2026-06-04 — Distribution: Tauri shell + Python sidecar + Windows MSI installer with first-launch passphrase rotation
+
+**Decision:** Ship as a Tauri-shelled desktop app on Windows. The React frontend is bundled as static files inside the Tauri binary; the FastAPI/Python backend runs as a PyInstaller-built sidecar process on a random localhost port. The MSI installer bundles `seed.db` (encrypted under a known dev passphrase). On first launch, the app detects no existing `%APPDATA%\FamilyOfficeRecon\db.sqlite`, copies `seed.db` into place, prompts the operator for their own passphrase, and atomically re-encrypts the DB via `PRAGMA rekey` — at which point the dev passphrase becomes useless. The operator's Anthropic API key is pre-populated in `seed.db` by the trainer before sealing.
+
+**Reasoning:** Tauri keeps the bundle small (10–20 MB vs Electron's 100+) without sacrificing the React + Python stack already settled. The baked-in-seed plus first-launch rotation gives a one-step handoff: the operator double-clicks an MSI, sets a passphrase, and is immediately productive on trained data. Pre-populating the API key spares the operator from ever dealing with Anthropic.
+
+---
+
+## 2026-06-04 — Two distinct users in the lifecycle: trainer (Mac) vs operator (Windows)
+
+**Decision:** The system is designed around two users with different surfaces. The trainer (Curtis) develops the app on Mac, trains it on historical Excel data via a dev-only wizard, and ships a preconfigured Windows MSI to a non-technical primary operator who runs it day to day. The shipped operator experience does **not** include the historical Excel wizard. Updates after handoff arrive via new MSIs whose bundled `seed_rules_pack.json` can be applied non-destructively (operator's data always wins on conflict).
+
+**Reasoning:** Conflating the trainer's tooling with the operator's daily UI would either bloat the shipped app with dev-only surfaces or force the operator through configuration they can't reason about. Separating them lets the daily UI be optimised purely for the upload-CSV → fix-flagged-cells loop, while the trainer keeps the heavyweight one-time tooling locally.
+
+---
+
+## 2026-06-04 — Primary daily workspace is an Excel-like AG Grid, not a list view or dashboard
+
+**Decision:** The transactions grid built on AG Grid Community is the centerpiece of the shipped app. Inline-editable Category and Cost-center cells, multi-row selection with bulk apply, optional "save as rule" write-back from a bulk apply (auto-detects the common pattern), per-column filters with a default "yellow & red only" view, group-by any column, virtualized rows. The per-transaction "why?" view becomes a slide-out side panel rather than a separate page. The flag dock click-throughs filter the grid rather than navigate away. Dashboards and the Rules UI are secondary surfaces reached deliberately.
+
+**Reasoning:** The daily operator is Excel-fluent and will spend the majority of their time in the data. A grid-first design matches that intuition, makes bulk corrections cheap, and keeps the "fix N similar rows" workflow a single action rather than N. The plan's other surfaces become callable affordances around the grid instead of competing with it.
+
+---
+
+## 2026-06-04 — Category cascade runs before entity cascade; geography is a first-class third rule kind
+
+**Decision:** The categorizer runs two sequential cascades — first category, then entity. The entity cascade can read the just-resolved category, enabling rules like `(location: NYC, category: Travel) → Joint`. Geography rules become a first-class rule kind in their own table (`geography_rules`), alongside one-off rules and recurring expectations, editable in the same Rules UI. Geography rules are flagged at most yellow regardless of confidence — geography is always reviewable.
+
+**Reasoning:** Operationally, "NYC groceries are Curtis but NYC travel is the parents visiting" is a category-conditioned attribution and can't be expressed by a location-only heuristic. Splitting the cascade into two phases lets the simple case (location-only default) and the override case (location + category) coexist by a single most-specific-wins priority.
+
+---
+
+## 2026-06-02 — Phase 1 scope: credit-card side only, with per-entity running totals
+
+**Decision:** Phase 1 ingests credit-card CSVs, categorizes and entity-tags them, and shows per-entity views with running negative totals (charges only, no reimbursements). Phase 2 introduces the central account, deposit parsing (entity name from description), and the reconciliation engine. Phase 3 adds Teller for automated ingestion.
+
+**Reasoning:** The user wants visibility into "what does each building cost us in business charges, accumulating" before tackling the more complex matching logic. This also gives the categorization and entity-tagging discipline several weeks of real use before reconciliation depends on it.
+
+---
+
+## 2026-06-02 — Reconciliation is period-based, per entity, not per charge
+
+**Decision:** Reconciliation sums business charges per entity per window and compares against reimbursements tagged to that entity in the same window. It does not attempt to match individual charges to individual deposits.
+
+**Reasoning:** Reimbursement deposits from the management company carry only the entity name in the description, not a breakdown of which specific charges they cover. Per-charge matching is therefore not generally possible. Period-based balance verification per entity is what the user actually cares about ("did the entity reconcile to zero"). For lump-sum-reimbursed entities, outstanding balances carry forward across windows until settled.
+
+---
+
+## 2026-06-02 — Reconciliation runs as an explicit windowed action with CSV coverage gating
+
+**Decision:** Reconciliation is not a background process. The user picks a date window; the system verifies that every relevant CSV (all credit cards plus the central account) covers the window through end-date + lag buffer; only then does the reconcile action activate. If coverage is incomplete, the system identifies exactly what's missing.
+
+**Reasoning:** Reconciling on incomplete data produces misleading "missing reimbursement" alarms. Forcing completeness before reconciliation makes the report trustworthy.
+
+---
+
+## 2026-06-02 — Sign convention: money-out negative, money-in positive
+
+**Decision:** The normalized transaction schema stores all money-out (charges, debits) as negative amounts and all money-in (deposits, reimbursements, refunds) as positive. CSV normalization translates each source's convention into this internal one.
+
+**Reasoning:** One consistent convention makes running tallies natural (sum across all transactions for an entity → zero means reconciled, negative means owed money) and removes per-bank quirks from downstream logic.
+
+---
+
+## 2026-06-02 — Three-axis tagging on every transaction
+
+**Decision:** Every transaction is tagged with a category, a personal-vs-business flag, and a cost center. Cost center is always populated — either a family member / Joint (personal) or a building entity (business). No untagged state.
+
+**Reasoning:** The user's actual operational need is split-by-person on the personal side and split-by-building on the business side. A required cost-center tag enforces that discipline at ingest time rather than as an afterthought.
+
+---
+
+## 2026-06-02 — Cost centers are tags, not financial actors (supersedes earlier model)
+
+**Decision:** Cost centers (buildings, family members, Joint) are tag dimensions on transactions. They do not own accounts. All credit cards are personal. The only non-card account is the single central account that receives reimbursements from the management company.
+
+**Reasoning:** The user clarified that the financial reality is "Mom and Dad pay for everything." Buildings don't have their own cards or bank accounts in this system. The point of entity tagging is visibility and reimbursement verification, not modeling inter-entity money flow. This simplifies the data model substantially.
+
+**Supersedes:** the earlier model where buildings were treated as cost centers with their own associated accounts and per-entity reimbursement flows.
+
+---
+
+## 2026-06-02 — Yellow/red flagging with a persistent flag dock
+
+**Decision:** Flags are green (none), yellow (category uncertain or entity inferred via location/heuristic, running tally still on track), or red (entity uncertain, missing recurring charge, or significant tally imbalance). A persistent flag dock at the top of the workspace shows current flags; clicking a flag navigates to the underlying item.
+
+**Reasoning:** The user explicitly prioritized reimbursement-verification over exact categorization for business charges, so the flag system needs to express that priority. The flag dock makes the system's open questions impossible to ignore without being intrusive.
+
+---
+
+## 2026-06-02 — Recurring expectations are unified objects (rule + expectation + dashboard config)
+
+**Decision:** A single object per cost-center-card-vendor combination encodes (a) the rule for auto-categorizing matching charges, (b) the expectation of when a matching charge should appear, and (c) the dashboard's understanding of "what this entity normally pays." One-off (non-recurring) rules exist as a simpler sibling concept.
+
+**Reasoning:** The user described these as one concept: "entity 1 has a recurring bill on card B, where money should be reimbursed into account X." Splitting it into separate objects would create synchronization burden and is conceptually unnecessary.
+
+---
+
+## 2026-06-02 — Location-based inference allowed with yellow flagging
+
+**Decision:** The categorizer may infer cost-center attribution from merchant location (parsed from transaction descriptions) given the family's known geography (parents CA, kids NY/NC). Any location-inferred attribution is yellow-flagged for review.
+
+**Reasoning:** A useful signal that catches a meaningful fraction of ambiguous cases (a Manhattan charge on a shared card is likely Kid 1). Yellow flagging prevents silent misattribution.
+
+---
+
+## 2026-06-02 — Historical Excel data imported in Phase 1 setup
+
+**Decision:** Phase 1 includes a setup step where the user's consolidated historical Excel files are imported to derive (a) the initial canonical category list, (b) seed categorization rules, and (c) historical baselines for dashboards and trend views. The user reviews and approves the canonical list before it goes live.
+
+**Reasoning:** Thousands of historical transactions are too valuable to leave unused — they're both training signal and trend data. Doing the import as a Phase 1 setup step (rather than later) means dashboards have meaningful content from day one.
+
+---
+
+## 2026-06-02 — Single central account for reimbursements
+
+**Decision:** All reimbursements from the management company arrive in one central account. The system needs to handle exactly one such account.
+
+**Reasoning:** Matches operational reality. Multi-account complexity is unnecessary.
+
+---
+
+## 2026-05 — Manual CSV upload for Phase 1 and 2; Teller as Phase 3
+
+**Decision:** Phase 1 and 2 use manual CSV upload only, with strong UX (drag-and-drop, per-account remembered column mappings, duplicate detection, gap detection). Phase 3 adds Teller as an additional automated source for major US banks (BofA, Chase, Citi, etc.). The ingestion layer is architected as a clean abstraction so Teller slots in without touching downstream code.
+
+**Reasoning:** Get a working system on real data first. Adopt Teller once the data model and rules engine are proven. Free tier (100 connections) is sufficient for family use. Browser automation explicitly ruled out for security and reliability reasons.
+
+---
+
+## 2026-05 — No browser automation against bank websites
+
+**Decision:** Do not build credential-storing browser automation under any circumstances. Use Teller (Phase 3) for automated ingestion.
+
+**Reasoning:** Violates bank TOS, requires storing bank credentials locally (worse security posture than aggregator), fragile to bank UI changes, triggers bank fraud detection.
+
+---
+
+## 2026-05 — Rules and categories are user-facing
+
+**Decision:** All categorization rules, categories, thresholds, and context notes are managed in a dedicated UI by non-technical users. Nothing hardcoded.
+
+**Reasoning:** The family needs to tune the system without code. Visible rules make categorization auditable. Prevents drift over time.
+
+---
+
+## 2026-05 — Canonical category list is enforced
+
+**Decision:** The categorizer may only assign from a canonical list. New categories require explicit user approval in the UI.
+
+**Reasoning:** Prevents semantic drift (e.g. "Vacation" vs "Travel" duplicates) that would corrupt the dashboard and reporting.
+
+---
+
+## 2026-05 — Categorization: lookup-table-first, Claude-API-fallback
+
+**Decision:** Most transactions categorize via a learned lookup table of rules. Only novel/ambiguous transactions hit the Claude API. Human confirmations feed back into the lookup table.
+
+**Reasoning:** Minimizes API cost, maximizes determinism, keeps most data on-device, gets cheaper and more deterministic over time.
+
+---
+
+## 2026-05 — Stack: FastAPI + SQLite/SQLCipher + React
+
+**Decision:** FastAPI (Python) backend, SQLite encrypted with SQLCipher, React frontend, pandas for data work.
+
+**Reasoning:** Python wins on data wrangling (pandas) which is the core of the app. SQLite avoids server setup for a local app. React handles dynamic dashboards well.
+
+---
+
+## 2026-05 — Local-first, single machine
+
+**Decision:** App runs locally on one machine. No remote hosting, no multi-user auth.
+
+**Reasoning:** Sensitive financial data. Local-first eliminates a large class of security risk. Family scale doesn't require hosting.

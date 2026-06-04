@@ -1,0 +1,53 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+.venv/
+venv/
+env/
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+
+# Node
+node_modules/
+dist/
+.vite/
+*.log
+
+# Build artefacts
+build/seed.db
+build/*.db
+build/*.sqlite
+build/*.sqlite3
+
+# Local dev data — never commit a real DB
+*.db
+*.sqlite
+*.sqlite3
+*.db-journal
+*.db-wal
+*.db-shm
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Editor / tooling
+.idea/
+.vscode/
+.claude/
+*.swp
+*.swo
+
+# Env / secrets — never commit
+.env
+.env.local
+.env.*.local
+secrets.enc
+
+# macOS app-data path used during dev (rare to surface in repo, but safe)
+"Library/Application Support/FamilyOfficeRecon/"

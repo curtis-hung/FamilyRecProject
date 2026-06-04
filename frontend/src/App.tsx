@@ -1,0 +1,104 @@
+// App shell.
+//
+// Flow after the SQLCipher DB is unlocked (slice 1A.1's PassphraseGate):
+//   1. Ask the backend whether setup has been completed.
+//   2. If not, show the SetupWizard (slice 1A.2 §F).
+//   3. Once setup is done, show the main shell with a small nav.
+//      Slice 1A.2 ships two surfaces: a placeholder "Workspace" landing page
+//      and the Categories CRUD panel. The grid arrives in slice 1A.4.
+
+import { useEffect, useState } from "react";
+import { PassphraseGate } from "./components/PassphraseGate";
+import { SetupWizard } from "./components/SetupWizard";
+import { CategoriesPanel } from "./components/CategoriesPanel";
+import { api, type SetupStatus } from "./api";
+
+export function App() {
+  return (
+    <PassphraseGate>
+      <PostUnlockShell />
+    </PassphraseGate>
+  );
+}
+
+function PostUnlockShell() {
+  const [setupStatus, setSetupStatus] = useState<SetupStatus | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    api.setupStatus().then(setSetupStatus).catch((e: Error) => setError(e.message));
+  }, []);
+
+  if (error) return <div className="shell"><div className="content"><p className="muted">{error}</p></div></div>;
+  if (setupStatus === null) return <div className="shell"><div className="content"><p className="muted">Loading…</p></div></div>;
+
+  if (!setupStatus.completed) {
+    return (
+      <SetupWizard
+        onComplete={() => api.setupStatus().then(setSetupStatus)}
+      />
+    );
+  }
+
+  return <MainShell setupStatus={setupStatus} />;
+}
+
+type View = "workspace" | "categories";
+
+function MainShell({ setupStatus }: { setupStatus: SetupStatus }) {
+  const [view, setView] = useState<View>("workspace");
+  const [locking, setLocking] = useState(false);
+
+  async function handleLock() {
+    setLocking(true);
+    try {
+      await api.lock();
+      window.location.reload();
+    } finally {
+      setLocking(false);
+    }
+  }
+
+  return (
+    <div className="shell">
+      <header className="topnav">
+        <span className="brand">Reconciling Tool</span>
+        <nav className="navlinks">
+          <button
+            className={view === "workspace" ? "navlink active" : "navlink"}
+            onClick={() => setView("workspace")}
+          >
+            Workspace
+          </button>
+          <button
+            className={view === "categories" ? "navlink active" : "navlink"}
+            onClick={() => setView("categories")}
+          >
+            Categories
+          </button>
+        </nav>
+        <span className="phase">slice 1A.2 — setup complete</span>
+        <button onClick={handleLock} disabled={locking} className="lock-btn">
+          {locking ? "..." : "Lock"}
+        </button>
+      </header>
+      <main className="content">
+        {view === "workspace" && <WorkspacePlaceholder setupStatus={setupStatus} />}
+        {view === "categories" && <CategoriesPanel />}
+      </main>
+    </div>
+  );
+}
+
+function WorkspacePlaceholder({ setupStatus }: { setupStatus: SetupStatus }) {
+  return (
+    <div className="placeholder">
+      <h2>Workspace</h2>
+      <p>Setup is done. Reconciliation start date: <strong>{setupStatus.reconciliation_start_date}</strong>.</p>
+      <p className="muted">
+        Slice 1A.3 lands credit-card accounts and CSV upload. Slice 1A.4 replaces this page
+        with the transactions grid where you&rsquo;ll spend your day.
+      </p>
+    </div>
+  );
+}
