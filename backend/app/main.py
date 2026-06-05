@@ -18,11 +18,13 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 
+from app.accounts_api import router as accounts_router
 from app.auth import router as auth_router
 from app.categories_api import router as categories_router
 from app.config import settings
 from app.cost_centers_api import router as cost_centers_router
 from app.db import db_state
+from app.ingest_api import router as ingest_router
 from app.settings_api import router as settings_router
 
 logger = logging.getLogger("recon")
@@ -54,6 +56,8 @@ app.add_middleware(
 app.include_router(auth_router)
 app.include_router(cost_centers_router)
 app.include_router(categories_router)
+app.include_router(accounts_router)
+app.include_router(ingest_router)
 app.include_router(settings_router)
 
 

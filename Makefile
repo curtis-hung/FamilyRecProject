@@ -12,7 +12,7 @@ PY := $(VENV)/bin/python
 PIP := $(VENV)/bin/pip
 UVICORN := $(VENV)/bin/uvicorn
 
-.PHONY: help setup backend-setup frontend-setup dev backend frontend clean reset-dev-db typecheck
+.PHONY: help setup backend-setup frontend-setup dev backend frontend clean reset-dev-db typecheck test
 
 help:
 	@echo "Reconciling Tool — make targets"
@@ -22,6 +22,7 @@ help:
 	@echo "  backend         Run only the backend (uvicorn on :8000)"
 	@echo "  frontend        Run only the frontend (vite on :5173)"
 	@echo "  typecheck       Run frontend TS check + backend ruff lint"
+	@echo "  test            Run backend pytest suite (adapter sign-convention + ingest)"
 	@echo "  reset-dev-db    Delete the local dev DB so the next boot triggers the create-passphrase flow"
 	@echo "  clean           Remove venv, node_modules, build artefacts"
 	@echo ""
@@ -35,7 +36,7 @@ backend-setup:
 	@command -v $(PYTHON) >/dev/null 2>&1 || { echo "ERROR: $(PYTHON) not found. Install Python 3.12 (brew install python@3.12)."; exit 1; }
 	$(PYTHON) -m venv $(VENV)
 	$(PIP) install --upgrade pip
-	$(PIP) install -e $(BACKEND_DIR)
+	$(PIP) install -e "$(BACKEND_DIR)[dev]"
 
 frontend-setup:
 	@command -v npm >/dev/null 2>&1 || { echo "ERROR: npm not found. Install Node.js."; exit 1; }
@@ -59,6 +60,10 @@ frontend:
 typecheck:
 	cd $(FRONTEND_DIR) && npx tsc --noEmit
 	@command -v $(VENV)/bin/ruff >/dev/null 2>&1 && $(VENV)/bin/ruff check $(BACKEND_DIR) || echo "(ruff not installed; skip)"
+
+test:
+	@test -x $(VENV)/bin/pytest || { echo "pytest missing. Run 'make setup' (installs backend[dev])."; exit 1; }
+	$(VENV)/bin/pytest -q $(BACKEND_DIR)/tests
 
 reset-dev-db:
 	@DATA_DIR="$$HOME/Library/Application Support/FamilyOfficeRecon"; \

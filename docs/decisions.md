@@ -4,6 +4,53 @@ Running log of meaningful decisions and their reasoning. Newest entries at the t
 
 ---
 
+## 2026-06-05 — Dedupe key gains a discriminator so legitimate duplicate charges import (refines architecture §2)
+
+**Decision:** The transaction dedupe key becomes `SHA-1(account_id, posted_date, amount_cents, description_normalized, discriminator)`, where `discriminator` is:
+- the bank's **per-transaction reference number** when the CSV has one (the column mapping gains an optional `reference` field; BofA's "Reference Number" is auto-suggested), else
+- the row's **occurrence index among identical rows within the same file** (`#0`, `#1`, …).
+
+This **supersedes** the original §2 edge-case behavior ("two genuinely identical same-day same-amount charges from one merchant … the second one is treated as a duplicate").
+
+**Reasoning:** The trainer flagged a real failure mode: routine repeat charges — two equal subway fares from the same vendor on the same day — were silently skipped as duplicates. The bank's reference number is the authoritative way to tell "this is the same posted transaction I already imported" from "this is a second, distinct charge that happens to look identical." When a bank provides no reference, the in-file occurrence index preserves both invariants that matter: N identical rows in one statement import as N charges, and re-importing that same statement still produces the same N keys and dedupes. `Force-import as new` is retained for the rare case of forcing a copy beyond what the file contains.
+
+**Compatibility note:** Because the key formula changed, transactions imported under the *old* formula won't dedupe against a re-import under the new one (the hashes differ). This only matters for data imported during 1A.3 development before this change; a `make reset-dev-db` (or just not re-importing those specific files) avoids spurious duplicates. No production data exists yet.
+
+---
+
+## 2026-06-05 — Drag-and-drop reordering and cascade-delete are shared primitives across all list panels
+
+**Decision:** Drag-and-drop reorder and the delete/cascade-delete confirm are factored into reusable frontend primitives (`frontend/src/components/common/SortableList.tsx` — `SortableList` / `SortableRow` / `DragHandle`; and `confirmDelete.ts` — `confirmCascadeDelete`). Every list panel uses them: `CategoriesPanel` was refactored onto them and `AccountsPanel` adopts them, and future list panels (rules, cost centers, etc.) are expected to as well. On the backend, each reorderable resource exposes a `PUT …/reorder` endpoint taking an ordered id list and a `sort_order` column (added to `accounts` in migration 0003, matching `categories`).
+
+**Reasoning:** The trainer asked that reorder and delete behave the same everywhere and not be re-implemented per panel. Centralizing the dnd-kit wiring (sensors, keyboard accessibility, the drag handle) and the cascade-confirm copy keeps the interaction identical across panels, removes duplicated code, and makes the next list panel cheap to build correctly.
+
+---
+
+## 2026-06-05 — First ingestion adapter is Bank of America (resolves Open Question #2)
+
+**Decision:** The first bank ingestion adapter is **Bank of America**, not Chase. This resolves architecture §14 Open Question #2, which had recommended Chase. The trainer chose BofA because that's the statement data they have on hand to validate against. More banks follow in later slices; the adapter abstraction (`app/ingest/adapters/`) makes adding one a single file plus its sign-convention test.
+
+**BofA credit-card specifics encoded in the adapter:**
+- Header layout `Posted Date, Reference Number, Payee, Address, Amount`; only a posted date is provided, so both date fields map to it.
+- **Sign convention is identity** — BofA credit-card exports already store charges as negative and payments/credits as positive, which matches our internal convention, so `flip_sign = False`. The sign-convention unit test (`backend/tests/test_bofa_adapter.py`) pins "charges negative, credits positive." If a real statement ever arrives with charges positive, flipping is a one-line change in `bofa.py` plus a test update.
+- The suggested column mapping maps `description` to **both** `Payee` and `Address` (joined), so the city/state in `Address` is preserved inside `description_raw` for the location parser in slice 1A.7 — without modeling location yet.
+
+**Reasoning:** Building the adapter the trainer can actually exercise on real data this week is more valuable than matching the doc's default. The choice is cheap to revisit — Chase becomes just another registered adapter later.
+
+---
+
+## 2026-06-05 — Ingestion uses the Python stdlib `csv` module and a JSON upload payload (not pandas / multipart)
+
+**Decision:** Slice 1A.3's CSV ingestion parses with the standard-library `csv` module, and the browser uploads the file as a JSON string field (the frontend reads the file as text) rather than as a `multipart/form-data` file.
+
+**Reasoning:**
+- **stdlib `csv` over pandas.** The house-rules stack lists "pandas for data work," but the ingestion path only needs row-wise parsing, sign normalization, and dedupe-hashing — all of which the stdlib does cleanly and explicitly, with no added dependency in the PyInstaller sidecar that Phase 1B has to bundle (bundle size matters there). pandas remains the right tool when genuinely heavy/columnar data work appears (e.g. the historical-Excel wizard, slice 1B.1); this is not that.
+- **JSON upload over multipart.** Statement files are small, the app is single-user and local, and the frontend already needs to hold the file text in memory to support "Force-import as new" (which re-submits the same content with a `force_keys` list). Sending the content as a JSON string avoids adding `python-multipart` to the backend and keeps the force-import re-submit trivial. If large-file uploads ever matter, switching to multipart is a localized change in `ingest_api.py` and the frontend `api.ts`.
+
+These are revisitable implementation choices, recorded so a future slice that reaches for pandas or multipart does so deliberately rather than by surprise.
+
+---
+
 ## 2026-06-04 — Category lifecycle: cascade-delete + bulk-reassign as first-class affordances
 
 **Decision:** The Categories panel exposes three distinct ways to remove or relocate transactions tagged with a category:

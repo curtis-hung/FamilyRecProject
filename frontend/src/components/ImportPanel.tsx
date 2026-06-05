@@ -1,0 +1,525 @@
+// CSV import — drag-and-drop upload, column mapping, and dedupe visibility.
+//
+// Flow (slice 1A.3):
+//   1. Pick the card the statement belongs to.
+//   2. Drag a CSV in (or click to browse). We read it as text and ask the
+//      backend to *preview* it — headers, sample rows, and either a saved
+//      column mapping for this layout or the adapter's suggested mapping.
+//   3. If this exact header layout was mapped before, we auto-apply that mapping
+//      and import. Otherwise we show the column-mapping form pre-filled with the
+//      suggestion, and the operator confirms.
+//   4. The result is an explicit toast: "Imported X new rows; Y skipped as
+//      duplicates." Silent dedupe is unacceptable (docs/architecture.md §2), so
+//      when Y > 0 a "View skipped" panel lists every skipped row with a
+//      "Force-import as new" button that bypasses the dedupe key for that row.
+//
+// We keep the file text + chosen mapping in state so "Force-import as new" can
+// re-submit without re-reading the file.
+
+import { useEffect, useRef, useState } from "react";
+import {
+  api,
+  formatCents,
+  type Account,
+  type ColumnMapping,
+  type ImportPreview,
+  type ImportResult,
+} from "../api";
+
+type Phase =
+  | { kind: "idle" }
+  | { kind: "previewing" }
+  | { kind: "mapping"; preview: ImportPreview }
+  | { kind: "importing" }
+  | { kind: "result"; result: ImportResult };
+
+export function ImportPanel() {
+  const [accounts, setAccounts] = useState<Account[] | null>(null);
+  const [accountId, setAccountId] = useState<number | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [phase, setPhase] = useState<Phase>({ kind: "idle" });
+  const [dragging, setDragging] = useState(false);
+
+  // Kept for the force-import re-submit.
+  const fileRef = useRef<{ filename: string; content: string } | null>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  // The mapping last used to import, reused by the result view's force-import.
+  const importMappingRef = useRef<ColumnMapping | null>(null);
+
+  useEffect(() => {
+    api
+      .listAccounts({ only_active: true })
+      .then((a) => {
+        setAccounts(a);
+        if (a[0]) setAccountId(a[0].id);
+      })
+      .catch((e: Error) => setError(e.message));
+  }, []);
+
+  function reset() {
+    fileRef.current = null;
+    setPhase({ kind: "idle" });
+    setError(null);
+    if (fileInputRef.current) fileInputRef.current.value = "";
+  }
+
+  async function handleFile(file: File) {
+    if (accountId == null) {
+      setError("Pick a card first.");
+      return;
+    }
+    setError(null);
+    const content = await file.text();
+    fileRef.current = { filename: file.name, content };
+    setPhase({ kind: "previewing" });
+    try {
+      const preview = await api.previewImport(accountId, file.name, content);
+      if (preview.saved_mapping) {
+        // Known layout → auto-apply and import.
+        await doImport(preview.saved_mapping, false);
+      } else {
+        setPhase({ kind: "mapping", preview });
+      }
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+      setPhase({ kind: "idle" });
+    }
+  }
+
+  async function doImport(mapping: ColumnMapping, saveMapping: boolean, forceKeys: string[] = []) {
+    if (accountId == null || !fileRef.current) return;
+    importMappingRef.current = mapping;
+    setPhase({ kind: "importing" });
+    try {
+      const result = await api.runImport(accountId, {
+        filename: fileRef.current.filename,
+        content: fileRef.current.content,
+        mapping,
+        save_mapping: saveMapping,
+        force_keys: forceKeys,
+      });
+      setPhase({ kind: "result", result });
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+      setPhase({ kind: "idle" });
+    }
+  }
+
+  async function forceImport(mapping: ColumnMapping, key: string, prior: ImportResult) {
+    if (accountId == null || !fileRef.current) return;
+    try {
+      const res = await api.runImport(accountId, {
+        filename: fileRef.current.filename,
+        content: fileRef.current.content,
+        mapping,
+        save_mapping: false,
+        force_keys: [key],
+      });
+      // Merge: the forced row now landed; drop it from the skipped list and
+      // bump the running imported count.
+      const merged: ImportResult = {
+        ...prior,
+        imported: prior.imported + res.imported,
+        skipped: prior.skipped - res.imported,
+        skipped_rows: prior.skipped_rows.filter((r) => r.dedupe_key !== key),
+      };
+      setPhase({ kind: "result", result: merged });
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    }
+  }
+
+  function onDrop(e: React.DragEvent) {
+    e.preventDefault();
+    setDragging(false);
+    const file = e.dataTransfer.files[0];
+    if (file) handleFile(file);
+  }
+
+  if (accounts === null) {
+    return (
+      <div className="panel">
+        <p>Loading…</p>
+      </div>
+    );
+  }
+
+  // Need the mapping that produced a result for force-import re-submits. When
+  // we're showing a result, recover it from the saved/suggested mapping path:
+  // the mapping is whatever we last imported with, captured below.
+  return (
+    <div className="panel import-panel">
+      <h2>Import statements</h2>
+      <p className="panel-help">
+        Drop a credit-card CSV to bring its transactions in. The first time you upload a new
+        statement layout, you'll map its columns once; we remember it for that card after that.
+        Everything lands flagged red for review — categorizing comes next.
+      </p>
+
+      {accounts.length === 0 ? (
+        <p className="muted">
+          No active cards yet. Add one under <strong>Accounts</strong> first.
+        </p>
+      ) : (
+        <>
+          <label className="import-account">
+            <span>Card</span>
+            <select
+              value={accountId ?? ""}
+              onChange={(e) => setAccountId(Number(e.target.value))}
+              disabled={phase.kind === "previewing" || phase.kind === "importing"}
+            >
+              {accounts.map((a) => (
+                <option key={a.id} value={a.id}>
+                  {a.display_name} ({a.bank}
+                  {a.last4 ? ` ••${a.last4}` : ""})
+                </option>
+              ))}
+            </select>
+          </label>
+
+          {error && <div className="panel-error">{error}</div>}
+
+          {(phase.kind === "idle" ||
+            phase.kind === "previewing" ||
+            phase.kind === "importing") && (
+            <div
+              className={dragging ? "dropzone dragging" : "dropzone"}
+              onDragOver={(e) => {
+                e.preventDefault();
+                setDragging(true);
+              }}
+              onDragLeave={() => setDragging(false)}
+              onDrop={onDrop}
+              onClick={() => fileInputRef.current?.click()}
+              role="button"
+              tabIndex={0}
+            >
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept=".csv,text/csv"
+                style={{ display: "none" }}
+                onChange={(e) => {
+                  const f = e.target.files?.[0];
+                  if (f) handleFile(f);
+                }}
+              />
+              {phase.kind === "previewing"
+                ? "Reading file…"
+                : phase.kind === "importing"
+                  ? "Importing…"
+                  : "Drop a CSV here, or click to browse"}
+            </div>
+          )}
+
+          {phase.kind === "mapping" && (
+            <MappingForm
+              preview={phase.preview}
+              onCancel={reset}
+              onSubmit={(mapping, save) => doImport(mapping, save)}
+            />
+          )}
+
+          {phase.kind === "result" && importMappingRef.current && (
+            <ResultView
+              result={phase.result}
+              mapping={importMappingRef.current}
+              onForce={(mapping, key) => forceImport(mapping, key, phase.result)}
+              onDone={reset}
+            />
+          )}
+        </>
+      )}
+    </div>
+  );
+}
+
+// ─── Column-mapping form ────────────────────────────────────────────────────────
+
+function MappingForm({
+  preview,
+  onCancel,
+  onSubmit,
+}: {
+  preview: ImportPreview;
+  onCancel: () => void;
+  onSubmit: (mapping: ColumnMapping, save: boolean) => void;
+}) {
+  const suggestion = preview.suggested_mapping;
+  const [txDate, setTxDate] = useState(suggestion?.transaction_date ?? "");
+  const [postedDate, setPostedDate] = useState(suggestion?.posted_date ?? "");
+  const [amount, setAmount] = useState(suggestion?.amount ?? "");
+  const [description, setDescription] = useState<string[]>(suggestion?.description ?? []);
+  const [reference, setReference] = useState(suggestion?.reference ?? "");
+  const [save, setSave] = useState(true);
+
+  const headers = preview.headers;
+  const valid = txDate && amount && description.length > 0;
+
+  function toggleDesc(col: string) {
+    setDescription((d) => (d.includes(col) ? d.filter((c) => c !== col) : [...d, col]));
+  }
+
+  function submit() {
+    if (!valid) return;
+    const mapping: ColumnMapping = {
+      transaction_date: txDate,
+      posted_date: postedDate || txDate,
+      amount,
+      description,
+      reference: reference || null,
+    };
+    onSubmit(mapping, save);
+  }
+
+  return (
+    <div className="mapping">
+      <p className="panel-help">
+        New layout for this card ({preview.bank_display}). Tell us which column is which —
+        we'll remember it next time. If the file has a per-charge{" "}
+        <strong>reference / transaction ID</strong>, map it: it lets two real same-day,
+        same-amount charges (e.g. two subway rides) both import while still skipping true
+        re-uploads.
+      </p>
+
+      <div className="mapping-grid">
+        <ColPicker label="Transaction date" required value={txDate} headers={headers} onChange={setTxDate} />
+        <ColPicker
+          label="Posted date (optional)"
+          value={postedDate}
+          headers={headers}
+          onChange={setPostedDate}
+          allowNone
+        />
+        <ColPicker label="Amount" required value={amount} headers={headers} onChange={setAmount} />
+        <ColPicker
+          label="Reference / transaction ID (optional)"
+          value={reference}
+          headers={headers}
+          onChange={setReference}
+          allowNone
+        />
+        <div className="mapping-field">
+          <span>
+            Description <em className="req">*</em>
+          </span>
+          <div className="desc-cols">
+            {headers.map((h) => (
+              <label key={h} className="desc-checkbox">
+                <input
+                  type="checkbox"
+                  checked={description.includes(h)}
+                  onChange={() => toggleDesc(h)}
+                />
+                {h}
+              </label>
+            ))}
+          </div>
+        </div>
+      </div>
+
+      <SamplePreview preview={preview} />
+
+      <label className="save-mapping">
+        <input type="checkbox" checked={save} onChange={(e) => setSave(e.target.checked)} />
+        Remember this mapping for this card
+      </label>
+
+      <div className="mapping-actions">
+        <button className="ghost" onClick={onCancel}>
+          Cancel
+        </button>
+        <button onClick={submit} disabled={!valid}>
+          Import
+        </button>
+      </div>
+    </div>
+  );
+}
+
+function ColPicker({
+  label,
+  value,
+  headers,
+  onChange,
+  required,
+  allowNone,
+}: {
+  label: string;
+  value: string;
+  headers: string[];
+  onChange: (v: string) => void;
+  required?: boolean;
+  allowNone?: boolean;
+}) {
+  return (
+    <label className="mapping-field">
+      <span>
+        {label} {required && <em className="req">*</em>}
+      </span>
+      <select value={value} onChange={(e) => onChange(e.target.value)}>
+        {(allowNone || !required) && <option value="">—</option>}
+        {required && !value && <option value="">Select a column…</option>}
+        {headers.map((h) => (
+          <option key={h} value={h}>
+            {h}
+          </option>
+        ))}
+      </select>
+    </label>
+  );
+}
+
+function SamplePreview({ preview }: { preview: ImportPreview }) {
+  if (preview.sample_rows.length === 0) return null;
+  return (
+    <details className="sample">
+      <summary>Preview first {preview.sample_rows.length} of {preview.row_count} rows</summary>
+      <div className="sample-scroll">
+        <table className="ctable">
+          <thead>
+            <tr>
+              {preview.headers.map((h) => (
+                <th key={h}>{h}</th>
+              ))}
+            </tr>
+          </thead>
+          <tbody>
+            {preview.sample_rows.map((r, i) => (
+              <tr key={i}>
+                {preview.headers.map((h) => (
+                  <td key={h}>{r[h]}</td>
+                ))}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </details>
+  );
+}
+
+// ─── Result view ────────────────────────────────────────────────────────────────
+
+function ResultView({
+  result,
+  mapping,
+  onForce,
+  onDone,
+}: {
+  result: ImportResult;
+  mapping: ColumnMapping;
+  onForce: (mapping: ColumnMapping, key: string) => void;
+  onDone: () => void;
+}) {
+  const [showSkipped, setShowSkipped] = useState(false);
+  const [showImported, setShowImported] = useState(false);
+
+  return (
+    <div className="result">
+      <div className="result-toast">
+        <strong>
+          Imported {result.imported} new row{result.imported === 1 ? "" : "s"}
+        </strong>
+        ; {result.skipped} skipped as duplicate{result.skipped === 1 ? "" : "s"}
+        {result.errors > 0 && <>; {result.errors} unreadable</>}.
+        {result.mapping_saved && <span className="muted"> Mapping saved.</span>}
+      </div>
+
+      <div className="result-links">
+        {result.imported > 0 && (
+          <button className="ghost" onClick={() => setShowImported((v) => !v)}>
+            {showImported ? "Hide imported" : `View imported (${result.imported})`}
+          </button>
+        )}
+        {result.skipped > 0 && (
+          <button className="ghost" onClick={() => setShowSkipped((v) => !v)}>
+            {showSkipped ? "Hide skipped" : `View skipped (${result.skipped})`}
+          </button>
+        )}
+        <button onClick={onDone}>Import another</button>
+      </div>
+
+      {result.errors > 0 && (
+        <details className="sample">
+          <summary>{result.errors} row(s) couldn't be read</summary>
+          <ul className="error-list">
+            {result.error_rows.map((e, i) => (
+              <li key={i}>
+                Line {e.line}: {e.reason}
+              </li>
+            ))}
+          </ul>
+        </details>
+      )}
+
+      {showImported && (
+        <div className="sample-scroll">
+          <table className="ctable">
+            <thead>
+              <tr>
+                <th>Posted</th>
+                <th>Description</th>
+                <th className="amt">Amount</th>
+              </tr>
+            </thead>
+            <tbody>
+              {result.imported_preview.map((r, i) => (
+                <tr key={i}>
+                  <td>{r.posted_date}</td>
+                  <td>{r.description_raw}</td>
+                  <td className={`amt ${r.amount_cents < 0 ? "neg" : "pos"}`}>
+                    {formatCents(r.amount_cents)}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+          {result.imported > result.imported_preview.length && (
+            <p className="muted">
+              Showing first {result.imported_preview.length} of {result.imported}.
+            </p>
+          )}
+        </div>
+      )}
+
+      {showSkipped && (
+        <div className="skipped">
+          <p className="panel-help">
+            These rows already exist for this card (same date, amount, and description), so they
+            were skipped. If one is a genuine second charge, force it in.
+          </p>
+          <div className="sample-scroll">
+            <table className="ctable">
+              <thead>
+                <tr>
+                  <th>Posted</th>
+                  <th>Description</th>
+                  <th className="amt">Amount</th>
+                  <th></th>
+                </tr>
+              </thead>
+              <tbody>
+                {result.skipped_rows.map((r) => (
+                  <tr key={r.dedupe_key}>
+                    <td>{r.posted_date}</td>
+                    <td>{r.description_raw}</td>
+                    <td className={`amt ${r.amount_cents < 0 ? "neg" : "pos"}`}>
+                      {formatCents(r.amount_cents)}
+                    </td>
+                    <td className="actions">
+                      <button className="ghost" onClick={() => onForce(mapping, r.dedupe_key)}>
+                        Force-import as new
+                      </button>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

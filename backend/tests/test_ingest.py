@@ -1,0 +1,128 @@
+"""Ingest service tests: CSV parsing, sentinel tagging, and dedupe visibility.
+
+Uses a plain in-memory SQLite engine (not SQLCipher) with the models' metadata,
+which is enough to exercise the dedupe key's UNIQUE constraint and the
+sentinel-tagging path without the encrypted-DB machinery.
+"""
+
+from __future__ import annotations
+
+import pytest
+from sqlalchemy import create_engine
+from sqlalchemy.orm import Session
+
+from app.ingest.service import parse_csv, run_ingest
+from app.models import (
+    Account,
+    Base,
+    Category,
+    CostCenter,
+    Transaction,
+)
+
+SAMPLE = """Posted Date,Reference Number,Payee,Address,Amount
+04/12/2026,2455012345,WHOLE FOODS MKT,SAN FRANCISCO CA US,-82.34
+04/13/2026,2455012346,PAYMENT - THANK YOU,,500.00
+04/14/2026,2455012347,DELTA AIR LINES,ATLANTA GA US,-345.10
+"""
+
+MAPPING = {
+    "transaction_date": "Posted Date",
+    "posted_date": "Posted Date",
+    "amount": "Amount",
+    "description": ["Payee", "Address"],
+}
+
+
+@pytest.fixture
+def session() -> Session:
+    engine = create_engine("sqlite://", future=True)
+    Base.metadata.create_all(engine)
+    s = Session(engine, future=True)
+    # Minimal seed: the two sentinels the categorizer assigns, plus an account.
+    s.add(Category(name="Uncategorized", slug="uncategorized", is_sentinel=True, sort_order=0))
+    s.add(CostCenter(name="Unassigned-Personal", slug="unassigned-personal", kind="personal", is_sentinel=True))
+    s.add(Account(kind="credit_card", display_name="BofA Test", bank="bofa"))
+    s.commit()
+    return s
+
+
+def _account(s: Session) -> Account:
+    return s.query(Account).first()
+
+
+def test_parse_csv_handles_blank_and_ragged_rows():
+    headers, rows = parse_csv("a,b,c\n1,2\n\n4,5,6,7\n")
+    assert headers == ["a", "b", "c"]
+    assert rows == [{"a": "1", "b": "2", "c": ""}, {"a": "4", "b": "5", "c": "6"}]
+
+
+def test_ingest_tags_sentinels_and_signs(session: Session):
+    result = run_ingest(session, _account(session), "stmt.csv", SAMPLE, MAPPING)
+    assert (result.imported, result.skipped, result.errors) == (3, 0, 0)
+
+    txns = session.query(Transaction).order_by(Transaction.posted_date).all()
+    assert [t.amount_cents for t in txns] == [-8234, 50000, -34510]
+    for t in txns:
+        assert t.category_flag == "red" and t.entity_flag == "red"
+        assert t.categorizer_source == "sentinel" and t.entity_source == "sentinel"
+        assert t.source == "csv_credit_card"
+    # Address preserved inside description_raw for the later location parser.
+    assert "SAN FRANCISCO CA US" in txns[0].description_raw
+
+
+def test_reimport_is_a_noop_and_lists_skipped(session: Session):
+    run_ingest(session, _account(session), "stmt.csv", SAMPLE, MAPPING)
+    again = run_ingest(session, _account(session), "stmt.csv", SAMPLE, MAPPING)
+    assert (again.imported, again.skipped) == (0, 3)
+    assert len(again.skipped_rows) == 3
+    assert session.query(Transaction).count() == 3  # nothing new written
+
+
+def test_force_import_writes_a_duplicate(session: Session):
+    run_ingest(session, _account(session), "stmt.csv", SAMPLE, MAPPING)
+    first = run_ingest(session, _account(session), "stmt.csv", SAMPLE, MAPPING)
+    forced_key = first.skipped_rows[0].dedupe_key
+
+    forced = run_ingest(
+        session, _account(session), "stmt.csv", SAMPLE, MAPPING, force_keys=[forced_key]
+    )
+    assert forced.imported == 1
+    assert forced.skipped == 2
+    assert session.query(Transaction).count() == 4  # the forced duplicate landed
+
+
+def test_in_file_identical_rows_import_as_distinct(session: Session):
+    # Two identical lines in one file (no reference mapped) are two real charges
+    # — e.g. two same-fare subway rides — so BOTH import...
+    doubled = SAMPLE + "04/12/2026,2455012345,WHOLE FOODS MKT,SAN FRANCISCO CA US,-82.34\n"
+    result = run_ingest(session, _account(session), "stmt.csv", doubled, MAPPING)
+    assert result.imported == 4
+    assert result.skipped == 0
+    # ...but re-importing that same file is still a no-op.
+    again = run_ingest(session, _account(session), "stmt.csv", doubled, MAPPING)
+    assert (again.imported, again.skipped) == (0, 4)
+
+
+def test_reference_number_disambiguates_duplicates(session: Session):
+    # Same date / amount / merchant, but distinct bank reference numbers → two
+    # genuinely distinct charges. With the reference mapped, both import and
+    # re-importing dedupes on the reference.
+    csv = (
+        "Posted Date,Reference Number,Payee,Address,Amount\n"
+        "04/12/2026,REF-A,SUBWAY MTA,NEW YORK NY US,-2.90\n"
+        "04/12/2026,REF-B,SUBWAY MTA,NEW YORK NY US,-2.90\n"
+    )
+    mapping = {**MAPPING, "reference": "Reference Number"}
+    first = run_ingest(session, _account(session), "subway.csv", csv, mapping)
+    assert (first.imported, first.skipped) == (2, 0)
+    again = run_ingest(session, _account(session), "subway.csv", csv, mapping)
+    assert (again.imported, again.skipped) == (0, 2)
+
+
+def test_unparseable_rows_become_errors_not_silent_drops(session: Session):
+    junk = SAMPLE + "Total,,,,not-a-number\n"
+    result = run_ingest(session, _account(session), "stmt.csv", junk, MAPPING)
+    assert result.imported == 3
+    assert result.errors == 1
+    assert result.error_rows[0].line  # has a 1-based line number

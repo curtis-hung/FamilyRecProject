@@ -1,38 +1,15 @@
 // Categories CRUD UI — Settings → Categories.
 //
-// Capabilities:
-// - Add a new category (POST).
-// - Rename inline (click name, edit, Enter to commit).
-// - Activate / deactivate (PATCH).
-// - Drag-and-drop reorder (dnd-kit, sortable handle on the left).
-// - **Reassign** all transactions tagged with this category to another category
-//   (the "recategorize every blank cell with a press of a button" affordance,
-//   available on the sentinel Uncategorized row too).
-// - **Delete** with a safety net: blocked when transactions still reference
-//   the category, with a cascade-delete option exposed in the confirm flow
-//   ("also delete the N transactions"). Sentinels are never deletable.
+// Capabilities: add, inline rename, activate/deactivate, drag-and-drop reorder,
+// bulk reassign of tagged transactions, and delete (with cascade when the
+// category still has transactions). Sentinels are never reorderable/deletable.
 //
-// Keyboard reorder works via dnd-kit's KeyboardSensor: focus the handle,
-// Space to grab, arrows to move, Space to drop, Escape to cancel.
+// Drag-and-drop and the delete confirm come from the shared primitives in
+// components/common/ so every list panel behaves identically.
 
 import { useEffect, useState } from "react";
-import {
-  DndContext,
-  KeyboardSensor,
-  PointerSensor,
-  closestCenter,
-  useSensor,
-  useSensors,
-  type DragEndEvent,
-} from "@dnd-kit/core";
-import {
-  SortableContext,
-  arrayMove,
-  sortableKeyboardCoordinates,
-  useSortable,
-  verticalListSortingStrategy,
-} from "@dnd-kit/sortable";
-import { CSS } from "@dnd-kit/utilities";
+import { SortableList, SortableRow, DragHandle, type DragProps } from "./common/SortableList";
+import { confirmCascadeDelete } from "./common/confirmDelete";
 import { api, type Category } from "../api";
 
 export function CategoriesPanel() {
@@ -41,11 +18,6 @@ export function CategoriesPanel() {
   const [error, setError] = useState<string | null>(null);
   const [savingId, setSavingId] = useState<number | null>(null);
   const [reassigningId, setReassigningId] = useState<number | null>(null);
-
-  const sensors = useSensors(
-    useSensor(PointerSensor, { activationConstraint: { distance: 4 } }),
-    useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates }),
-  );
 
   async function reload() {
     setRows(await api.listCategories({ include_sentinels: true }));
@@ -96,34 +68,16 @@ export function CategoriesPanel() {
 
   async function remove(row: Category) {
     setError(null);
-    if (row.transaction_count > 0) {
-      const yes = window.confirm(
-        `Delete "${row.name}" AND its ${row.transaction_count} ` +
-          `transaction(s)?\n\n` +
-          `Choosing OK deletes the category and every transaction tagged ` +
-          `with it. (Deleted transactions can be re-imported from their ` +
-          `original CSV; the dedupe slot is freed.)\n\n` +
-          `If you'd rather keep the transactions and just delete the ` +
-          `category, click Cancel, then use "Reassign all" to move them ` +
-          `to another category first.`,
-      );
-      if (!yes) return;
-      setSavingId(row.id);
-      try {
-        await api.deleteCategory(row.id, { cascade: true });
-        await reload();
-      } catch (e) {
-        setError(e instanceof Error ? e.message : String(e));
-      } finally {
-        setSavingId(null);
-      }
-      return;
-    }
-    const yes = window.confirm(`Delete "${row.name}"? This can't be undone.`);
-    if (!yes) return;
+    const { proceed, cascade } = confirmCascadeDelete({
+      name: row.name,
+      count: row.transaction_count,
+      childNoun: "transaction",
+      altNote: 'To keep the transactions, click Cancel, then use "Reassign all" to move them first.',
+    });
+    if (!proceed) return;
     setSavingId(row.id);
     try {
-      await api.deleteCategory(row.id);
+      await api.deleteCategory(row.id, { cascade });
       await reload();
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
@@ -139,8 +93,6 @@ export function CategoriesPanel() {
       const res = await api.reassignTransactions(fromRow.id, toId);
       setReassigningId(null);
       await reload();
-      // Light feedback for the bulk move; surfaced in the panel-help area
-      // is too quiet — we'll use the error banner with a neutral message.
       const target = (rows ?? []).find((r) => r.id === toId);
       setError(
         `Moved ${res.moved} transaction(s) from "${fromRow.name}" to "${target?.name ?? "selected category"}".`,
@@ -152,29 +104,15 @@ export function CategoriesPanel() {
     }
   }
 
-  async function handleDragEnd(event: DragEndEvent) {
-    const { active, over } = event;
-    if (!over || active.id === over.id || !rows) return;
-
-    const nonSentinelOrdered = rows
-      .filter((r) => !r.is_sentinel)
-      .slice()
-      .sort((a, b) => a.sort_order - b.sort_order);
-    const oldIdx = nonSentinelOrdered.findIndex((r) => r.id === active.id);
-    const newIdx = nonSentinelOrdered.findIndex((r) => r.id === over.id);
-    if (oldIdx < 0 || newIdx < 0) return;
-
-    const next = arrayMove(nonSentinelOrdered, oldIdx, newIdx);
-
+  async function handleReorder(newIds: number[]) {
+    if (!rows) return;
     const prev = rows;
-    setRows([
-      ...next.map((r, i) => ({ ...r, sort_order: (i + 1) * 10 })),
-      ...rows.filter((r) => r.is_sentinel),
-    ]);
-
+    const byId = new Map(rows.map((r) => [r.id, r]));
+    const reordered = newIds.map((id, i) => ({ ...byId.get(id)!, sort_order: (i + 1) * 10 }));
+    setRows([...reordered, ...rows.filter((r) => r.is_sentinel)]);
     setError(null);
     try {
-      await api.reorderCategories(next.map((r) => r.id));
+      await api.reorderCategories(newIds);
       await reload();
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
@@ -221,61 +159,57 @@ export function CategoriesPanel() {
 
       {error && <div className="panel-error">{error}</div>}
 
-      <DndContext
-        sensors={sensors}
-        collisionDetection={closestCenter}
-        onDragEnd={handleDragEnd}
-      >
-        <table className="ctable">
-          <thead>
-            <tr>
-              <th></th>
-              <th>Name</th>
-              <th>Status</th>
-              <th></th>
-            </tr>
-          </thead>
-          <tbody>
-            <SortableContext
-              items={nonSentinelOrdered.map((r) => r.id)}
-              strategy={verticalListSortingStrategy}
-            >
-              {nonSentinelOrdered.map((c) => (
-                <SortableCategoryRow
-                  key={c.id}
-                  row={c}
-                  busy={savingId === c.id}
-                  reassigning={reassigningId === c.id}
-                  reassignTargets={activeTargets.filter((t) => t.id !== c.id)}
-                  onRename={(name) => rename(c.id, name)}
-                  onToggleActive={(active) => toggleActive(c.id, active)}
-                  onDelete={() => remove(c)}
-                  onStartReassign={() => setReassigningId(c.id)}
-                  onCancelReassign={() => setReassigningId(null)}
-                  onReassign={(toId) => reassign(c, toId)}
-                />
-              ))}
-            </SortableContext>
-            {sentinels.map((c) => (
-              <SentinelRow
-                key={c.id}
-                row={c}
-                busy={savingId === c.id}
-                reassigning={reassigningId === c.id}
-                reassignTargets={activeTargets.filter((t) => t.id !== c.id)}
-                onStartReassign={() => setReassigningId(c.id)}
-                onCancelReassign={() => setReassigningId(null)}
-                onReassign={(toId) => reassign(c, toId)}
-              />
+      <table className="ctable">
+        <thead>
+          <tr>
+            <th></th>
+            <th>Name</th>
+            <th>Status</th>
+            <th></th>
+          </tr>
+        </thead>
+        <tbody>
+          <SortableList ids={nonSentinelOrdered.map((r) => r.id)} onReorder={handleReorder}>
+            {nonSentinelOrdered.map((c) => (
+              <SortableRow key={c.id} id={c.id}>
+                {(drag) => (
+                  <CategoryRow
+                    drag={drag}
+                    row={c}
+                    busy={savingId === c.id}
+                    reassigning={reassigningId === c.id}
+                    reassignTargets={activeTargets.filter((t) => t.id !== c.id)}
+                    onRename={(name) => rename(c.id, name)}
+                    onToggleActive={(active) => toggleActive(c.id, active)}
+                    onDelete={() => remove(c)}
+                    onStartReassign={() => setReassigningId(c.id)}
+                    onCancelReassign={() => setReassigningId(null)}
+                    onReassign={(toId) => reassign(c, toId)}
+                  />
+                )}
+              </SortableRow>
             ))}
-          </tbody>
-        </table>
-      </DndContext>
+          </SortableList>
+          {sentinels.map((c) => (
+            <SentinelRow
+              key={c.id}
+              row={c}
+              busy={savingId === c.id}
+              reassigning={reassigningId === c.id}
+              reassignTargets={activeTargets.filter((t) => t.id !== c.id)}
+              onStartReassign={() => setReassigningId(c.id)}
+              onCancelReassign={() => setReassigningId(null)}
+              onReassign={(toId) => reassign(c, toId)}
+            />
+          ))}
+        </tbody>
+      </table>
     </div>
   );
 }
 
-interface SortableRowProps {
+interface CategoryRowProps {
+  drag: DragProps;
   row: Category;
   busy: boolean;
   reassigning: boolean;
@@ -288,16 +222,8 @@ interface SortableRowProps {
   onReassign: (toId: number) => void;
 }
 
-function SortableCategoryRow(props: SortableRowProps) {
-  const { row, busy, reassigning } = props;
-  const { attributes, listeners, setNodeRef, transform, transition, isDragging } =
-    useSortable({ id: row.id });
-  const style: React.CSSProperties = {
-    transform: CSS.Transform.toString(transform),
-    transition,
-    opacity: isDragging ? 0.4 : 1,
-  };
-
+function CategoryRow(props: CategoryRowProps) {
+  const { drag, row, busy, reassigning } = props;
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState(row.name);
 
@@ -307,22 +233,9 @@ function SortableCategoryRow(props: SortableRowProps) {
   }
 
   return (
-    <tr
-      ref={setNodeRef}
-      style={style}
-      className={!row.is_active ? "inactive" : undefined}
-    >
+    <tr ref={drag.setNodeRef} style={drag.style} className={!row.is_active ? "inactive" : undefined}>
       <td className="drag-cell">
-        <button
-          type="button"
-          className="drag-handle"
-          {...attributes}
-          {...listeners}
-          aria-label="Drag to reorder"
-          title="Drag to reorder"
-        >
-          ⋮⋮
-        </button>
+        <DragHandle {...drag.handleProps} />
       </td>
       <td>
         {editing ? (
@@ -341,11 +254,7 @@ function SortableCategoryRow(props: SortableRowProps) {
           />
         ) : (
           <>
-            <span
-              className="editable"
-              onClick={() => setEditing(true)}
-              title="Click to rename"
-            >
+            <span className="editable" onClick={() => setEditing(true)} title="Click to rename">
               {row.name}
             </span>
             {row.transaction_count > 0 && (
@@ -366,11 +275,7 @@ function SortableCategoryRow(props: SortableRowProps) {
         ) : (
           <>
             {row.transaction_count > 0 && (
-              <button
-                className="ghost"
-                disabled={busy}
-                onClick={props.onStartReassign}
-              >
+              <button className="ghost" disabled={busy} onClick={props.onStartReassign}>
                 Reassign all
               </button>
             )}

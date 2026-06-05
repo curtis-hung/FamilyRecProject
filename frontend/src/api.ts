@@ -38,6 +38,77 @@ export interface Category {
   transaction_count: number;
 }
 
+export interface Account {
+  id: number;
+  kind: string;
+  display_name: string;
+  bank: string | null;
+  last4: string | null;
+  default_cost_center_id: number | null;
+  is_active: boolean;
+  sort_order: number;
+  notes: string | null;
+  transaction_count: number;
+}
+
+export interface Bank {
+  key: string;
+  display: string;
+}
+
+// A column mapping: which CSV column feeds each normalized field.
+export interface ColumnMapping {
+  transaction_date: string;
+  posted_date: string | null;
+  amount: string;
+  description: string[];
+  // The bank's per-transaction id, when the file has one. Distinguishes a real
+  // duplicate charge (e.g. two same-fare subway rides) from re-importing a file.
+  reference: string | null;
+}
+
+export interface ImportPreview {
+  headers: string[];
+  signature: string;
+  bank_display: string;
+  saved_mapping: ColumnMapping | null;
+  suggested_mapping: ColumnMapping | null;
+  sample_rows: Record<string, string>[];
+  row_count: number;
+}
+
+export interface SkippedRow {
+  dedupe_key: string;
+  posted_date: string;
+  description_raw: string;
+  amount_cents: number;
+}
+
+export interface ImportedRow {
+  posted_date: string;
+  transaction_date: string;
+  amount_cents: number;
+  description_raw: string;
+  merchant: string | null;
+}
+
+export interface ErrorRow {
+  line: number;
+  reason: string;
+}
+
+export interface ImportResult {
+  imported: number;
+  skipped: number;
+  errors: number;
+  skipped_rows: SkippedRow[];
+  error_rows: ErrorRow[];
+  imported_preview: ImportedRow[];
+  source_file_id: number | null;
+  signature: string | null;
+  mapping_saved: boolean;
+}
+
 export interface SetupStatus {
   completed: boolean;
   reconciliation_start_date: string | null; // ISO date
@@ -123,4 +194,67 @@ export const api = {
       `/api/categories/${fromId}/reassign-to/${toId}`,
       {},
     ),
+
+  listBanks: () => getJson<Bank[]>("/api/accounts/banks"),
+  listAccounts: (opts: { only_active?: boolean } = {}) => {
+    const qs = opts.only_active ? "?only_active=true" : "";
+    return getJson<Account[]>(`/api/accounts${qs}`);
+  },
+  createAccount: (body: {
+    display_name: string;
+    bank: string;
+    last4?: string | null;
+    default_cost_center_id?: number | null;
+    notes?: string | null;
+  }) => sendJson<Account>("POST", "/api/accounts", body),
+  patchAccount: (
+    id: number,
+    patch: Partial<{
+      display_name: string;
+      bank: string;
+      last4: string | null;
+      default_cost_center_id: number | null;
+      is_active: boolean;
+      notes: string | null;
+    }>,
+  ) => sendJson<Account>("PATCH", `/api/accounts/${id}`, patch),
+  reorderAccounts: (ids: number[]) => sendJson<Account[]>("PUT", "/api/accounts/reorder", { ids }),
+  deleteAccount: async (id: number, opts?: { cascade?: boolean }) => {
+    const qs = opts?.cascade ? "?cascade=true" : "";
+    const res = await fetch(`/api/accounts/${id}${qs}`, { method: "DELETE" });
+    if (res.status === 204) return;
+    const detail = await res
+      .json()
+      .then((j: { detail?: string }) => j.detail ?? res.statusText)
+      .catch(() => res.statusText);
+    const err = new Error(detail) as Error & { status?: number };
+    err.status = res.status;
+    throw err;
+  },
+
+  previewImport: (accountId: number, filename: string, content: string) =>
+    sendJson<ImportPreview>("POST", `/api/accounts/${accountId}/imports/preview`, {
+      filename,
+      content,
+    }),
+  runImport: (
+    accountId: number,
+    body: {
+      filename: string;
+      content: string;
+      mapping: ColumnMapping;
+      save_mapping: boolean;
+      force_keys?: string[];
+    },
+  ) => sendJson<ImportResult>("POST", `/api/accounts/${accountId}/imports`, body),
 };
+
+// Shared formatter: signed integer cents → "-$82.34".
+export function formatCents(cents: number): string {
+  const sign = cents < 0 ? "-" : "";
+  const abs = Math.abs(cents);
+  return `${sign}$${(abs / 100).toLocaleString("en-US", {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  })}`;
+}

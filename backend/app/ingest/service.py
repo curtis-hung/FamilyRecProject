@@ -1,0 +1,396 @@
+"""Ingest orchestration: CSV bytes → normalized, sentinel-tagged transactions.
+
+Flow (slice 1A.3):
+1. Parse the CSV into a header row + data rows (robust to ragged rows / BOM).
+2. Resolve the account's bank adapter and the column mapping (saved mapping for
+   this header signature, else the adapter's suggestion, else the one the user
+   just confirmed in the column-mapping UI).
+3. Normalize each row to the internal schema, applying the adapter's sign
+   convention. Rows that can't be parsed (junk/total lines) are collected as
+   `errors`, never silently dropped.
+4. Tag every row with the sentinels (`Uncategorized` + `Unassigned-Personal`,
+   both red) — the only categorizer that exists this slice. `categorizer_source`
+   and `entity_source` are `'sentinel'`.
+5. Dedupe on the SHA-1 key (docs/architecture.md §2). Duplicates are skipped and
+   reported verbatim so the operator can see them — silent dedupe is
+   unacceptable. A row whose base key is in `force_keys` is imported anyway with
+   a salted key (the "Force-import as new" affordance).
+6. Record the upload in `source_files` and (optionally) persist the mapping.
+"""
+
+from __future__ import annotations
+
+import csv
+import hashlib
+import io
+from collections import defaultdict
+from dataclasses import dataclass, field
+from datetime import date
+
+from sqlalchemy.orm import Session
+
+from app.ingest.adapters import get_adapter
+from app.ingest.adapters.base import REQUIRED_FIELDS, FieldMapping
+from app.ingest.normalize import (
+    best_effort_merchant,
+    compute_dedupe_key,
+    header_signature,
+    normalize_description,
+    parse_amount_cents,  # noqa: F401  (re-exported for tests/back-compat)
+    parse_date,
+)
+from app.models import (
+    SENTINEL_CATEGORY_SLUG,
+    Account,
+    Category,
+    CostCenter,
+    CsvColumnMapping,
+    SourceFile,
+    Transaction,
+)
+
+SENTINEL_PERSONAL_SLUG = "unassigned-personal"
+
+
+# ─── Parsed/normalized intermediate shapes ─────────────────────────────────────
+
+
+@dataclass
+class NormalizedRow:
+    posted_date: date
+    transaction_date: date
+    amount_cents: int
+    description_raw: str
+    description_normalized: str
+    merchant: str | None
+    reference: str  # bank's per-transaction id, or "" if the file has none
+    dedupe_key: str = ""  # assigned in run_ingest once the file-wide ordinal is known
+
+
+@dataclass
+class SkippedRow:
+    dedupe_key: str
+    posted_date: date
+    description_raw: str
+    amount_cents: int
+
+
+@dataclass
+class ErrorRow:
+    line: int
+    reason: str
+    raw: dict[str, str]
+
+
+@dataclass
+class PreviewResult:
+    headers: list[str]
+    signature: str
+    bank_display: str
+    saved_mapping: FieldMapping | None
+    suggested_mapping: FieldMapping | None
+    sample_rows: list[dict[str, str]]
+    row_count: int
+
+
+@dataclass
+class ImportResult:
+    imported: int
+    skipped: int
+    errors: int
+    skipped_rows: list[SkippedRow] = field(default_factory=list)
+    error_rows: list[ErrorRow] = field(default_factory=list)
+    imported_preview: list[NormalizedRow] = field(default_factory=list)
+    source_file_id: int | None = None
+    signature: str | None = None
+    mapping_saved: bool = False
+
+
+# ─── CSV parsing ───────────────────────────────────────────────────────────────
+
+
+def parse_csv(content: str) -> tuple[list[str], list[dict[str, str]]]:
+    """Return (headers, rows). Robust to a leading BOM, blank lines, and rows
+    that are shorter/longer than the header (padded/truncated to fit)."""
+    text = content.lstrip("﻿")
+    raw_rows = [r for r in csv.reader(io.StringIO(text)) if any(c.strip() for c in r)]
+    if not raw_rows:
+        return [], []
+    headers = [h.strip() for h in raw_rows[0]]
+    width = len(headers)
+    rows: list[dict[str, str]] = []
+    for r in raw_rows[1:]:
+        cells = (list(r) + [""] * width)[:width]
+        rows.append(dict(zip(headers, cells, strict=True)))
+    return headers, rows
+
+
+# ─── Mapping helpers ───────────────────────────────────────────────────────────
+
+
+def _description_columns(mapping: FieldMapping) -> list[str]:
+    desc = mapping.get("description")
+    if isinstance(desc, str):
+        return [desc]
+    if isinstance(desc, list):
+        return [c for c in desc if c]
+    return []
+
+
+def validate_mapping(mapping: FieldMapping, headers: list[str]) -> None:
+    """Raise ValueError if the mapping is missing a required field or points at
+    a column that isn't in the header row."""
+    header_set = set(headers)
+    for fld in REQUIRED_FIELDS:
+        if not mapping.get(fld):
+            raise ValueError(f"Mapping is missing required field: {fld}")
+    cols = [
+        mapping["transaction_date"],
+        mapping.get("posted_date") or mapping["transaction_date"],
+        mapping["amount"],
+        *_description_columns(mapping),
+    ]
+    ref = mapping.get("reference")
+    if ref:
+        cols.append(ref)
+    for col in cols:
+        if col not in header_set:
+            raise ValueError(f"Mapped column not found in file: {col!r}")
+    if not _description_columns(mapping):
+        raise ValueError("Mapping is missing required field: description")
+
+
+def _normalize_row(
+    adapter, mapping: FieldMapping, account_id: int, raw: dict[str, str]
+) -> NormalizedRow:
+    tx_date = parse_date(raw[mapping["transaction_date"]])
+    posted_col = mapping.get("posted_date") or mapping["transaction_date"]
+    posted = parse_date(raw[posted_col])
+    amount_cents = adapter.amount_to_cents(raw[mapping["amount"]])
+
+    desc_cols = _description_columns(mapping)
+    parts = [raw.get(c, "").strip() for c in desc_cols]
+    description_raw = " ".join(p for p in parts if p).strip()
+    if not description_raw:
+        raise ValueError("Row has an empty description")
+
+    description_normalized = normalize_description(description_raw)
+    merchant = best_effort_merchant(parts[0] if parts and parts[0] else description_raw)
+    ref_col = mapping.get("reference")
+    reference = raw.get(ref_col, "").strip() if isinstance(ref_col, str) and ref_col else ""
+    return NormalizedRow(
+        posted_date=posted,
+        transaction_date=tx_date,
+        amount_cents=amount_cents,
+        description_raw=description_raw,
+        description_normalized=description_normalized,
+        merchant=merchant,
+        reference=reference,
+    )
+
+
+# ─── Preview ───────────────────────────────────────────────────────────────────
+
+
+def build_preview(s: Session, account: Account, content: str) -> PreviewResult:
+    """Analyze an uploaded CSV without writing anything.
+
+    Drives the column-mapping UI: returns the headers, a few sample rows, the
+    saved mapping for this header signature (if the operator mapped this layout
+    before), and the adapter's suggested mapping for a first-time layout.
+    """
+    adapter = get_adapter(account.bank)
+    headers, rows = parse_csv(content)
+    sig = header_signature(headers)
+
+    saved = (
+        s.query(CsvColumnMapping)
+        .filter_by(account_id=account.id, mapping_signature=sig)
+        .first()
+    )
+    saved_mapping = _load_mapping(saved) if saved else None
+
+    return PreviewResult(
+        headers=headers,
+        signature=sig,
+        bank_display=adapter.bank_display,
+        saved_mapping=saved_mapping,
+        suggested_mapping=adapter.suggest_mapping(headers),
+        sample_rows=rows[:5],
+        row_count=len(rows),
+    )
+
+
+# ─── Ingest ────────────────────────────────────────────────────────────────────
+
+
+def _sentinel_ids(s: Session) -> tuple[int, int]:
+    cat = s.query(Category).filter_by(slug=SENTINEL_CATEGORY_SLUG).first()
+    cc = s.query(CostCenter).filter_by(slug=SENTINEL_PERSONAL_SLUG).first()
+    if cat is None or cc is None:
+        raise RuntimeError("Sentinel category/cost-center missing; seed did not run.")
+    return cat.id, cc.id
+
+
+def _load_mapping(row: CsvColumnMapping) -> FieldMapping:
+    import json
+
+    return json.loads(row.mapping_json)
+
+
+def run_ingest(
+    s: Session,
+    account: Account,
+    filename: str,
+    content: str,
+    mapping: FieldMapping,
+    *,
+    save_mapping: bool = False,
+    force_keys: list[str] | None = None,
+) -> ImportResult:
+    import json
+
+    adapter = get_adapter(account.bank)
+    headers, rows = parse_csv(content)
+    validate_mapping(mapping, headers)
+    sig = header_signature(headers)
+    force = set(force_keys or [])
+
+    sentinel_cat_id, sentinel_cc_id = _sentinel_ids(s)
+
+    # Pre-load existing dedupe keys for this account in one query.
+    existing_keys: set[str] = {
+        k
+        for (k,) in s.query(Transaction.dedupe_key)
+        .filter(Transaction.account_id == account.id)
+        .all()
+    }
+
+    # First pass: normalize + assign each row's dedupe key, and compute coverage
+    # from every successfully-parsed row. The dedupe key's discriminator is the
+    # bank reference when present, else the occurrence index among identical
+    # rows within this file — so legitimate repeat charges (e.g. two same-fare
+    # subway rides) import as distinct while re-importing the file still dedupes.
+    normalized: list[tuple[int, NormalizedRow]] = []
+    errors: list[ErrorRow] = []
+    occurrence: dict[tuple[date, int, str], int] = defaultdict(int)
+    for idx, raw in enumerate(rows):
+        try:
+            nr = _normalize_row(adapter, mapping, account.id, raw)
+        except (ValueError, KeyError) as e:
+            errors.append(ErrorRow(line=idx + 2, reason=str(e), raw=raw))  # +2: header + 1-index
+            continue
+        base = (nr.posted_date, nr.amount_cents, nr.description_normalized)
+        if nr.reference:
+            discriminator = nr.reference
+        else:
+            discriminator = f"#{occurrence[base]}"
+            occurrence[base] += 1
+        nr.dedupe_key = compute_dedupe_key(
+            account.id, nr.posted_date, nr.amount_cents, nr.description_normalized, discriminator
+        )
+        normalized.append((idx, nr))
+
+    coverage = [nr.posted_date for _, nr in normalized]
+    coverage_start = min(coverage) if coverage else None
+    coverage_end = max(coverage) if coverage else None
+
+    sha = hashlib.sha256(content.encode("utf-8")).hexdigest()
+    source_file = SourceFile(
+        account_id=account.id,
+        filename=filename,
+        sha256=sha,
+        coverage_start=coverage_start,
+        coverage_end=coverage_end,
+        row_count=len(normalized),
+    )
+    s.add(source_file)
+    s.flush()  # need source_file.id for forced-key salting + FK
+
+    seen: set[str] = set(existing_keys)
+    imported_preview: list[NormalizedRow] = []
+    skipped_rows: list[SkippedRow] = []
+    imported = 0
+
+    for idx, nr in normalized:
+        is_dup = nr.dedupe_key in seen
+        if is_dup and nr.dedupe_key not in force:
+            skipped_rows.append(
+                SkippedRow(
+                    dedupe_key=nr.dedupe_key,
+                    posted_date=nr.posted_date,
+                    description_raw=nr.description_raw,
+                    amount_cents=nr.amount_cents,
+                )
+            )
+            continue
+
+        # Forced duplicate → salt the key so the UNIQUE constraint holds while
+        # still writing the row the operator explicitly asked to keep.
+        key = nr.dedupe_key
+        if is_dup:
+            key = f"{nr.dedupe_key}:forced:{source_file.id}:{idx}"
+
+        s.add(
+            Transaction(
+                account_id=account.id,
+                posted_date=nr.posted_date,
+                transaction_date=nr.transaction_date,
+                amount_cents=nr.amount_cents,
+                currency="USD",
+                description_raw=nr.description_raw,
+                description_normalized=nr.description_normalized,
+                merchant=nr.merchant,
+                location_city=None,
+                location_state=None,
+                category_id=sentinel_cat_id,
+                cost_center_id=sentinel_cc_id,
+                category_flag="red",
+                entity_flag="red",
+                categorizer_source="sentinel",
+                categorizer_explanation="No rule matched yet; awaiting categorization.",
+                entity_source="sentinel",
+                entity_explanation="No rule matched yet; awaiting attribution.",
+                source="csv_credit_card",
+                source_file_id=source_file.id,
+                dedupe_key=key,
+            )
+        )
+        seen.add(key)
+        imported += 1
+        if len(imported_preview) < 100:
+            imported_preview.append(nr)
+
+    mapping_saved = False
+    if save_mapping:
+        existing = (
+            s.query(CsvColumnMapping)
+            .filter_by(account_id=account.id, mapping_signature=sig)
+            .first()
+        )
+        if existing is None:
+            s.add(
+                CsvColumnMapping(
+                    account_id=account.id,
+                    mapping_signature=sig,
+                    mapping_json=json.dumps(mapping),
+                )
+            )
+            mapping_saved = True
+        elif existing.mapping_json != json.dumps(mapping):
+            existing.mapping_json = json.dumps(mapping)
+            mapping_saved = True
+
+    s.flush()
+
+    return ImportResult(
+        imported=imported,
+        skipped=len(skipped_rows),
+        errors=len(errors),
+        skipped_rows=skipped_rows,
+        error_rows=errors[:50],
+        imported_preview=imported_preview,
+        source_file_id=source_file.id,
+        signature=sig,
+        mapping_saved=mapping_saved,
+    )

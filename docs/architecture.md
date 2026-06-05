@@ -110,7 +110,7 @@ A single `transactions` table holds every line from every source.
 | `dedupe_key` | TEXT UNIQUE | see below |
 | `created_at`, `updated_at` | TIMESTAMP | |
 
-**Dedupe key.** A SHA-1 of `(account_id, posted_date, amount_cents, description_normalized)`. UNIQUE at the DB level. Re-importing the same CSV is a no-op. Edge case: two genuinely identical same-day same-amount charges from one merchant get the same key — the second one is treated as a duplicate.
+**Dedupe key.** A SHA-1 of `(account_id, posted_date, amount_cents, description_normalized, discriminator)`. UNIQUE at the DB level. Re-importing the same CSV is a no-op. The `discriminator` distinguishes a genuine duplicate charge from a file re-import (decision log 2026-06-05): it is the bank's per-transaction **reference number** when the CSV provides one (mapped via the column mapping's optional `reference` field), else the row's **occurrence index among identical rows within the same file** (`#0`, `#1`, …). This means two genuinely distinct same-day/same-amount/same-merchant charges (e.g. two equal subway fares) both import, while re-uploading the same statement still dedupes. The earlier behavior — "the second identical row is treated as a duplicate" — is superseded; the `Force-import as new` affordance below remains for the rare case of forcing a copy beyond what the file itself contains.
 
 **Dedupe visibility (mandatory).** Silent dedupe is unacceptable — a dropped row is indistinguishable from no row, and the operator should never lose a row they intended to import without being told. Every CSV upload therefore produces an explicit result toast:
 

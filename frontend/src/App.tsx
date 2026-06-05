@@ -11,6 +11,8 @@ import { useEffect, useState } from "react";
 import { PassphraseGate } from "./components/PassphraseGate";
 import { SetupWizard } from "./components/SetupWizard";
 import { CategoriesPanel } from "./components/CategoriesPanel";
+import { AccountsPanel } from "./components/AccountsPanel";
+import { ImportPanel } from "./components/ImportPanel";
 import { api, type SetupStatus } from "./api";
 
 export function App() {
@@ -43,7 +45,7 @@ function PostUnlockShell() {
   return <MainShell setupStatus={setupStatus} />;
 }
 
-type View = "workspace" | "categories";
+type View = "workspace" | "import" | "accounts" | "categories";
 
 function MainShell({ setupStatus }: { setupStatus: SetupStatus }) {
   const [view, setView] = useState<View>("workspace");
@@ -71,19 +73,33 @@ function MainShell({ setupStatus }: { setupStatus: SetupStatus }) {
             Workspace
           </button>
           <button
+            className={view === "import" ? "navlink active" : "navlink"}
+            onClick={() => setView("import")}
+          >
+            Import
+          </button>
+          <button
+            className={view === "accounts" ? "navlink active" : "navlink"}
+            onClick={() => setView("accounts")}
+          >
+            Accounts
+          </button>
+          <button
             className={view === "categories" ? "navlink active" : "navlink"}
             onClick={() => setView("categories")}
           >
             Categories
           </button>
         </nav>
-        <span className="phase">slice 1A.2 — setup complete</span>
+        <span className="phase">slice 1A.3 — accounts &amp; CSV import</span>
         <button onClick={handleLock} disabled={locking} className="lock-btn">
           {locking ? "..." : "Lock"}
         </button>
       </header>
       <main className="content">
         {view === "workspace" && <WorkspacePlaceholder setupStatus={setupStatus} />}
+        {view === "import" && <ImportPanel />}
+        {view === "accounts" && <AccountsPanel />}
         {view === "categories" && <CategoriesPanel />}
       </main>
     </div>
@@ -96,8 +112,9 @@ function WorkspacePlaceholder({ setupStatus }: { setupStatus: SetupStatus }) {
       <h2>Workspace</h2>
       <p>Setup is done. Reconciliation start date: <strong>{setupStatus.reconciliation_start_date}</strong>.</p>
       <p className="muted">
-        Slice 1A.3 lands credit-card accounts and CSV upload. Slice 1A.4 replaces this page
-        with the transactions grid where you&rsquo;ll spend your day.
+        Add your credit cards under <strong>Accounts</strong>, then bring statements in under{" "}
+        <strong>Import</strong>. Slice 1A.4 replaces this page with the transactions grid where
+        you&rsquo;ll spend your day.
       </p>
     </div>
   );
