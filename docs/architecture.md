@@ -225,8 +225,8 @@ The output `(parsed_city, parsed_state)` is also stored on the transaction as `l
 
 Exceptions:
 - Any location- or card-default-derived entity tag is **at most** yellow regardless of nominal confidence.
-- Any sentinel is red.
-- Any axis filled by user manual edit is green (the user is the authority).
+- Sentinels carry a fixed flag colour by *kind* (refined 2026-06-08, see decision log): `Uncategorized` and `Needs-Review` are **red** (a decision is missing — no category, or personal-vs-business undecided); `Unassigned-Personal` and `Unassigned-Business` are **yellow** (a to-do — the side is known but the specific person/building isn't). This holds wherever a sentinel lands, at ingest or by manual edit. The canonical map lives in `app/models.py` (`SENTINEL_FLAG_COLOR`).
+- Any axis filled by user manual edit to a **real** (non-sentinel) category/cost-center is green (the user is the authority); a manual edit to a sentinel takes that sentinel's colour above.
 
 ### 3.5 Concurrency / multiple matches
 

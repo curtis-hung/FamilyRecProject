@@ -22,11 +22,12 @@ with no extra backend dependency.
 
 from __future__ import annotations
 
-from datetime import date
+from datetime import date, datetime
 from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
+from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from app.db import get_session
@@ -37,9 +38,10 @@ from app.ingest.service import (
     build_preview,
     run_ingest,
 )
-from app.models import Account
+from app.models import Account, SourceFile, Transaction
 
 router = APIRouter(prefix="/api/accounts", tags=["imports"])
+history_router = APIRouter(prefix="/api/imports", tags=["imports"])
 
 
 # ─── Request models ────────────────────────────────────────────────────────────
@@ -198,3 +200,48 @@ def run_import(
         signature=result.signature,
         mapping_saved=result.mapping_saved,
     )
+
+
+# ─── Import history ────────────────────────────────────────────────────────────
+
+
+class ImportHistoryItem(BaseModel):
+    id: int
+    filename: str
+    uploaded_at: datetime
+    account_id: Optional[int] = None
+    account_display_name: Optional[str] = None
+    coverage_start: Optional[date] = None
+    coverage_end: Optional[date] = None
+    row_count: Optional[int] = None
+    imported_count: int
+
+
+@history_router.get("", response_model=list[ImportHistoryItem])
+def list_imports(s: Session = Depends(get_session)) -> list[ImportHistoryItem]:
+    """Every past upload (newest first) with how many of its rows currently
+    live in the DB — the grid's import-history surface. The verbatim
+    skipped-rows panel remains part of the upload result (slice 1A.3)."""
+    counts = dict(
+        s.query(Transaction.source_file_id, func.count(Transaction.id))
+        .group_by(Transaction.source_file_id)
+        .all()
+    )
+    accounts = {a.id: a for a in s.query(Account).all()}
+    files = s.query(SourceFile).order_by(SourceFile.uploaded_at.desc(), SourceFile.id.desc()).all()
+    return [
+        ImportHistoryItem(
+            id=f.id,
+            filename=f.filename,
+            uploaded_at=f.uploaded_at,
+            account_id=f.account_id,
+            account_display_name=(
+                accounts[f.account_id].display_name if f.account_id in accounts else None
+            ),
+            coverage_start=f.coverage_start,
+            coverage_end=f.coverage_end,
+            row_count=f.row_count,
+            imported_count=counts.get(f.id, 0),
+        )
+        for f in files
+    ]

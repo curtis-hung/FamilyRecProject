@@ -292,3 +292,23 @@ SENTINEL_COST_CENTER_SLUGS = {
     "needs-review",
 }
 SENTINEL_CATEGORY_SLUG = "uncategorized"
+
+# The flag colour each sentinel carries wherever it lands — at ingest or when a
+# user manually picks it (docs/decisions.md 2026-06-08):
+#   red    = needs a decision: no category (Uncategorized), or we don't even
+#            know personal-vs-business (Needs-Review).
+#   yellow = a to-do: the side is known but the specific entity isn't
+#            (Unassigned-Personal = "personal, but who?"; Unassigned-Business =
+#            "business, but which building?"). Inferred tags (geography / card
+#            default, later slices) are yellow for the same "worth a glance" reason.
+SENTINEL_FLAG_COLOR = {
+    "uncategorized": "red",
+    "needs-review": "red",
+    "unassigned-personal": "yellow",
+    "unassigned-business": "yellow",
+}
+
+
+def sentinel_flag_color(slug: str) -> str:
+    """Flag colour for a sentinel slug; defaults to red for safety."""
+    return SENTINEL_FLAG_COLOR.get(slug, "red")

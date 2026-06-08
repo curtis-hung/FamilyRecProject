@@ -765,3 +765,314 @@ button:disabled {
   flex-direction: column;
   gap: 8px;
 }
+
+.import-history {
+  margin-top: 28px;
+  border-top: 1px solid var(--border);
+  padding-top: 16px;
+}
+.import-history h3 {
+  margin: 0 0 12px;
+  font-size: 15px;
+}
+.history-table {
+  font-size: 12px;
+}
+
+/* --- Transactions grid (workspace) --- */
+
+.content-grid {
+  padding: 12px 16px 0;
+  display: flex;
+  min-height: 0;
+}
+.grid-workspace {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  flex: 1;
+  min-width: 0;
+}
+.grid-shell {
+  height: calc(100vh - 210px);
+  min-height: 320px;
+  width: 100%;
+}
+
+.flag-dock {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  flex-wrap: wrap;
+}
+.flag-dock-label {
+  font-size: 12px;
+  color: var(--muted);
+  text-transform: uppercase;
+  letter-spacing: 0.5px;
+  margin-right: 4px;
+}
+.dock-count {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  background: transparent;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  color: var(--text);
+  padding: 4px 10px;
+  font-size: 13px;
+  text-transform: capitalize;
+}
+.dock-count:hover {
+  background: rgba(255, 255, 255, 0.04);
+}
+.dock-count.red.active {
+  border-color: #ff6b6b;
+  background: rgba(255, 107, 107, 0.12);
+}
+.dock-count.yellow.active {
+  border-color: #e0b341;
+  background: rgba(224, 179, 65, 0.12);
+}
+.dock-count.green.active {
+  border-color: #4caf73;
+  background: rgba(76, 175, 115, 0.12);
+}
+.dock-divider {
+  width: 1px;
+  align-self: stretch;
+  background: var(--border);
+  margin: 2px 4px;
+}
+.flag-dock-summary {
+  font-size: 13px;
+  color: var(--muted);
+  white-space: nowrap;
+}
+.flag-presets {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.preset {
+  background: transparent;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  color: var(--muted);
+  padding: 4px 10px;
+  font-size: 12px;
+}
+.preset:hover {
+  color: var(--text);
+}
+.preset.active {
+  color: var(--text);
+  background: rgba(79, 140, 255, 0.12);
+  border-color: rgba(79, 140, 255, 0.4);
+}
+
+.account-tabs {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+  align-items: center;
+}
+.acct-tab {
+  background: transparent;
+  border: 1px solid var(--border);
+  border-radius: 6px 6px 0 0;
+  border-bottom: 2px solid transparent;
+  color: var(--muted);
+  padding: 6px 12px;
+  font-size: 13px;
+}
+.acct-tab:hover {
+  color: var(--text);
+}
+.acct-tab.active {
+  color: var(--text);
+  border-bottom-color: var(--accent);
+  background: rgba(79, 140, 255, 0.08);
+}
+
+.grid-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.date-range {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.date-range label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--muted);
+}
+.date-range input[type="date"] {
+  font: inherit;
+  font-size: 12px;
+  padding: 5px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: #0c0e13;
+  color: var(--text);
+  color-scheme: dark;
+}
+.date-range .ghost {
+  font-size: 12px;
+  padding: 5px 9px;
+}
+.grid-search {
+  font: inherit;
+  padding: 6px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: #0c0e13;
+  color: var(--text);
+  width: 260px;
+}
+.grid-toolbar .muted {
+  flex: 1;
+}
+
+.grid-empty {
+  padding: 48px 20px;
+  text-align: center;
+}
+
+/* Flag pills + kind badges (shared by grid and dock) */
+.flag-pill {
+  display: inline-block;
+  width: 10px;
+  height: 10px;
+  border-radius: 9999px;
+  vertical-align: middle;
+}
+.flag-red {
+  background: #ff6b6b;
+}
+.flag-yellow {
+  background: #e0b341;
+}
+.flag-green {
+  background: #4caf73;
+}
+.flag-cell {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.kind-badge {
+  font-size: 11px;
+  padding: 1px 8px;
+  border-radius: 9999px;
+  border: 1px solid var(--border);
+}
+.kind-personal {
+  color: #9ecbff;
+}
+.kind-business {
+  color: #ffcf9e;
+}
+.editable-cell {
+  cursor: pointer;
+}
+
+/* Searchable cell editor (custom AG Grid editor) */
+.cell-combo {
+  display: flex;
+  flex-direction: column;
+  background: var(--panel);
+  border: 1px solid var(--accent);
+  border-radius: 6px;
+  overflow: hidden;
+  min-width: 200px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.5);
+}
+.cell-combo-input {
+  font: inherit;
+  font-size: 13px;
+  padding: 8px 10px;
+  border: none;
+  border-bottom: 1px solid var(--border);
+  background: #0c0e13;
+  color: var(--text);
+  outline: none;
+}
+.cell-combo-list {
+  list-style: none;
+  margin: 0;
+  padding: 4px;
+  max-height: 220px;
+  overflow-y: auto;
+}
+.cell-combo-list li {
+  padding: 6px 8px;
+  border-radius: 4px;
+  font-size: 13px;
+  cursor: pointer;
+  color: var(--text);
+}
+.cell-combo-list li.active {
+  background: rgba(79, 140, 255, 0.18);
+}
+.cell-combo-empty {
+  color: var(--muted);
+  cursor: default !important;
+}
+
+/* Bulk-apply toolbar — floats over the grid when ≥2 rows selected */
+.bulk-toolbar {
+  position: fixed;
+  bottom: 18px;
+  left: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 16px;
+  background: var(--panel);
+  border: 1px solid rgba(79, 140, 255, 0.4);
+  border-radius: 10px;
+  box-shadow: 0 8px 28px rgba(0, 0, 0, 0.5);
+  z-index: 20;
+}
+.bulk-count {
+  font-size: 13px;
+  font-weight: 600;
+}
+.bulk-toolbar label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--muted);
+}
+.bulk-toolbar select {
+  font: inherit;
+  font-size: 13px;
+  padding: 5px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: #0c0e13;
+  color: var(--text);
+}
+.bulk-toolbar button:not(.ghost) {
+  padding: 6px 14px;
+  border-radius: 8px;
+  background: var(--accent);
+  color: var(--accent-fg);
+  border: none;
+  font-weight: 600;
+}

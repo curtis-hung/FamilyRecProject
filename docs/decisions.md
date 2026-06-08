@@ -4,6 +4,33 @@ Running log of meaningful decisions and their reasoning. Newest entries at the t
 
 ---
 
+## 2026-06-08 — Sentinel flag colours by kind: Unassigned-Personal/Business are yellow (to-do), not red (refines §3.4)
+
+**Decision:** Sentinels no longer all flag red. Each carries a fixed colour reflecting *how unresolved* it is (`app/models.py` → `SENTINEL_FLAG_COLOR`):
+- **red** — a decision is missing: `Uncategorized` (no category) or `Needs-Review` (don't even know personal vs business).
+- **yellow** — a to-do: `Unassigned-Personal` ("personal, but who?") and `Unassigned-Business` ("business, but which building?").
+
+This applies wherever a sentinel lands — at ingest and on a manual edit. The earlier rule "any sentinel is red" (§3.4) and the prior same-session fix "manual edit to a sentinel → red" are **superseded**. A manual edit to a *real* category/cost-center is still green.
+
+The practical effect is a natural red → yellow → green progression for the operator: a fresh import reads **red** (Uncategorized dominates); assigning a category drops it to **yellow** ("now assign the person/building"); assigning a real entity makes it **green**. Fresh imports keep `Unassigned-Personal` as the default cost-center sentinel (so they surface as the yellow to-do once categorized); `flag_color_effective = max(category_flag, entity_flag)` keeps them red until then.
+
+**Reasoning:** The trainer pointed out that yellow is the right signal for "to-do / known-but-incomplete / inferred-and-worth-a-glance," while red should mean "needs a real decision." Collapsing all sentinels to red lost that distinction and made the review queue undifferentiated. Yellow-for-partial matches how the operator actually triages, and aligns with the existing rule that location/card-default inferences are at most yellow.
+
+**Also this session (smaller hardening, same date):** unhandled API errors now append a full traceback to `<data_dir>/error.log` and return the error type to the client (a bare 500 is useless to a non-technical operator); and `DatabaseLocked` returns a clean **423 "please unlock"** instead of a 500 (it can occur mid-session on a dev `--reload` restart). The grid also gained: flag-dock counts that are clickable filters with hover tooltips explaining each colour, per-account tabs (plus an "All accounts" master view), and a date-range filter (from/to + Last-30-days / This-month / This-year presets). `flag-counts` accepts `account_id`/`date_from`/`date_to` so the dock matches the filtered view.
+
+---
+
+## 2026-06-08 — Grid MVP (1A.4): client-side row model + Community cell editor; one manual-override backend path
+
+**Decision:** The transactions grid ships on **AG Grid Community v35** using the **Theming API** (dark quartz, no legacy CSS imports; modules registered once in `main.tsx`). For the MVP:
+- **Client-side row model**, loading up to 1000 rows per view. The backend list endpoint (`GET /api/transactions`) already paginates (`limit`/`offset`/`total`) and filters server-side, so swapping in AG Grid's infinite/server-side row model later is additive, not a rewrite. The server-side requirement for >5k rows (§4.9) is deferred until real volume warrants it.
+- The inline Category/Cost-center editor is the Community **`agSelectCellEditor`** (a plain dropdown). The architecture's "search-as-you-type" (§4.3) is `agRichSelectCellEditor`, which is Enterprise-only; we are not taking an Enterprise license, so search-as-you-type is deferred (the dropdown is keyboard-navigable and adequate at current category/cost-center counts).
+- **Every edit — inline cell, bulk toolbar, and the future side panel (1A.6) — goes through one backend path**: `PATCH /api/transactions/{id}` and `POST /api/transactions/bulk`. That path stamps the edited axis `manual_user` / confidence 1.0 / green, clears its rule ref, and writes a `transaction_events` audit row. Centralizing it keeps the audit trail and flag semantics identical regardless of which UI surface made the edit, and gives 1A.6's learned-vendor-map write-back a single hook.
+
+**Reasoning:** Community covers every behavior the daily loop needs (inline edit, multi-select, filters, sorting) at zero license cost — the architecture already chose Community (2026-06-04). Client-side rendering is simpler to build and debug for the MVP while the dataset is small, and the paginating endpoint preserves the upgrade path. Forcing all edits through the override endpoint is the same discipline the house rules require for traceability ("every categorized transaction must record what produced its tag").
+
+---
+
 ## 2026-06-05 — Dedupe key gains a discriminator so legitimate duplicate charges import (refines architecture §2)
 
 **Decision:** The transaction dedupe key becomes `SHA-1(account_id, posted_date, amount_cents, description_normalized, discriminator)`, where `discriminator` is:

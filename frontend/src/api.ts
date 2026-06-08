@@ -109,6 +109,71 @@ export interface ImportResult {
   mapping_saved: boolean;
 }
 
+export interface Transaction {
+  id: number;
+  posted_date: string;
+  transaction_date: string;
+  amount_cents: number;
+  currency: string;
+  description_raw: string;
+  merchant: string | null;
+  account_id: number;
+  account_display_name: string;
+  account_bank: string | null;
+  account_last4: string | null;
+  category_id: number;
+  category_name: string;
+  cost_center_id: number;
+  cost_center_name: string;
+  cost_center_kind: "personal" | "business";
+  category_flag: FlagColor;
+  entity_flag: FlagColor;
+  flag_color_effective: FlagColor;
+  categorizer_source: string;
+  entity_source: string;
+}
+
+export type FlagColor = "green" | "yellow" | "red";
+export type FlagView = "review" | "red" | "yellow" | "green" | "all";
+
+export interface TransactionList {
+  rows: Transaction[];
+  total: number;
+  limit: number;
+  offset: number;
+}
+
+export interface FlagCounts {
+  red: number;
+  yellow: number;
+  green: number;
+  total: number;
+}
+
+export interface TransactionFilters {
+  flag?: FlagView;
+  account_id?: number;
+  category_id?: number;
+  cost_center_id?: number;
+  date_from?: string;
+  date_to?: string;
+  q?: string;
+  limit?: number;
+  offset?: number;
+}
+
+export interface ImportHistoryItem {
+  id: number;
+  filename: string;
+  uploaded_at: string;
+  account_id: number | null;
+  account_display_name: string | null;
+  coverage_start: string | null;
+  coverage_end: string | null;
+  row_count: number | null;
+  imported_count: number;
+}
+
 export interface SetupStatus {
   completed: boolean;
   reconciliation_start_date: string | null; // ISO date
@@ -247,6 +312,32 @@ export const api = {
       force_keys?: string[];
     },
   ) => sendJson<ImportResult>("POST", `/api/accounts/${accountId}/imports`, body),
+  listImports: () => getJson<ImportHistoryItem[]>("/api/imports"),
+
+  listTransactions: (filters: TransactionFilters = {}) => {
+    const qs = new URLSearchParams();
+    for (const [k, v] of Object.entries(filters)) {
+      if (v !== undefined && v !== null && v !== "") qs.set(k, String(v));
+    }
+    const suffix = qs.toString() ? `?${qs}` : "";
+    return getJson<TransactionList>(`/api/transactions${suffix}`);
+  },
+  flagCounts: (filters: { account_id?: number; date_from?: string; date_to?: string } = {}) => {
+    const qs = new URLSearchParams();
+    for (const [k, v] of Object.entries(filters)) {
+      if (v !== undefined && v !== null && v !== "") qs.set(k, String(v));
+    }
+    const suffix = qs.toString() ? `?${qs}` : "";
+    return getJson<FlagCounts>(`/api/transactions/flag-counts${suffix}`);
+  },
+  overrideTransaction: (
+    id: number,
+    patch: { category_id?: number; cost_center_id?: number },
+  ) => sendJson<Transaction>("PATCH", `/api/transactions/${id}`, patch),
+  bulkOverride: (
+    ids: number[],
+    patch: { category_id?: number; cost_center_id?: number },
+  ) => sendJson<{ updated: number }>("POST", "/api/transactions/bulk", { ids, ...patch }),
 };
 
 // Shared formatter: signed integer cents → "-$82.34".

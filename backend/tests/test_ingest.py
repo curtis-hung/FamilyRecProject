@@ -64,7 +64,9 @@ def test_ingest_tags_sentinels_and_signs(session: Session):
     txns = session.query(Transaction).order_by(Transaction.posted_date).all()
     assert [t.amount_cents for t in txns] == [-8234, 50000, -34510]
     for t in txns:
-        assert t.category_flag == "red" and t.entity_flag == "red"
+        # Uncategorized → red; Unassigned-Personal → yellow (to-do). Effective is
+        # red overall until categorized.
+        assert t.category_flag == "red" and t.entity_flag == "yellow"
         assert t.categorizer_source == "sentinel" and t.entity_source == "sentinel"
         assert t.source == "csv_credit_card"
     # Address preserved inside description_raw for the later location parser.

@@ -4,7 +4,7 @@ Updated at the end of every working session.
 
 ## Phase
 
-Phase 1A, slice 1A.3 — **complete**. Ready to begin slice 1A.4 (the AG Grid MVP — the inflection where the app becomes daily-usable).
+Phase 1A, slice 1A.4 — **code-complete, pending interactive verification** by the trainer (upload → grid → inline-edit → bulk-apply in the browser). Backend is fully tested; the grid is statically verified (tsc against AG Grid v35 types, production build, e2e). Next is slice 1A.5 (Rules UI + cascade layers 1–2).
 
 ## What's done
 
@@ -60,25 +60,44 @@ Phase 1A, slice 1A.3 — **complete**. Ready to begin slice 1A.4 (the AG Grid MV
 - **Reusable list primitives**: `frontend/src/components/common/SortableList.tsx` (`SortableList`/`SortableRow`/`DragHandle`) and `confirmDelete.ts` (`confirmCascadeDelete`). `CategoriesPanel` refactored onto them; `AccountsPanel` uses them. Future list panels should too (decision logged).
 - Re-verified: 11/11 pytest, `tsc --noEmit` clean, `vite build` clean, and an API-level e2e for reorder / edit / delete-blocked-then-cascade / empty-delete / subway-duplicate-imports-2.
 
+### Slice 1A.4 — The transactions grid (AG Grid MVP)
+- **Backend `transactions_api.py`**:
+  - `GET /api/transactions` — grid-ready rows (account/category/cost-center display fields joined server-side) with filters `flag` (review|red|yellow|green|all, default **review**), `account_id`, `category_id`, `cost_center_id`, `date_from/to`, `q` (text), and `limit`/`offset` pagination + `total`.
+  - `GET /api/transactions/flag-counts` — red/yellow/green/total for the flag dock (effective = max of the two sub-flags, computed in Python so it works on the test schema too).
+  - `PATCH /api/transactions/{id}` and `POST /api/transactions/bulk` — the **single manual-override path** for every edit: stamps the edited axis `manual_user` / confidence 1.0 / **green**, clears its ref, and writes a `transaction_events` row (`kind='manual_override'`, JSON from→to). The cascade is not re-run (user is authority, §3.4/§4.3).
+- **Backend `GET /api/imports`** (in `ingest_api.py`) — past uploads (newest first) with each file's current imported-row count; powers the Import-history list. (The verbatim skipped-rows panel stays part of the 1A.3 upload result.)
+- **Frontend grid** (`TransactionsGrid.tsx`, AG Grid Community v35, Theming API + dark quartz, modules registered in `main.tsx`): columns per §4.2 (flag pill, date, account, merchant, description, signed amount, **inline-editable Category + Cost-center** via `agSelectCellEditor`, Person/Business badge); per-column floating filters + a client-side quick-search; **flag dock** with live counts and view presets (server-side `flag`); **bulk-apply toolbar** (appears at ≥2 selected) → `/bulk`. Every inline/bulk edit calls the override path and refreshes counts. The grid is now the **Workspace** landing.
+- **Import-history list** (`ImportHistory.tsx`) under the Import tab uploader, refreshed after each import.
+- **Verified**: 18/18 pytest (added `test_transactions.py`: list filters, override-sets-green+event, both-axes→green leaves review, bulk, flag-counts), `tsc` clean, `vite build` clean, API e2e (list/patch/bulk/flag-counts/imports). **Not yet** clicked through in a browser — that's the trainer's DoD step.
+
+### Slice 1A.4 follow-ups (2026-06-08, trainer feedback)
+- **Flag colours reworked** (decision logged): `Unassigned-Personal`/`Unassigned-Business` → **yellow** (to-do), `Uncategorized`/`Needs-Review` → **red**. Applied at ingest and in the manual-override path via `models.SENTINEL_FLAG_COLOR`. Gives a red → yellow → green triage flow (fresh = red; categorized = yellow "assign who/which"; fully tagged = green). 19/19 pytest.
+- **Flag dock**: red/yellow/green counts are now clickable filters with hover tooltips explaining each colour; `flag-counts` takes `account_id`/`date_from`/`date_to` so the dock matches the current view.
+- **Account tabs** (All accounts + one per card) and a **date-range filter** (from/to inputs + Last-30-days / This-month / This-year presets) drive the server-side list + counts.
+- **Error hardening**: unhandled errors append a full traceback to `<data_dir>/error.log` and return the error type; `DatabaseLocked` → clean **423 "please unlock"** (it can fire mid-session on a dev `--reload`). This explains the transient cost-center 500 seen during testing (a reload locked the DB between requests).
+
 ### Anthropic API key
 - Configured locally (per user, 2026-06-04). Not yet exercised — slice 1A.8 will start consuming it.
 
 ## What's in progress
 
-Nothing. Slice 1A.3 is done. The trainer should upload a **real BofA credit-card statement** to confirm the live flow (the first thing to eyeball: charges show as negative). Awaiting kickoff of slice 1A.4.
+Slice 1A.4 is code-complete. **Trainer to verify interactively**: import a statement, see the red review queue in the grid, single-click a Category/Cost-center cell to edit, multi-select and bulk-apply, and confirm the flag turns green and the row leaves the review view. Then kick off 1A.5.
 
 ## What's next
 
-**Slice 1A.4 — The transactions grid (MVP).** Per `docs/architecture.md` §9A / §4:
+**Slice 1A.5 — Rules UI flat view + kind-specific editors + cascade layers 1–2.** Per `docs/architecture.md` §9A / §5:
 
-- AG Grid Community with all columns from §4.2; inline-editable Category + Cost-center via the manual-override backend path.
-- Multi-row selection + bulk-apply toolbar (without the "save as rule" coupling yet).
-- Per-column filters with the default "yellow & red only" view; server-side pagination above 5k rows.
-- Backend list endpoint with filter params (the categories endpoint is already in place for the dropdowns).
-- Flag dock skeleton (transaction-level entries only).
-- Make the **View-skipped panel navigable from the grid's import-history view** (1A.3 shipped it as part of the import result; 1A.4 persists it as a revisitable surface).
+- `categorization_objects` table (unified rules + recurring expectations + geography rules with a `kind` discriminator).
+- Flat view (§5.1) + the "Create rule" picker with three kind-specific forms (§5.2).
+- Cascade layers 1 (recurring expectations) and 2 (one-off rules) for both axes, with multi-match precedence (§3.5).
+- Re-categorize the sentinel-tagged transactions and watch matches turn green in the grid.
 
-The rows are already there to render — every imported transaction is sentinel-tagged red, which is exactly the daily-review queue the grid defaults to.
+The grid's override path and the manual_user/green stamping are already in place for the side-panel reuse in 1A.6.
+
+### Deferred from 1A.4 (carry forward)
+- **Server-side AG Grid row model** for >5k rows — the list endpoint already paginates; the grid currently loads up to 1000 client-side. Swap in the infinite/server row model when real volume warrants.
+- **Search-as-you-type** category/cost-center editor — DONE 2026-06-08 via a custom Community cell editor (`SearchSelectEditor.tsx`), not the Enterprise `agRichSelectCellEditor`. Type to filter, arrow/Enter/click to commit, Esc to cancel; only commits exact known names. (The grid's Account column also now shows the account's assigned display name, with bank+last4 on hover.)
+- **Group-by**, URL-param filter persistence, and the per-transaction "Why?" side panel (the panel is slice 1A.6).
 
 ## Known issues / open questions
 
@@ -99,6 +118,9 @@ These are non-blocking and live in `docs/architecture.md` §14:
 - **Migration 0003** (accounts.sort_order) is the only new table change in 1A.3; everything else came from `0001`. The grid slice needs no new tables, just a list endpoint over `transactions`.
 - **Dedupe key formula changed mid-1A.3** (added the reference/occurrence discriminator). If a real BofA file was imported *before* this change, re-importing it now would duplicate (old vs new hashes differ). Before importing real data fresh, run `make reset-dev-db` to start clean. No production data exists yet, so this is a dev-only concern.
 - **Reusable list pattern**: new list panels should use `components/common/SortableList` + `confirmCascadeDelete` and expose a backend `PUT …/reorder` + a `sort_order` column, rather than re-implementing drag/delete.
+- **Manual-override is the one edit path**: the side panel (1A.6) must reuse `PATCH /api/transactions/{id}` / `POST /api/transactions/bulk` (not invent its own), so audit events and the manual_user/green stamping stay consistent. The learned vendor map write-back (1A.6) hooks in there.
+- **AG Grid bundle**: the vendor JS is ~1.4 MB (≈400 kB gzipped) — `vite build` warns about the 500 kB chunk limit. Fine for a bundled desktop app; if it matters later, lazy-load the grid for the Workspace view or set `build.chunkSizeWarningLimit`.
+- The grid reads `categories`/`cost-centers` with `include_sentinels:true, only_active:true` so a row's current sentinel value is always a valid dropdown option (else `agSelectCellEditor` shows blank).
 - The grid (1A.4) will need the categories list available before render — the categories endpoint is already in place; just plug it into the AG Grid value-list editor.
 - **BofA `Address` is preserved inside `description_raw`** (the suggested mapping joins `Payee` + `Address`). The location parser (1A.7) reads it back out; nothing parses `location_city`/`location_state` yet — they're `NULL` on every imported row for now.
 - **Force-import** salts a duplicate's dedupe key as `…:forced:{source_file_id}:{row_index}` so the UNIQUE constraint holds. Re-forcing the same file always creates a fresh copy (each upload is a new `source_file`), which matches the explicit "import as new" intent.

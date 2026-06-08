@@ -13,6 +13,7 @@ import { SetupWizard } from "./components/SetupWizard";
 import { CategoriesPanel } from "./components/CategoriesPanel";
 import { AccountsPanel } from "./components/AccountsPanel";
 import { ImportPanel } from "./components/ImportPanel";
+import { TransactionsGrid } from "./components/TransactionsGrid";
 import { api, type SetupStatus } from "./api";
 
 export function App() {
@@ -42,12 +43,12 @@ function PostUnlockShell() {
     );
   }
 
-  return <MainShell setupStatus={setupStatus} />;
+  return <MainShell />;
 }
 
 type View = "workspace" | "import" | "accounts" | "categories";
 
-function MainShell({ setupStatus }: { setupStatus: SetupStatus }) {
+function MainShell() {
   const [view, setView] = useState<View>("workspace");
   const [locking, setLocking] = useState(false);
 
@@ -91,31 +92,17 @@ function MainShell({ setupStatus }: { setupStatus: SetupStatus }) {
             Categories
           </button>
         </nav>
-        <span className="phase">slice 1A.3 — accounts &amp; CSV import</span>
+        <span className="phase">slice 1A.4 — transactions grid</span>
         <button onClick={handleLock} disabled={locking} className="lock-btn">
           {locking ? "..." : "Lock"}
         </button>
       </header>
-      <main className="content">
-        {view === "workspace" && <WorkspacePlaceholder setupStatus={setupStatus} />}
+      <main className={view === "workspace" ? "content content-grid" : "content"}>
+        {view === "workspace" && <TransactionsGrid />}
         {view === "import" && <ImportPanel />}
         {view === "accounts" && <AccountsPanel />}
         {view === "categories" && <CategoriesPanel />}
       </main>
-    </div>
-  );
-}
-
-function WorkspacePlaceholder({ setupStatus }: { setupStatus: SetupStatus }) {
-  return (
-    <div className="placeholder">
-      <h2>Workspace</h2>
-      <p>Setup is done. Reconciliation start date: <strong>{setupStatus.reconciliation_start_date}</strong>.</p>
-      <p className="muted">
-        Add your credit cards under <strong>Accounts</strong>, then bring statements in under{" "}
-        <strong>Import</strong>. Slice 1A.4 replaces this page with the transactions grid where
-        you&rsquo;ll spend your day.
-      </p>
     </div>
   );
 }

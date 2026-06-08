@@ -25,6 +25,7 @@ import {
   type ImportPreview,
   type ImportResult,
 } from "../api";
+import { ImportHistory } from "./ImportHistory";
 
 type Phase =
   | { kind: "idle" }
@@ -39,6 +40,7 @@ export function ImportPanel() {
   const [error, setError] = useState<string | null>(null);
   const [phase, setPhase] = useState<Phase>({ kind: "idle" });
   const [dragging, setDragging] = useState(false);
+  const [historyKey, setHistoryKey] = useState(0);
 
   // Kept for the force-import re-submit.
   const fileRef = useRef<{ filename: string; content: string } | null>(null);
@@ -99,6 +101,7 @@ export function ImportPanel() {
         force_keys: forceKeys,
       });
       setPhase({ kind: "result", result });
+      setHistoryKey((k) => k + 1);
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
       setPhase({ kind: "idle" });
@@ -124,6 +127,7 @@ export function ImportPanel() {
         skipped_rows: prior.skipped_rows.filter((r) => r.dedupe_key !== key),
       };
       setPhase({ kind: "result", result: merged });
+      setHistoryKey((k) => k + 1);
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     }
@@ -229,6 +233,11 @@ export function ImportPanel() {
               onDone={reset}
             />
           )}
+
+          <div className="import-history">
+            <h3>Import history</h3>
+            <ImportHistory refreshKey={historyKey} />
+          </div>
         </>
       )}
     </div>

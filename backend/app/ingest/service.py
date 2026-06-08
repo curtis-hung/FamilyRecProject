@@ -47,6 +47,7 @@ from app.models import (
     CsvColumnMapping,
     SourceFile,
     Transaction,
+    sentinel_flag_color,
 )
 
 SENTINEL_PERSONAL_SLUG = "unassigned-personal"
@@ -224,12 +225,17 @@ def build_preview(s: Session, account: Account, content: str) -> PreviewResult:
 # ─── Ingest ────────────────────────────────────────────────────────────────────
 
 
-def _sentinel_ids(s: Session) -> tuple[int, int]:
+def _sentinel_defaults(s: Session) -> tuple[int, str, int, str]:
+    """Return (category_id, category_flag, cost_center_id, entity_flag) for the
+    sentinels a fresh row lands on. Per the flag model (models.SENTINEL_FLAG_COLOR):
+    Uncategorized → red, Unassigned-Personal → yellow. So a fresh import reads
+    red overall (category dominates) until categorized, then becomes a yellow
+    "assign the person/building" to-do."""
     cat = s.query(Category).filter_by(slug=SENTINEL_CATEGORY_SLUG).first()
     cc = s.query(CostCenter).filter_by(slug=SENTINEL_PERSONAL_SLUG).first()
     if cat is None or cc is None:
         raise RuntimeError("Sentinel category/cost-center missing; seed did not run.")
-    return cat.id, cc.id
+    return cat.id, sentinel_flag_color(cat.slug), cc.id, sentinel_flag_color(cc.slug)
 
 
 def _load_mapping(row: CsvColumnMapping) -> FieldMapping:
@@ -256,7 +262,7 @@ def run_ingest(
     sig = header_signature(headers)
     force = set(force_keys or [])
 
-    sentinel_cat_id, sentinel_cc_id = _sentinel_ids(s)
+    sentinel_cat_id, sentinel_cat_flag, sentinel_cc_id, sentinel_cc_flag = _sentinel_defaults(s)
 
     # Pre-load existing dedupe keys for this account in one query.
     existing_keys: set[str] = {
@@ -345,8 +351,8 @@ def run_ingest(
                 location_state=None,
                 category_id=sentinel_cat_id,
                 cost_center_id=sentinel_cc_id,
-                category_flag="red",
-                entity_flag="red",
+                category_flag=sentinel_cat_flag,
+                entity_flag=sentinel_cc_flag,
                 categorizer_source="sentinel",
                 categorizer_explanation="No rule matched yet; awaiting categorization.",
                 entity_source="sentinel",
