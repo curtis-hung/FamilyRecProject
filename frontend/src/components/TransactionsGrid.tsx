@@ -61,7 +61,7 @@ function KindCell(params: ICellRendererParams<Transaction, string>) {
   return <span className={`kind-badge kind-${v}`}>{v === "business" ? "Business" : "Personal"}</span>;
 }
 
-export function TransactionsGrid() {
+export function TransactionsGrid({ active = true }: { active?: boolean }) {
   const [rows, setRows] = useState<Transaction[] | null>(null);
   const [counts, setCounts] = useState<FlagCounts | null>(null);
   const [view, setView] = useState<FlagView>("review");
@@ -100,7 +100,12 @@ export function TransactionsGrid() {
     setCounts(fc);
   }, [view, filters]);
 
+  // Load + refresh whenever the grid is the active tab. The grid stays mounted
+  // while you're on other tabs, so the filters / search / column state below are
+  // preserved; coming back re-fetches rows (to pick up new imports) and the
+  // reference data (so the account tabs and editor dropdowns stay current).
   useEffect(() => {
+    if (!active) return;
     Promise.all([
       api.listCategories({ include_sentinels: true, only_active: true }),
       api.listCostCenters({ include_sentinels: true, only_active: true }),
@@ -112,11 +117,11 @@ export function TransactionsGrid() {
         setAccounts(accts);
       })
       .catch((e: Error) => setError(e.message));
-  }, []);
+  }, [active]);
 
   useEffect(() => {
-    loadRows().catch((e: Error) => setError(e.message));
-  }, [loadRows]);
+    if (active) loadRows().catch((e: Error) => setError(e.message));
+  }, [active, loadRows]);
 
   function applyDatePreset(kind: "30d" | "mtd" | "ytd") {
     const today = new Date();

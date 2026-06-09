@@ -13,6 +13,7 @@ import { SetupWizard } from "./components/SetupWizard";
 import { CategoriesPanel } from "./components/CategoriesPanel";
 import { AccountsPanel } from "./components/AccountsPanel";
 import { ImportPanel } from "./components/ImportPanel";
+import { RulesPanel } from "./components/RulesPanel";
 import { TransactionsGrid } from "./components/TransactionsGrid";
 import { api, type SetupStatus } from "./api";
 
@@ -46,7 +47,7 @@ function PostUnlockShell() {
   return <MainShell />;
 }
 
-type View = "workspace" | "import" | "accounts" | "categories";
+type View = "workspace" | "import" | "accounts" | "rules" | "categories";
 
 function MainShell() {
   const [view, setView] = useState<View>("workspace");
@@ -86,22 +87,36 @@ function MainShell() {
             Accounts
           </button>
           <button
+            className={view === "rules" ? "navlink active" : "navlink"}
+            onClick={() => setView("rules")}
+          >
+            Rules
+          </button>
+          <button
             className={view === "categories" ? "navlink active" : "navlink"}
             onClick={() => setView("categories")}
           >
             Categories
           </button>
         </nav>
-        <span className="phase">slice 1A.4 — transactions grid</span>
+        <span className="phase">slice 1A.5 — rules &amp; auto-categorization</span>
         <button onClick={handleLock} disabled={locking} className="lock-btn">
           {locking ? "..." : "Lock"}
         </button>
       </header>
       <main className={view === "workspace" ? "content content-grid" : "content"}>
-        {view === "workspace" && <TransactionsGrid />}
+        {/* Workspace + Rules stay mounted (hidden when inactive) so their
+            filters / search text / in-progress edits survive tabbing away;
+            each refreshes its data when shown again. */}
+        <div style={{ display: view === "workspace" ? "contents" : "none" }}>
+          <TransactionsGrid active={view === "workspace"} />
+        </div>
         {view === "import" && <ImportPanel />}
         {view === "accounts" && <AccountsPanel />}
         {view === "categories" && <CategoriesPanel />}
+        <div style={{ display: view === "rules" ? undefined : "none" }}>
+          <RulesPanel active={view === "rules"} />
+        </div>
       </main>
     </div>
   );

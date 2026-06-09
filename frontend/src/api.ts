@@ -174,6 +174,57 @@ export interface ImportHistoryItem {
   imported_count: number;
 }
 
+export type RuleKind = "recurring_expectation" | "one_off_rule";
+export type VendorMode = "substring" | "regex" | "exact";
+
+export interface Rule {
+  id: number;
+  kind: RuleKind;
+  name: string;
+  category_id: number | null;
+  category_name: string | null;
+  cost_center_id: number | null;
+  cost_center_name: string | null;
+  cost_center_kind: "personal" | "business" | null;
+  vendor_mode: VendorMode;
+  vendor_pattern: string;
+  amount_min_cents: number | null;
+  amount_max_cents: number | null;
+  account_ids: number[];
+  frequency: string | null;
+  expected_day: number | null;
+  tolerance_days: number | null;
+  expected_card_id: number | null;
+  typical_amount_min_cents: number | null;
+  typical_amount_max_cents: number | null;
+  priority: number;
+  is_active: boolean;
+  notes: string | null;
+  match_count: number;
+}
+
+// What the create/patch forms send (cents already converted from dollars).
+export interface RuleInput {
+  kind?: RuleKind;
+  name?: string;
+  category_id?: number | null;
+  cost_center_id?: number | null;
+  vendor_mode?: VendorMode;
+  vendor_pattern?: string;
+  amount_min_cents?: number | null;
+  amount_max_cents?: number | null;
+  account_ids?: number[];
+  frequency?: string | null;
+  expected_day?: number | null;
+  tolerance_days?: number | null;
+  expected_card_id?: number | null;
+  typical_amount_min_cents?: number | null;
+  typical_amount_max_cents?: number | null;
+  priority?: number;
+  notes?: string | null;
+  is_active?: boolean;
+}
+
 export interface SetupStatus {
   completed: boolean;
   reconciliation_start_date: string | null; // ISO date
@@ -338,7 +389,33 @@ export const api = {
     ids: number[],
     patch: { category_id?: number; cost_center_id?: number },
   ) => sendJson<{ updated: number }>("POST", "/api/transactions/bulk", { ids, ...patch }),
+  recategorize: () =>
+    sendJson<{ updated: number; total: number }>("POST", "/api/transactions/recategorize", {}),
+
+  listRules: (kind?: RuleKind) =>
+    getJson<Rule[]>(`/api/rules${kind ? `?kind=${kind}` : ""}`),
+  createRule: (body: RuleInput) => sendJson<Rule>("POST", "/api/rules", body),
+  patchRule: (id: number, patch: RuleInput) =>
+    sendJson<Rule>("PATCH", `/api/rules/${id}`, patch),
+  deleteRule: async (id: number) => {
+    const res = await fetch(`/api/rules/${id}`, { method: "DELETE" });
+    if (res.status === 204) return;
+    const detail = await res
+      .json()
+      .then((j: { detail?: string }) => j.detail ?? res.statusText)
+      .catch(() => res.statusText);
+    throw new Error(detail);
+  },
 };
+
+// Dollars ↔ signed-cents-magnitude helpers for rule amount fields.
+export function dollarsToCents(v: string): number | null {
+  const n = parseFloat(v);
+  return Number.isFinite(n) ? Math.round(n * 100) : null;
+}
+export function centsToDollars(c: number | null): string {
+  return c == null ? "" : (c / 100).toFixed(2);
+}
 
 // Shared formatter: signed integer cents → "-$82.34".
 export function formatCents(cents: number): string {

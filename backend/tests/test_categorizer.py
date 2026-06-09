@@ -1,0 +1,249 @@
+"""Cascade categorizer tests (slice 1A.5): matching, precedence, ingest
+auto-tagging, and re-categorization preserving manual edits."""
+
+from __future__ import annotations
+
+import json
+
+import pytest
+from sqlalchemy import create_engine
+from sqlalchemy.orm import Session
+
+from app import categorizer
+from app.ingest.service import run_ingest
+from app.models import (
+    Account,
+    Base,
+    CategorizationObject,
+    Category,
+    CostCenter,
+    Transaction,
+)
+from app.transactions_api import OverrideBody, override_transaction, recategorize
+
+SAMPLE = """Posted Date,Reference Number,Payee,Address,Amount
+04/12/2026,R1,WHOLE FOODS MKT,SAN FRANCISCO CA US,-82.34
+04/13/2026,R2,PG&E,OAKLAND CA US,-210.00
+04/14/2026,R3,STARBUCKS,SEATTLE WA US,-6.50
+"""
+MAPPING = {
+    "transaction_date": "Posted Date",
+    "posted_date": "Posted Date",
+    "amount": "Amount",
+    "description": ["Payee", "Address"],
+    "reference": "Reference Number",
+}
+
+
+@pytest.fixture
+def session() -> Session:
+    engine = create_engine("sqlite://", future=True)
+    Base.metadata.create_all(engine)
+    s = Session(engine, future=True)
+    s.add(Category(name="Uncategorized", slug="uncategorized", is_sentinel=True, sort_order=0))
+    s.add(Category(name="Groceries", slug="groceries", sort_order=10))
+    s.add(Category(name="Utilities", slug="utilities", sort_order=20))
+    s.add(CostCenter(name="Unassigned-Personal", slug="unassigned-personal", kind="personal", is_sentinel=True))
+    s.add(CostCenter(name="Joint", slug="joint", kind="personal"))
+    s.add(CostCenter(name="Building 1", slug="building-1", kind="business"))
+    s.add(Account(kind="credit_card", display_name="BofA", bank="bofa", last4="1234"))
+    s.add(Account(kind="credit_card", display_name="Amex", bank="bofa", last4="9999"))
+    s.commit()
+    return s
+
+
+def _cat(s, slug):
+    return s.query(Category).filter_by(slug=slug).first().id
+
+
+def _cc(s, slug):
+    return s.query(CostCenter).filter_by(slug=slug).first().id
+
+
+def _acct(s, last4):
+    return s.query(Account).filter_by(last4=last4).first().id
+
+
+def add_rule(s, **kw) -> CategorizationObject:
+    defaults = dict(
+        kind="one_off_rule",
+        name="rule",
+        vendor_mode="substring",
+        priority=0,
+        is_active=True,
+    )
+    defaults.update(kw)
+    r = CategorizationObject(**defaults)
+    s.add(r)
+    s.flush()
+    return r
+
+
+def facts(s, **kw):
+    base = dict(
+        merchant=None,
+        description_raw="WHOLE FOODS MKT SAN FRANCISCO CA US",
+        description_normalized="whole foods mkt san francisco ca us",
+        amount_cents=-8234,
+        account_id=_acct(s, "1234"),
+    )
+    base.update(kw)
+    return categorizer.TxnFacts(**base)
+
+
+def run(s, f):
+    return categorizer.categorize(f, categorizer.load_rules(s), categorizer.load_sentinels(s))
+
+
+# ─── Matching ──────────────────────────────────────────────────────────────────
+
+
+def test_substring_match_sets_green(session):
+    add_rule(session, vendor_pattern="whole foods", category_id=_cat(session, "groceries"), cost_center_id=_cc(session, "joint"))
+    res = run(session, facts(session))
+    assert res.categorizer_source == "one_off_rule"
+    assert res.category_id == _cat(session, "groceries")
+    assert res.cost_center_id == _cc(session, "joint")
+    assert res.category_flag == "green" and res.entity_flag == "green"
+
+
+def test_no_match_falls_to_sentinels(session):
+    add_rule(session, vendor_pattern="costco", category_id=_cat(session, "groceries"), cost_center_id=_cc(session, "joint"))
+    res = run(session, facts(session))
+    assert res.categorizer_source == "sentinel"
+    assert res.category_flag == "red"  # Uncategorized
+    assert res.entity_flag == "yellow"  # Unassigned-Personal
+
+
+def test_regex_and_exact(session):
+    add_rule(session, vendor_mode="regex", vendor_pattern=r"WHOLE\s+FOODS", category_id=_cat(session, "groceries"), cost_center_id=_cc(session, "joint"))
+    assert run(session, facts(session)).categorizer_source == "one_off_rule"
+
+    s2 = session
+    add_rule(s2, vendor_mode="exact", vendor_pattern="STARBUCKS", category_id=_cat(s2, "groceries"), cost_center_id=_cc(s2, "joint"))
+    f = facts(s2, merchant="STARBUCKS", description_raw="STARBUCKS SEATTLE WA US")
+    assert run(s2, f).categorizer_source == "one_off_rule"
+
+
+def test_amount_range_matches_on_magnitude(session):
+    add_rule(session, vendor_pattern="whole foods", amount_min_cents=8000, amount_max_cents=9000, category_id=_cat(session, "groceries"), cost_center_id=_cc(session, "joint"))
+    assert run(session, facts(session, amount_cents=-8234)).categorizer_source == "one_off_rule"
+    assert run(session, facts(session, amount_cents=-200)).categorizer_source == "sentinel"
+
+
+def test_account_constraint(session):
+    add_rule(session, vendor_pattern="whole foods", account_ids=json.dumps([_acct(session, "9999")]), category_id=_cat(session, "groceries"), cost_center_id=_cc(session, "joint"))
+    assert run(session, facts(session, account_id=_acct(session, "1234"))).categorizer_source == "sentinel"
+    assert run(session, facts(session, account_id=_acct(session, "9999"))).categorizer_source == "one_off_rule"
+
+
+# ─── Single-axis rules ─────────────────────────────────────────────────────────
+
+
+def test_category_only_rule_leaves_entity_to_sentinel(session):
+    add_rule(session, vendor_pattern="whole foods", category_id=_cat(session, "groceries"))  # no cost center
+    res = run(session, facts(session))
+    assert res.categorizer_source == "one_off_rule"
+    assert res.category_id == _cat(session, "groceries") and res.category_flag == "green"
+    # entity axis untouched → sentinel (Unassigned-Personal, yellow)
+    assert res.entity_source == "sentinel" and res.entity_flag == "yellow"
+
+
+def test_cost_center_only_rule_leaves_category_to_sentinel(session):
+    add_rule(session, vendor_pattern="whole foods", cost_center_id=_cc(session, "joint"))  # no category
+    res = run(session, facts(session))
+    assert res.entity_source == "one_off_rule"
+    assert res.cost_center_id == _cc(session, "joint") and res.entity_flag == "green"
+    assert res.categorizer_source == "sentinel" and res.category_flag == "red"  # Uncategorized
+
+
+def test_two_single_axis_rules_combine_on_one_row(session):
+    add_rule(session, name="cat", vendor_pattern="whole foods", category_id=_cat(session, "groceries"))
+    add_rule(session, name="cc", vendor_pattern="whole foods", cost_center_id=_cc(session, "joint"))
+    res = run(session, facts(session))
+    assert res.category_id == _cat(session, "groceries") and res.category_flag == "green"
+    assert res.cost_center_id == _cc(session, "joint") and res.entity_flag == "green"
+
+
+# ─── Precedence (§3.5) ─────────────────────────────────────────────────────────
+
+
+def test_recurring_beats_one_off(session):
+    add_rule(session, kind="one_off_rule", name="oneoff", vendor_pattern="whole foods", category_id=_cat(session, "groceries"), cost_center_id=_cc(session, "joint"))
+    add_rule(session, kind="recurring_expectation", name="recur", vendor_pattern="whole foods", category_id=_cat(session, "utilities"), cost_center_id=_cc(session, "building-1"))
+    res = run(session, facts(session))
+    assert res.categorizer_source == "recurring_expectation"
+    assert res.category_id == _cat(session, "utilities")
+
+
+def test_narrowest_amount_range_wins(session):
+    add_rule(session, name="wide", vendor_pattern="whole foods", category_id=_cat(session, "groceries"), cost_center_id=_cc(session, "joint"))
+    add_rule(session, name="narrow", vendor_pattern="whole foods", amount_min_cents=8000, amount_max_cents=8500, category_id=_cat(session, "utilities"), cost_center_id=_cc(session, "building-1"))
+    res = run(session, facts(session))
+    assert res.category_id == _cat(session, "utilities")  # the narrow rule
+
+
+def test_true_tie_is_a_conflict_yellow_with_event(session):
+    add_rule(session, name="a", vendor_pattern="whole foods", category_id=_cat(session, "groceries"), cost_center_id=_cc(session, "joint"))
+    add_rule(session, name="b", vendor_pattern="foods", category_id=_cat(session, "utilities"), cost_center_id=_cc(session, "building-1"))
+    res = run(session, facts(session))
+    assert res.category_flag == "yellow"
+    assert any(kind == "rule_conflict" for kind, _ in res.events)
+
+
+def test_expected_card_mismatch_is_yellow_on_entity(session):
+    add_rule(
+        session,
+        kind="recurring_expectation",
+        name="pge",
+        vendor_pattern="pg&e",
+        expected_card_id=_acct(session, "9999"),
+        category_id=_cat(session, "utilities"),
+        cost_center_id=_cc(session, "building-1"),
+    )
+    f = facts(session, description_raw="PG&E OAKLAND CA US", account_id=_acct(session, "1234"))
+    res = run(session, f)
+    assert res.category_flag == "green"
+    assert res.entity_flag == "yellow"  # matched on an unexpected card
+
+
+# ─── Ingest + recategorize ─────────────────────────────────────────────────────
+
+
+def test_ingest_auto_tags_via_rules(session):
+    add_rule(session, vendor_pattern="pg&e", category_id=_cat(session, "utilities"), cost_center_id=_cc(session, "building-1"))
+    session.commit()
+    acct = session.query(Account).filter_by(last4="1234").first()
+    run_ingest(session, acct, "s.csv", SAMPLE, MAPPING)
+    pge = session.query(Transaction).filter(Transaction.description_raw.like("%PG&E%")).first()
+    assert pge.categorizer_source == "one_off_rule"
+    assert pge.category_id == _cat(session, "utilities")
+    assert pge.category_flag == "green"
+    # the other two rows matched nothing → sentinel
+    wf = session.query(Transaction).filter(Transaction.description_raw.like("%WHOLE FOODS%")).first()
+    assert wf.categorizer_source == "sentinel"
+
+
+def test_recategorize_preserves_manual_and_tags_the_rest(session):
+    acct = session.query(Account).filter_by(last4="1234").first()
+    run_ingest(session, acct, "s.csv", SAMPLE, MAPPING)
+    session.commit()
+
+    # Manually categorize Whole Foods, then add a rule and re-run.
+    wf = session.query(Transaction).filter(Transaction.description_raw.like("%WHOLE FOODS%")).first()
+    override_transaction(wf.id, OverrideBody(category_id=_cat(session, "groceries")), session)
+
+    add_rule(session, name="wf-rule", vendor_pattern="whole foods", category_id=_cat(session, "utilities"), cost_center_id=_cc(session, "joint"))
+    add_rule(session, name="pge-rule", vendor_pattern="pg&e", category_id=_cat(session, "utilities"), cost_center_id=_cc(session, "building-1"))
+
+    res = recategorize(session)
+    assert res.total == 3
+
+    wf2 = session.get(Transaction, wf.id)
+    # category was manual → preserved (Groceries), NOT overwritten by the wf-rule
+    assert wf2.categorizer_source == "manual_user"
+    assert wf2.category_id == _cat(session, "groceries")
+
+    pge = session.query(Transaction).filter(Transaction.description_raw.like("%PG&E%")).first()
+    assert pge.categorizer_source == "one_off_rule"
+    assert pge.category_flag == "green"

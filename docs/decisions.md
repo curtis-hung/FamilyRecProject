@@ -4,6 +4,30 @@ Running log of meaningful decisions and their reasoning. Newest entries at the t
 
 ---
 
+## 2026-06-09 — A rule may set just one axis (category or cost center), not both
+
+**Decision:** `categorization_objects.category_id` and `cost_center_id` are now **nullable** (migration 0005); a rule must set **at least one** (enforced in the API, both on create and patch). The categorizer resolves the two axes **independently**: among matching rules, the best one that *sets a category* fills the category axis, and the best one that *sets a cost center* fills the entity axis — they can be different rules, and an axis no rule fills falls through to its sentinel. This makes the two-cascade design (§3.1 / §3.2) literal rather than "one matched rule fills both."
+
+**Reasoning:** The trainer wants to express "tag this as Utilities but let me decide whose cost center it is" — a category-only rule. Forcing every rule to assign both axes overtags: it would auto-assign a cost center the operator didn't actually want, defeating the red→yellow→green triage. With a category-only rule, such a charge reads category-green / entity-yellow ("assign the cost center"), which is exactly the desired to-do state. The form marks the always-required fields (name, vendor pattern) with red asterisks and lets either axis be “none”.
+
+---
+
+## 2026-06-08 — Slice 1A.5: rules table scope, geography deferral, and re-categorize semantics
+
+**Decision:**
+- **`categorization_objects` holds two kinds this slice** — `recurring_expectation` and `one_off_rule` — via the `kind` discriminator. They share a match grammar (vendor pattern + optional amount range + optional account constraint) and both carry a category *and* a cost center. This is a partial realization of §9A's "unified" table.
+- **Geography rules stay in their existing dedicated `geography_rules` table** (built in migration 0001) and are **deferred to slice 1A.7**, where the location parser they depend on is built. The "Create rule" picker shows all three cards (§5.2) but the Location-based card is **disabled** for now. The flat view will UNION geography rows in once 1A.7 lands. (This is a deliberate, smaller deviation from §9A's single-table phrasing — geography's match shape is genuinely different and merging tables before its cascade exists would be churn.)
+- **Amount ranges are stored as a positive magnitude** and matched against `abs(amount_cents)` — the operator means "between $50 and $300," not signed cents.
+- **"Re-run rules" re-categorizes per axis, preserving manual edits.** A transaction axis whose source is `manual_user` is never overwritten; the other axis is still re-evaluated. So a row you hand-categorized keeps its category while the cost-center axis can still pick up a rule.
+- **Precedence (§3.5) implemented:** recurring beats one-off; within a kind, narrowest amount range wins, then account-specific beats "any", then higher priority; a genuine tie still applies the match but downgrades the flag to **yellow** and logs a `rule_conflict` event. A recurring match on an unexpected card is yellow on the entity axis.
+- The categorizer now runs **at ingest** (fresh rows auto-tag, falling back to the sentinels), replacing the sentinel-only tagging from slice 1A.3.
+
+**Reasoning:** The two rule kinds in this slice share a shape and a cascade (layers 1–2), so one table + one engine is clean and testable in a session. Geography is a different shape on a different slice; deferring it (card visible-but-disabled) keeps the UI honest about the roadmap without building dead code. Per-axis manual preservation matches the house-rules promise that user corrections are authoritative and never silently lost. Magnitude-based amount matching keeps the rule UI in the operator's mental model (dollars), not the internal sign convention.
+
+**Note for the trainer's broader concern (auto-generating rules from history):** hand-written rules here cover only structural cases. Bulk inference from past categorization comes later — the learned vendor map (slice 1A.6, learns from confirmations) and the historical Excel import (slice 1B.1, bulk-seeds the learned map + canonical categories from thousands of historical rows).
+
+---
+
 ## 2026-06-08 — Sentinel flag colours by kind: Unassigned-Personal/Business are yellow (to-do), not red (refines §3.4)
 
 **Decision:** Sentinels no longer all flag red. Each carries a fixed colour reflecting *how unresolved* it is (`app/models.py` → `SENTINEL_FLAG_COLOR`):

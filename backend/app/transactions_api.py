@@ -29,6 +29,7 @@ from pydantic import BaseModel, model_validator
 from sqlalchemy import and_, func, or_
 from sqlalchemy.orm import Session
 
+from app import categorizer
 from app.db import get_session
 from app.models import (
     Account,
@@ -328,3 +329,66 @@ def bulk_override(body: BulkOverrideBody, s: Session = Depends(get_session)) -> 
         _apply_override(s, t, body.category_id, body.cost_center_id)
     s.flush()
     return BulkResult(updated=len(txns))
+
+
+class RecategorizeResult(BaseModel):
+    updated: int
+    total: int
+
+
+@router.post("/recategorize", response_model=RecategorizeResult)
+def recategorize(s: Session = Depends(get_session)) -> RecategorizeResult:
+    """Re-run the rules cascade over every transaction, **per axis**, skipping
+    any axis a user set manually (manual edits always win, §3.5). Used by the
+    Rules UI's "Re-run rules" action and after creating/editing a rule."""
+    rules = categorizer.load_rules(s)
+    sentinels = categorizer.load_sentinels(s)
+    txns = s.query(Transaction).all()
+    updated = 0
+    for t in txns:
+        cat_manual = t.categorizer_source == "manual_user"
+        ent_manual = t.entity_source == "manual_user"
+        if cat_manual and ent_manual:
+            continue
+        res = categorizer.categorize(
+            categorizer.TxnFacts(
+                merchant=t.merchant,
+                description_raw=t.description_raw,
+                description_normalized=t.description_normalized,
+                amount_cents=t.amount_cents,
+                account_id=t.account_id,
+            ),
+            rules,
+            sentinels,
+        )
+        changed = False
+        if not cat_manual:
+            if (t.category_id, t.category_flag, t.categorizer_ref_id) != (
+                res.category_id,
+                res.category_flag,
+                res.categorizer_ref_id,
+            ):
+                changed = True
+            t.category_id = res.category_id
+            t.category_flag = res.category_flag
+            t.categorizer_source = res.categorizer_source
+            t.categorizer_ref_id = res.categorizer_ref_id
+            t.categorizer_confidence = res.categorizer_confidence
+            t.categorizer_explanation = res.categorizer_explanation
+        if not ent_manual:
+            if (t.cost_center_id, t.entity_flag, t.entity_ref_id) != (
+                res.cost_center_id,
+                res.entity_flag,
+                res.entity_ref_id,
+            ):
+                changed = True
+            t.cost_center_id = res.cost_center_id
+            t.entity_flag = res.entity_flag
+            t.entity_source = res.entity_source
+            t.entity_ref_id = res.entity_ref_id
+            t.entity_confidence = res.entity_confidence
+            t.entity_explanation = res.entity_explanation
+        if changed:
+            updated += 1
+    s.flush()
+    return RecategorizeResult(updated=updated, total=len(txns))

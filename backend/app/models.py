@@ -269,6 +269,73 @@ class GeographyRule(Base):
     )
 
 
+# ─── Categorization objects (rules + recurring expectations) ───────────────────
+
+
+class CategorizationObject(Base):
+    """Unified user-authored rule (docs/architecture.md §5.2).
+
+    Slice 1A.5 implements two kinds via the `kind` discriminator:
+    `recurring_expectation` and `one_off_rule`. They share a match grammar
+    (vendor pattern + optional amount range + optional account constraint) and
+    both set a category and cost center. Geography rules (the third kind) keep
+    their own `geography_rules` table and arrive in slice 1A.7.
+
+    Amount range is stored as a **positive magnitude** in cents and matched
+    against `abs(transaction.amount_cents)` — the operator thinks in dollars
+    ("between $50 and $300"), not signed cents.
+    """
+
+    __tablename__ = "categorization_objects"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    kind: Mapped[str] = mapped_column(String, nullable=False)  # 'recurring_expectation' | 'one_off_rule'
+    name: Mapped[str] = mapped_column(String, nullable=False)
+
+    # Both axes are optional, but a rule must set at least one (enforced in the
+    # API): e.g. "tag Utilities but leave the cost center to me". An unset axis
+    # falls through to the next cascade layer / sentinel.
+    category_id: Mapped[Optional[int]] = mapped_column(Integer, ForeignKey("categories.id"))
+    cost_center_id: Mapped[Optional[int]] = mapped_column(Integer, ForeignKey("cost_centers.id"))
+
+    # Match grammar (shared).
+    vendor_mode: Mapped[str] = mapped_column(String, nullable=False)  # 'substring'|'regex'|'exact'
+    vendor_pattern: Mapped[str] = mapped_column(String, nullable=False)
+    amount_min_cents: Mapped[Optional[int]] = mapped_column(Integer)  # magnitude
+    amount_max_cents: Mapped[Optional[int]] = mapped_column(Integer)  # magnitude
+    account_ids: Mapped[Optional[str]] = mapped_column(Text)  # JSON list; NULL = any account
+
+    # Recurring-only fields (NULL for one-off rules).
+    frequency: Mapped[Optional[str]] = mapped_column(String)  # 'monthly'|'quarterly'|'annual'|'custom'
+    expected_day: Mapped[Optional[int]] = mapped_column(Integer)
+    tolerance_days: Mapped[Optional[int]] = mapped_column(Integer)
+    expected_card_id: Mapped[Optional[int]] = mapped_column(Integer, ForeignKey("accounts.id"))
+    typical_amount_min_cents: Mapped[Optional[int]] = mapped_column(Integer)
+    typical_amount_max_cents: Mapped[Optional[int]] = mapped_column(Integer)
+
+    priority: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    notes: Mapped[Optional[str]] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime, nullable=False, server_default=func.current_timestamp()
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime,
+        nullable=False,
+        server_default=func.current_timestamp(),
+        onupdate=func.current_timestamp(),
+    )
+
+    __table_args__ = (
+        CheckConstraint(
+            "kind IN ('recurring_expectation','one_off_rule')", name="ck_catobj_kind"
+        ),
+        CheckConstraint(
+            "vendor_mode IN ('substring','regex','exact')", name="ck_catobj_vendor_mode"
+        ),
+    )
+
+
 # ─── Settings (key/value scalar store) ─────────────────────────────────────────
 
 

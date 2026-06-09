@@ -4,7 +4,7 @@ Updated at the end of every working session.
 
 ## Phase
 
-Phase 1A, slice 1A.4 — **code-complete, pending interactive verification** by the trainer (upload → grid → inline-edit → bulk-apply in the browser). Backend is fully tested; the grid is statically verified (tsc against AG Grid v35 types, production build, e2e). Next is slice 1A.5 (Rules UI + cascade layers 1–2).
+Phase 1A, slice 1A.5 — **code-complete, pending interactive verification** (create a rule → Re-run rules → watch matches go green). Backend fully tested (30 pytest); frontend statically verified (tsc + vite build) and exercised via API e2e. Next is slice 1A.6 (learned vendor map + side-panel "why?" view).
 
 ## What's done
 
@@ -76,23 +76,35 @@ Phase 1A, slice 1A.4 — **code-complete, pending interactive verification** by 
 - **Account tabs** (All accounts + one per card) and a **date-range filter** (from/to inputs + Last-30-days / This-month / This-year presets) drive the server-side list + counts.
 - **Error hardening**: unhandled errors append a full traceback to `<data_dir>/error.log` and return the error type; `DatabaseLocked` → clean **423 "please unlock"** (it can fire mid-session on a dev `--reload`). This explains the transient cost-center 500 seen during testing (a reload locked the DB between requests).
 
+### Slice 1A.5 — Rules UI + cascade layers 1–2 (auto-categorization)
+- **`categorization_objects` table** (migration 0004) holding `recurring_expectation` + `one_off_rule` kinds (shared vendor/amount/account match grammar; both carry a category + cost center). Geography stays in its own `geography_rules` table for slice 1A.7 (decision logged).
+- **Categorizer engine** (`app/categorizer.py`): two-cascade matcher — recurring → one-off → sentinel. Vendor match (substring/regex/exact) + amount range (matched on `abs(amount_cents)`) + account constraint. §3.5 precedence: recurring beats one-off; narrowest range wins, then account-specific, then priority; a true tie → yellow + `rule_conflict` event. Recurring on an unexpected card → entity yellow.
+- **Wired into ingest**: fresh rows auto-tag via the cascade, falling back to sentinels (replaces the 1A.3 sentinel-only tagging).
+- **Rules CRUD API** (`/api/rules`): list (with per-rule `match_count`), create, patch, delete (detaches tagged transactions' refs). Validates non-sentinel category/cost-center, regex compiles, amount min ≤ max.
+- **`POST /api/transactions/recategorize`**: re-runs the cascade over all transactions **per axis**, never overwriting a `manual_user` axis. Returns `{updated, total}`.
+- **Frontend Rules tab** (`RulesPanel.tsx`): flat view (name/kind/category/cost-center/match/tagged-count/status + edit/delete), **"+ New rule" picker** (3 cards; Location-based disabled until 1A.7), and the kind-specific **Recurring** (adds schedule: frequency / day / tolerance / expected card) and **One-off** forms. **"Re-run rules"** button. Amount fields are dollars (converted to cents).
+- **Rules can set just one axis** (refinement 2026-06-09, decision logged): `category_id` / `cost_center_id` are nullable (migration 0005); a rule must set **at least one**. The categorizer resolves the category and entity axes **independently** (a category-only rule + a cost-center-only rule can both fire on one row). The form marks required fields (name, pattern) with red asterisks and offers "— none —" on each axis. Editing a rule can clear an axis (proper PATCH semantics).
+- **Verified**: 33/33 pytest (added single-axis + independent-resolution tests), `tsc` + `vite build` clean, and API e2e (create rule → import auto-tags PG&E green / Whole Foods red → add rule + recategorize → Whole Foods green; category-only rule → category green + cost-center yellow; no-axis rule rejected; manual edits preserved). **Not yet** clicked through in a browser.
+
 ### Anthropic API key
 - Configured locally (per user, 2026-06-04). Not yet exercised — slice 1A.8 will start consuming it.
 
 ## What's in progress
 
-Slice 1A.4 is code-complete. **Trainer to verify interactively**: import a statement, see the red review queue in the grid, single-click a Category/Cost-center cell to edit, multi-select and bulk-apply, and confirm the flag turns green and the row leaves the review view. Then kick off 1A.5.
+Slice 1A.5 is code-complete. **Trainer to verify interactively**: go to the **Rules** tab → "+ New rule" → create a one-off rule (e.g. vendor contains "Whole Foods" → Groceries / Joint) → "Re-run rules" → switch to Workspace and confirm matching rows turned green. Also confirm a fresh import auto-tags rows that match existing rules.
 
 ## What's next
 
-**Slice 1A.5 — Rules UI flat view + kind-specific editors + cascade layers 1–2.** Per `docs/architecture.md` §9A / §5:
+**Slice 1A.6 — Learned vendor map + side-panel "why?" view + grid "save as rule".** Per `docs/architecture.md` §9A / §6:
 
-- `categorization_objects` table (unified rules + recurring expectations + geography rules with a `kind` discriminator).
-- Flat view (§5.1) + the "Create rule" picker with three kind-specific forms (§5.2).
-- Cascade layers 1 (recurring expectations) and 2 (one-off rules) for both axes, with multi-match precedence (§3.5).
-- Re-categorize the sentinel-tagged transactions and watch matches turn green in the grid.
+- `learned_vendor_map` table + category-cascade layer 3 (auto-learns `merchant → category` from your confirmations, so you tag a vendor once).
+- Per-transaction **"Why?" side panel** (reuses the existing `PATCH /api/transactions/{id}` override path) showing the reasoning per axis + an override control.
+- Grid bulk-apply gains an **"Also save as a rule"** checkbox that auto-proposes a one-off rule from the selection.
+- This is the slice that most directly addresses "I don't want to hand-build every rule" — the system starts learning from what you confirm.
 
-The grid's override path and the manual_user/green stamping are already in place for the side-panel reuse in 1A.6.
+### Deferred from 1A.4 (carry forward)
+- **Server-side AG Grid row model** for >5k rows — the list endpoint already paginates; the grid currently loads up to 1000 client-side. Swap in the infinite/server row model when real volume warrants.
+- **Group-by**, URL-param filter persistence (the "Why?" side panel is now slice 1A.6).
 
 ### Deferred from 1A.4 (carry forward)
 - **Server-side AG Grid row model** for >5k rows — the list endpoint already paginates; the grid currently loads up to 1000 client-side. Swap in the infinite/server row model when real volume warrants.

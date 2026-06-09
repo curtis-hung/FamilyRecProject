@@ -29,6 +29,7 @@ from datetime import date
 
 from sqlalchemy.orm import Session
 
+from app import categorizer
 from app.ingest.adapters import get_adapter
 from app.ingest.adapters.base import REQUIRED_FIELDS, FieldMapping
 from app.ingest.normalize import (
@@ -40,17 +41,12 @@ from app.ingest.normalize import (
     parse_date,
 )
 from app.models import (
-    SENTINEL_CATEGORY_SLUG,
     Account,
-    Category,
-    CostCenter,
     CsvColumnMapping,
     SourceFile,
     Transaction,
-    sentinel_flag_color,
+    TransactionEvent,
 )
-
-SENTINEL_PERSONAL_SLUG = "unassigned-personal"
 
 
 # ─── Parsed/normalized intermediate shapes ─────────────────────────────────────
@@ -225,19 +221,6 @@ def build_preview(s: Session, account: Account, content: str) -> PreviewResult:
 # ─── Ingest ────────────────────────────────────────────────────────────────────
 
 
-def _sentinel_defaults(s: Session) -> tuple[int, str, int, str]:
-    """Return (category_id, category_flag, cost_center_id, entity_flag) for the
-    sentinels a fresh row lands on. Per the flag model (models.SENTINEL_FLAG_COLOR):
-    Uncategorized → red, Unassigned-Personal → yellow. So a fresh import reads
-    red overall (category dominates) until categorized, then becomes a yellow
-    "assign the person/building" to-do."""
-    cat = s.query(Category).filter_by(slug=SENTINEL_CATEGORY_SLUG).first()
-    cc = s.query(CostCenter).filter_by(slug=SENTINEL_PERSONAL_SLUG).first()
-    if cat is None or cc is None:
-        raise RuntimeError("Sentinel category/cost-center missing; seed did not run.")
-    return cat.id, sentinel_flag_color(cat.slug), cc.id, sentinel_flag_color(cc.slug)
-
-
 def _load_mapping(row: CsvColumnMapping) -> FieldMapping:
     import json
 
@@ -262,7 +245,10 @@ def run_ingest(
     sig = header_signature(headers)
     force = set(force_keys or [])
 
-    sentinel_cat_id, sentinel_cat_flag, sentinel_cc_id, sentinel_cc_flag = _sentinel_defaults(s)
+    # The categorizer (rules cascade) runs on every fresh row, falling back to
+    # the sentinels when nothing matches. Rules + sentinels are loaded once.
+    rules = categorizer.load_rules(s)
+    sentinels = categorizer.load_sentinels(s)
 
     # Pre-load existing dedupe keys for this account in one query.
     existing_keys: set[str] = {
@@ -337,31 +323,53 @@ def run_ingest(
         if is_dup:
             key = f"{nr.dedupe_key}:forced:{source_file.id}:{idx}"
 
-        s.add(
-            Transaction(
-                account_id=account.id,
-                posted_date=nr.posted_date,
-                transaction_date=nr.transaction_date,
-                amount_cents=nr.amount_cents,
-                currency="USD",
+        result = categorizer.categorize(
+            categorizer.TxnFacts(
+                merchant=nr.merchant,
                 description_raw=nr.description_raw,
                 description_normalized=nr.description_normalized,
-                merchant=nr.merchant,
-                location_city=None,
-                location_state=None,
-                category_id=sentinel_cat_id,
-                cost_center_id=sentinel_cc_id,
-                category_flag=sentinel_cat_flag,
-                entity_flag=sentinel_cc_flag,
-                categorizer_source="sentinel",
-                categorizer_explanation="No rule matched yet; awaiting categorization.",
-                entity_source="sentinel",
-                entity_explanation="No rule matched yet; awaiting attribution.",
-                source="csv_credit_card",
-                source_file_id=source_file.id,
-                dedupe_key=key,
-            )
+                amount_cents=nr.amount_cents,
+                account_id=account.id,
+            ),
+            rules,
+            sentinels,
         )
+        txn = Transaction(
+            account_id=account.id,
+            posted_date=nr.posted_date,
+            transaction_date=nr.transaction_date,
+            amount_cents=nr.amount_cents,
+            currency="USD",
+            description_raw=nr.description_raw,
+            description_normalized=nr.description_normalized,
+            merchant=nr.merchant,
+            location_city=None,
+            location_state=None,
+            category_id=result.category_id,
+            cost_center_id=result.cost_center_id,
+            category_flag=result.category_flag,
+            entity_flag=result.entity_flag,
+            categorizer_source=result.categorizer_source,
+            categorizer_ref_id=result.categorizer_ref_id,
+            categorizer_confidence=result.categorizer_confidence,
+            categorizer_explanation=result.categorizer_explanation,
+            entity_source=result.entity_source,
+            entity_ref_id=result.entity_ref_id,
+            entity_confidence=result.entity_confidence,
+            entity_explanation=result.entity_explanation,
+            source="csv_credit_card",
+            source_file_id=source_file.id,
+            dedupe_key=key,
+        )
+        s.add(txn)
+        if result.events:
+            s.flush()  # need txn.id for the audit events
+            for kind, payload in result.events:
+                s.add(
+                    TransactionEvent(
+                        transaction_id=txn.id, kind=kind, payload_json=json.dumps(payload)
+                    )
+                )
         seen.add(key)
         imported += 1
         if len(imported_preview) < 100:
