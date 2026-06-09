@@ -4,6 +4,16 @@ Running log of meaningful decisions and their reasoning. Newest entries at the t
 
 ---
 
+## 2026-06-09 — New slice 1A.6 inserted (account & import management + coverage timeline); later slices bumped +1
+
+**Decision:** A new **Slice 1A.6 — Account & import management + coverage timeline** is inserted before the learned vendor map, bumping the rest of Phase 1A by one: learned vendor map → 1A.7, geography → 1A.8, Claude API → 1A.9, flag dock → 1A.10, per-entity dashboards → 1A.11. Scope: per-source-file **delete** (cascade — its transactions + audit events, freeing dedupe slots), a **coverage endpoint** (merged spans + gaps per card), and an **Accounts-tab UI** showing each card's imports (with delete) and a **coverage timeline with visible gaps**. **No re-assign-to-another-account** (the trainer confirmed delete + re-import is sufficient, avoiding dedupe-key recomputation). No new tables — `source_files` already holds everything.
+
+**Reasoning:** The trainer is actively loading real statements now, so delete/re-import hygiene and coverage-gap visibility are immediately useful *during* import, before mis-imports accumulate. It's a small, self-contained extension of the 1A.3 ingestion/accounts theme, so it doesn't sap momentum. It also pays forward into Phase 2: the coverage spans/gaps are exactly the data reconciliation needs to gate a reconcile window, so the work is reused, not throwaway. The cost — delaying the learned vendor map by one slice — is acceptable and arguably beneficial: the learned map seeds from confirmed transactions, so cleaner/more-complete imported data first gives it more to learn from.
+
+**Overlap + delete interaction (documented so it isn't surprising):** dedupe attributes a shared row to whichever file imported it *first*. So if files A and B overlap and A is deleted, the overlap rows (owned by A) are removed even though B also covered that range; re-importing B restores them (dedupe slots are freed). The coverage timeline reads from uploaded-file spans, so it still shows B covering that range. The delete confirmation surfaces this.
+
+---
+
 ## 2026-06-09 — A rule may set just one axis (category or cost center), not both
 
 **Decision:** `categorization_objects.category_id` and `cost_center_id` are now **nullable** (migration 0005); a rule must set **at least one** (enforced in the API, both on create and patch). The categorizer resolves the two axes **independently**: among matching rules, the best one that *sets a category* fills the category axis, and the best one that *sets a cost center* fills the entity axis — they can be different rules, and an axis no rule fills falls through to its sentinel. This makes the two-cascade design (§3.1 / §3.2) literal rather than "one matched rule fills both."

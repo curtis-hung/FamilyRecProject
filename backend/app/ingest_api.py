@@ -22,7 +22,7 @@ with no extra backend dependency.
 
 from __future__ import annotations
 
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -38,7 +38,7 @@ from app.ingest.service import (
     build_preview,
     run_ingest,
 )
-from app.models import Account, SourceFile, Transaction
+from app.models import Account, SourceFile, Transaction, TransactionEvent
 
 router = APIRouter(prefix="/api/accounts", tags=["imports"])
 history_router = APIRouter(prefix="/api/imports", tags=["imports"])
@@ -245,3 +245,115 @@ def list_imports(s: Session = Depends(get_session)) -> list[ImportHistoryItem]:
         )
         for f in files
     ]
+
+
+# ─── Coverage timeline ─────────────────────────────────────────────────────────
+
+
+class Span(BaseModel):
+    start: date
+    end: date
+
+
+class AccountCoverage(BaseModel):
+    account_id: int
+    account_display_name: str
+    covered: list[Span]  # merged spans (adjacent/overlapping unioned)
+    gaps: list[Span]  # missing ranges between covered spans
+
+
+class CoverageResponse(BaseModel):
+    min_date: Optional[date] = None
+    max_date: Optional[date] = None
+    accounts: list[AccountCoverage]
+
+
+def _merge_spans(spans: list[tuple[date, date]]) -> list[tuple[date, date]]:
+    """Union overlapping/adjacent spans (consecutive days count as contiguous)."""
+    merged: list[tuple[date, date]] = []
+    for start, end in sorted(spans):
+        if merged and start <= merged[-1][1] + timedelta(days=1):
+            merged[-1] = (merged[-1][0], max(merged[-1][1], end))
+        else:
+            merged.append((start, end))
+    return merged
+
+
+def _gaps(merged: list[tuple[date, date]]) -> list[tuple[date, date]]:
+    gaps: list[tuple[date, date]] = []
+    for prev, cur in zip(merged, merged[1:]):
+        gap_start = prev[1] + timedelta(days=1)
+        gap_end = cur[0] - timedelta(days=1)
+        if gap_start <= gap_end:
+            gaps.append((gap_start, gap_end))
+    return gaps
+
+
+@history_router.get("/coverage", response_model=CoverageResponse)
+def coverage(s: Session = Depends(get_session)) -> CoverageResponse:
+    """Per credit-card account: merged coverage spans + the gaps between them,
+    derived from the union of each account's source-file spans. Drives the
+    Accounts-tab coverage timeline and (later) Phase 2's reconcile-window gating."""
+    files = (
+        s.query(SourceFile)
+        .filter(SourceFile.coverage_start.isnot(None), SourceFile.coverage_end.isnot(None))
+        .all()
+    )
+    by_account: dict[int, list[tuple[date, date]]] = {}
+    for f in files:
+        if f.account_id is not None:
+            by_account.setdefault(f.account_id, []).append((f.coverage_start, f.coverage_end))
+
+    accounts = (
+        s.query(Account)
+        .filter(Account.kind == "credit_card")
+        .order_by(Account.sort_order, Account.display_name)
+        .all()
+    )
+    out: list[AccountCoverage] = []
+    all_dates: list[date] = []
+    for a in accounts:
+        merged = _merge_spans(by_account.get(a.id, []))
+        for st, en in merged:
+            all_dates.extend((st, en))
+        out.append(
+            AccountCoverage(
+                account_id=a.id,
+                account_display_name=a.display_name,
+                covered=[Span(start=st, end=en) for st, en in merged],
+                gaps=[Span(start=st, end=en) for st, en in _gaps(merged)],
+            )
+        )
+
+    return CoverageResponse(
+        min_date=min(all_dates) if all_dates else None,
+        max_date=max(all_dates) if all_dates else None,
+        accounts=out,
+    )
+
+
+# ─── Delete an import ──────────────────────────────────────────────────────────
+
+
+class DeleteImportResult(BaseModel):
+    deleted_transactions: int
+
+
+@history_router.delete("/{source_file_id}", response_model=DeleteImportResult)
+def delete_import(source_file_id: int, s: Session = Depends(get_session)) -> DeleteImportResult:
+    """Undo an import: delete the source file's transactions (and their audit
+    events), then the source-file record. Frees the dedupe slots so a corrected
+    file re-imports cleanly. Manual edits on those rows are lost."""
+    sf = s.get(SourceFile, source_file_id)
+    if sf is None:
+        raise HTTPException(status_code=404, detail="Import not found")
+
+    txn_ids = s.query(Transaction.id).filter_by(source_file_id=source_file_id)
+    n = s.query(func.count(Transaction.id)).filter_by(source_file_id=source_file_id).scalar() or 0
+    s.query(TransactionEvent).filter(TransactionEvent.transaction_id.in_(txn_ids)).delete(
+        synchronize_session=False
+    )
+    s.query(Transaction).filter_by(source_file_id=source_file_id).delete(synchronize_session=False)
+    s.delete(sf)
+    s.flush()
+    return DeleteImportResult(deleted_transactions=n)

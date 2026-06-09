@@ -174,6 +174,22 @@ export interface ImportHistoryItem {
   imported_count: number;
 }
 
+export interface CoverageSpan {
+  start: string; // ISO date
+  end: string;
+}
+export interface AccountCoverage {
+  account_id: number;
+  account_display_name: string;
+  covered: CoverageSpan[];
+  gaps: CoverageSpan[];
+}
+export interface CoverageResponse {
+  min_date: string | null;
+  max_date: string | null;
+  accounts: AccountCoverage[];
+}
+
 export type RuleKind = "recurring_expectation" | "one_off_rule";
 export type VendorMode = "substring" | "regex" | "exact";
 
@@ -364,6 +380,9 @@ export const api = {
     },
   ) => sendJson<ImportResult>("POST", `/api/accounts/${accountId}/imports`, body),
   listImports: () => getJson<ImportHistoryItem[]>("/api/imports"),
+  coverage: () => getJson<CoverageResponse>("/api/imports/coverage"),
+  deleteImport: (id: number) =>
+    sendJson<{ deleted_transactions: number }>("DELETE", `/api/imports/${id}`, {}),
 
   listTransactions: (filters: TransactionFilters = {}) => {
     const qs = new URLSearchParams();

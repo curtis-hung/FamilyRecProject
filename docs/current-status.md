@@ -4,7 +4,7 @@ Updated at the end of every working session.
 
 ## Phase
 
-Phase 1A, slice 1A.5 — **code-complete, pending interactive verification** (create a rule → Re-run rules → watch matches go green). Backend fully tested (30 pytest); frontend statically verified (tsc + vite build) and exercised via API e2e. Next is slice 1A.6 (learned vendor map + side-panel "why?" view).
+Phase 1A, slice 1A.5 — **complete and committed** (`d9b4487`). **Now building slice 1A.6 — Account & import management + coverage timeline** (newly inserted; bumped later slices +1 — see decision log 2026-06-09). The learned vendor map is now slice 1A.7.
 
 ## What's done
 
@@ -86,25 +86,31 @@ Phase 1A, slice 1A.5 — **code-complete, pending interactive verification** (cr
 - **Rules can set just one axis** (refinement 2026-06-09, decision logged): `category_id` / `cost_center_id` are nullable (migration 0005); a rule must set **at least one**. The categorizer resolves the category and entity axes **independently** (a category-only rule + a cost-center-only rule can both fire on one row). The form marks required fields (name, pattern) with red asterisks and offers "— none —" on each axis. Editing a rule can clear an axis (proper PATCH semantics).
 - **Verified**: 33/33 pytest (added single-axis + independent-resolution tests), `tsc` + `vite build` clean, and API e2e (create rule → import auto-tags PG&E green / Whole Foods red → add rule + recategorize → Whole Foods green; category-only rule → category green + cost-center yellow; no-axis rule rejected; manual edits preserved). **Not yet** clicked through in a browser.
 
+### Slice 1A.6 — Account & import management + coverage timeline
+- **`DELETE /api/imports/{id}`** — cascade-delete a source file's transactions (+ their audit events) and the source-file record; frees dedupe slots so a corrected file re-imports. Returns `{deleted_transactions}`.
+- **`GET /api/imports/coverage`** — per credit-card account, **merged coverage spans + the gaps between them** (union of `source_files` spans; consecutive days are contiguous) plus a global min/max date for a shared axis.
+- **Accounts tab** now shows, below the cards: a **coverage timeline** (`CoverageTimeline.tsx`) — one track per card on a shared date axis, covered ranges as green bars, **gaps as a hatched red break** (range labeled on hover) — and a per-card expandable **imports list** with a **Delete** button (confirm warns manual edits are lost + the overlap/re-import note).
+- **Verified**: 38/38 pytest (added `test_imports.py`: span-merge/gaps, coverage endpoint, delete-cascade-frees-dedupe), `tsc` + `vite build` clean, and API e2e (two imports → one gap; delete one → its rows vanish + coverage updates). **Not yet** clicked through in a browser.
+
 ### Anthropic API key
-- Configured locally (per user, 2026-06-04). Not yet exercised — slice 1A.8 will start consuming it.
+- Configured locally (per user, 2026-06-04). Not yet exercised — slice 1A.9 will start consuming it.
 
 ## What's in progress
 
-Slice 1A.5 is code-complete. **Trainer to verify interactively**: go to the **Rules** tab → "+ New rule" → create a one-off rule (e.g. vendor contains "Whole Foods" → Groceries / Joint) → "Re-run rules" → switch to Workspace and confirm matching rows turned green. Also confirm a fresh import auto-tags rows that match existing rules.
+Slice 1A.6 is code-complete. **Trainer to verify interactively**: import two non-adjacent statements on one card → on the **Accounts** tab see a covered/gap timeline; expand the card, **Delete** one import → its rows disappear from the Workspace and the timeline updates; re-import the deleted file and confirm it comes back.
 
 ## What's next
 
-**Slice 1A.6 — Learned vendor map + side-panel "why?" view + grid "save as rule".** Per `docs/architecture.md` §9A / §6:
+**Slice 1A.7 — Learned vendor map + side-panel "why?" view + grid "save as rule".** Per `docs/architecture.md` §9A / §6:
 
 - `learned_vendor_map` table + category-cascade layer 3 (auto-learns `merchant → category` from your confirmations, so you tag a vendor once).
 - Per-transaction **"Why?" side panel** (reuses the existing `PATCH /api/transactions/{id}` override path) showing the reasoning per axis + an override control.
 - Grid bulk-apply gains an **"Also save as a rule"** checkbox that auto-proposes a one-off rule from the selection.
 - This is the slice that most directly addresses "I don't want to hand-build every rule" — the system starts learning from what you confirm.
 
-### Deferred from 1A.4 (carry forward)
+### Deferred (carry forward)
 - **Server-side AG Grid row model** for >5k rows — the list endpoint already paginates; the grid currently loads up to 1000 client-side. Swap in the infinite/server row model when real volume warrants.
-- **Group-by**, URL-param filter persistence (the "Why?" side panel is now slice 1A.6).
+- **Group-by**, URL-param filter persistence (the "Why?" side panel is now slice 1A.7).
 
 ### Deferred from 1A.4 (carry forward)
 - **Server-side AG Grid row model** for >5k rows — the list endpoint already paginates; the grid currently loads up to 1000 client-side. Swap in the infinite/server row model when real volume warrants.

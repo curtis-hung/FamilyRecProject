@@ -598,7 +598,14 @@ Each slice is testable in roughly one session. Steps are sequential unless noted
 - Categories CRUD is **not** part of this slice — already shipped in slice 1A.2.
 - DoD: from the "Create rule" picker, create one recurring expectation and one one-off rule; re-categorize all sentinel-tagged transactions and see matches turn green in the grid.
 
-**Slice 1A.6 — Learned vendor map + side-panel "why?" view + grid's "save as rule" coupling**
+**Slice 1A.6 — Account & import management + coverage timeline** *(inserted 2026-06-09; bumped the following slices by one — see decision log)*
+- `DELETE /api/imports/{id}` — cascade-delete a source file's transactions (+ their audit events) and the source-file record; frees the dedupe slots so a corrected file re-imports cleanly. Explicit confirm warns that manual edits on those rows are lost, and that overlap rows attributed to a deleted file can be restored by re-importing the overlapping file.
+- `GET /api/imports/coverage` — per credit-card account, the **merged coverage spans and the gaps between them**, plus a global min/max date for a shared axis. Coverage is the union of the account's `source_files` spans (what you uploaded), not transaction presence.
+- Accounts tab gains, per card: its **imports list** (filename · coverage · rows · uploaded) each with a **Delete** button (confirm → cascade), and a **coverage timeline** — a lightweight track on a shared date axis with covered ranges as solid bars and **gaps rendered as a distinct, visible break** (missing range labeled on hover).
+- This is a down payment on Phase 2: the coverage spans/gaps are exactly the reconciliation-window gating data, surfaced early.
+- DoD: delete an import → its rows vanish from the grid; each card shows a coverage track with a clearly visible gap where a month is missing; re-importing a previously-deleted file succeeds.
+
+**Slice 1A.7 — Learned vendor map + side-panel "why?" view + grid's "save as rule" coupling**
 - `learned_vendor_map` table.
 - Category-cascade layer 3.
 - Per-transaction "why?" side panel from Section 6, wired to grid row clicks.
@@ -606,7 +613,7 @@ Each slice is testable in roughly one session. Steps are sequential unless noted
 - Grid's bulk-apply toolbar gains the "Also save as a rule" checkbox + pattern-detection logic (Section 4.4).
 - DoD: confirm a handful of transactions from the side panel, see the next ingest auto-categorize them; bulk-correct 10 rows and watch the toolbar offer a one-off rule that captures the shared merchant.
 
-**Slice 1A.7 — Geography rules + card defaults + location parsing (with variants)**
+**Slice 1A.8 — Geography rules + card defaults + location parsing (with variants)**
 - **Location parsing utility** (Section 3.3.1). Extracts `(parsed_city, parsed_state)` from `description_raw` for major US patterns and **normalizes state to a canonical 2-letter code** (`NY ↔ New York` happens once, here, never in each rule).
 - `geography_rules` table populated by setup wizard with one default per person. The wizard prompts for each person's home city/state **and a list of accepted variants** — e.g. "Curtis lives in: New York, NY (also accept: NYC, Brooklyn, Queens, Manhattan, Bronx)". Variants are persisted on the rule (`match_city_variants`).
 - Setup wizard adds a "any category-specific overrides?" follow-up step (e.g. seed `(NYC + variants, NY) + Travel → Joint`).
@@ -614,7 +621,7 @@ Each slice is testable in roughly one session. Steps are sequential unless noted
 - Match logic: parsed_state equals `match_state` AND lowercase(parsed_city) is in the lowercase set of `[match_city] ∪ match_city_variants`.
 - DoD: ingest a transaction with `description_raw` containing "BROOKLYN NY" and confirm it resolves to Curtis via the variant match; ingest one with "NEW YORK NY" and confirm the same; ingest a Travel-categorized charge in any NYC variant on a shared card and confirm it resolves to Joint via the override rule.
 
-**Slice 1A.8 — Claude API fallback (both cascades)**
+**Slice 1A.9 — Claude API fallback (both cascades)**
 - Scrubbing utility per Section 12.
 - Encrypted secrets store for the Anthropic API key.
 - Settings UI to enter / rotate the key.
@@ -622,14 +629,14 @@ Each slice is testable in roughly one session. Steps are sequential unless noted
 - New-category proposals stored `is_active = false` until approved.
 - DoD: a vendor in an unknown city on a card with no default goes to the API and comes back with a category + personal/business decision; the operator can approve or override from the side panel.
 
-**Slice 1A.9 — Flag dock fully populated + snooze + re-categorize-on-rule-edit queue**
+**Slice 1A.10 — Flag dock fully populated + snooze + re-categorize-on-rule-edit queue**
 - Flag dock adds recurring-expectation entries (overdue detection).
 - Snooze affordance per entry.
 - Re-categorize-on-rule-edit review queue (Section 3.6) wired into the dock as a "stale categorization" group.
 - "Test against last 50 transactions" preview in the rule editor.
 - DoD: edit a rule; see affected past transactions appear in the stale queue; bulk-apply the new categorization from the dock.
 
-**Slice 1A.10 — Per-entity dashboards**
+**Slice 1A.11 — Per-entity dashboards**
 - Per-entity dashboard view (Section 5.4) for both personal and business kinds.
 - Personal entity stacked-bar by category, last 30/90/365 days.
 - Business entity running negative tally + 90-day cumulative sparkline.
