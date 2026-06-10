@@ -4,6 +4,17 @@ Running log of meaningful decisions and their reasoning. Newest entries at the t
 
 ---
 
+## 2026-06-10 — Confirming inferred tags, surfacing the learned map, and rule-creation affordances (1A.7 polish)
+
+**Decisions (from hands-on use, all in the committed 1A.7 batch):**
+- **Yellow needs an explicit confirm to go green.** An *inferred* tag (learned category, card default) is yellow and stays yellow even after the other axis is resolved — resolving one axis never auto-confirms the other. A **"Confirm as correct"** action (`POST /api/transactions/{id}/confirm`, button in the Why panel) stamps the current non-sentinel category/cost-center as `manual_user` / green in one click (confirming the category also teaches the learned map). A sentinel axis can't be confirmed — it must be set. This keeps "green = the operator vouched for it" honest while making acceptance one click.
+- **The learned map is a first-class, editable surface.** The Rules tab is split into **"Your rules"** (`categorization_objects`) and **"Learned from your confirmations"** (the vendor map). Learned entries show merchant / editable category / tentative-or-confident / confirm count / tagged count, with **re-point** and **forget**; either re-applies to that merchant's non-manual rows. The operator can see and correct what the system inferred, not just what they authored.
+- **Two ways to create a rule, because the bulk path was error-prone.** Besides the grid bulk "Also save as a rule" (kept), the Why panel gained a **"Save as a rule"** button that builds a one-off rule from a single row's merchant + current tags and applies it immediately. The bulk path was also hardened: the "save as a rule" checkbox is always toggleable (greying it out read as "broken"), the suggested pattern pops out on hover (it was truncated/unreadable), and **header "select all" respects the active filter** (`selectAll: 'filtered'`) so the operator can filter to one merchant, select all, and get a clean common pattern. (A flexbox `min-width:0` bug had also made the overflowing label text intercept clicks on the Apply button — fixed.)
+
+**Reasoning:** Real use surfaced that the inferred-vs-confirmed distinction, while correct, wasn't actionable (no way to accept an inference) or visible (the learned map was invisible except in the Why panel), and that rule creation hinged on a fiddly bulk checkbox. These changes make the learning loop legible and the "turn this into a rule" intent reachable from a single row.
+
+---
+
 ## 2026-06-09 — Learned vendor map: category-only, confidence-by-repetition, global key
 
 **Decision (slice 1A.7):** The learned vendor map (`merchant_normalized → category`) is grown silently whenever the operator confirms a transaction's **category**. It is **category-only** — the cost-center/entity axis is never learned this way, because who/which-building is not merchant-deterministic (the architecture attributes entity via geography/card-default/rules/manual). Confidence is derived from `occurrence_count`: a single confirmation is **yellow** ("learned, worth a glance"), reaching **green** at the 3rd confirmation (`round(min(0.95, 0.7 + 0.1*(n-1)), 2)`). The map is keyed on `merchant_normalized` **globally** (the optional per-account scoping in §3.1 is deferred). Explicit rules always beat the learned map; the learned map beats the sentinel.

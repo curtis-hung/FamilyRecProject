@@ -479,6 +479,8 @@ Layout, top to bottom:
 
 Because the panel sits next to the grid, the operator can correct one row, see the panel update, click the next yellow row, and never lose grid context.
 
+**As built (slice 1A.7, `TransactionPanel.tsx`).** Opens from a dedicated ⓘ column (not whole-row click, which would collide with single-click cell editing); closes on ESC / ✕. Shipped: the two-axis reasoning (source label, ref name, confidence, explanation), the override panel (reuses `PATCH /api/transactions/{id}`, which also teaches the learned map), a **"Confirm as correct"** action (stamps the current non-sentinel inferred tags manual/green in one click), a **"Save as a rule"** action (one-off rule from this row's merchant + tags, applied immediately), and the history panel from `transaction_events`. Deferred to later slices: clickable jump-to-rule links, the Claude-API payload/response view + "request again" (1A.9), and the geography/location reasoning string (1A.8).
+
 ---
 
 ## 7. Flag dock
@@ -909,13 +911,13 @@ Each project is fully isolated at the encryption layer: switching projects locks
 
 Questions to decide before or during the relevant phase.
 
-1. **Initial geography rules to seed.** The setup wizard collects each person's home city/state (with variants per §3.3) as a default `(city, variants, state) → person` rule (priority 1). Open: which specific overrides like `(NYC + variants, NY) + Travel → Joint` to seed at setup time vs. add later. Recommend seeding the home-city defaults only and adding category-specific overrides incrementally as the operator notices misattributions. (Slice 1A.7.)
+1. **Initial geography rules to seed.** The setup wizard collects each person's home city/state (with variants per §3.3) as a default `(city, variants, state) → person` rule (priority 1). Open: which specific overrides like `(NYC + variants, NY) + Travel → Joint` to seed at setup time vs. add later. Recommend seeding the home-city defaults only and adding category-specific overrides incrementally as the operator notices misattributions. (Slice 1A.8.)
 2. **Bank for slice 1A.3's first ingestion adapter.** Recommend Chase if there is a Chase card with substantial history. Otherwise pick the one with the cleanest CSV.
-3. **Anthropic model.** Slice 1A.8 needs a default model. Recommendation: Sonnet 4.6 for cost; a `model` setting in the Settings UI lets the operator switch. Open: should the categorizer also use Claude Haiku for the cheap pass and Sonnet only when Haiku flags uncertainty? Defer this optimization to after Phase 1A ships.
-4. **Learned vendor map decay.** Should learned-map entries decay if not matched for N months (e.g. a vendor previously attributed to Curtis but he no longer shops there)? Default: no decay; let the operator delete from the rules-flat-view if needed.
+3. **Anthropic model.** Slice 1A.9 (Claude API fallback) needs a default model. Recommendation: Sonnet 4.6 for cost; a `model` setting in the Settings UI lets the operator switch. Open: should the categorizer also use Claude Haiku for the cheap pass and Sonnet only when Haiku flags uncertainty? Defer this optimization to after Phase 1A ships.
+4. **Learned vendor map decay.** Should learned-map entries decay if not matched for N months? Default: no decay; the operator can re-point or **forget** an entry from the Rules tab's "Learned" section (shipped in 1A.7). (Note: the learned map is category-only and globally keyed in 1A.7; per-account scoping is deferred.)
 5. **Phase 2 reconciliation default window.** Recommendation: calendar month with a 7-day lag buffer; operator can override per run. Open until Phase 2.
 6. **Snooze duration options on the flag dock.** Recommendation: "1 day / 1 week / 1 month / pick date". Trivial; flagging for awareness.
-7. **Trend dashboard time ranges in Phase 1A.** Assumed 30/90/365 day windows on personal entity dashboards. Confirm before slice 1A.10.
+7. **Trend dashboard time ranges in Phase 1A.** Assumed 30/90/365 day windows on personal entity dashboards. Confirm before slice 1A.11 (per-entity dashboards).
 8. **Seed pack contents.** Section 13.5 describes a non-destructive update mechanism. Open: does the pack include *just* trainer-authored rules, or also a refreshed learned vendor map (which would risk overwriting the operator's accumulated learnings)? Recommend: pack ships rules + geography rules only; learned vendor map is always operator-owned post-handoff.
 9. **MSI signing.** Unsigned MSIs trigger Windows SmartScreen warnings ("Unknown publisher"). Open: buy a code-signing certificate (~$200/yr) or instruct the operator to click through SmartScreen on first install? Recommend: click-through for Phase 1B; revisit when sharing more broadly.
 

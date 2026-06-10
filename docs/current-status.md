@@ -4,7 +4,7 @@ Updated at the end of every working session.
 
 ## Phase
 
-Phase 1A — slices 1A.1–1A.6 **complete and committed** (1A.6 = `bc828d8`). Slice 1A.7 (learned vendor map + "Why?" panel + bulk save-as-rule) is **code-complete, pending interactive verification**. Next is slice 1A.8 (geography rules + card defaults + location parsing).
+Phase 1A — slices **1A.1–1A.7 complete and committed** (1A.7 = `f3d4a08`). 1A.7 was exercised interactively this session; several UI fixes landed (bulk save-as-rule, select-all-respects-filter, the Confirm action, card-default visibility, non-disruptive inline edits). **Card defaults shipped early in 1A.7** (the entity-cascade layer 4), so slice 1A.8 is now just **geography rules + location parsing** (entity-cascade layer 3).
 
 ## What's done
 
@@ -77,12 +77,12 @@ Phase 1A — slices 1A.1–1A.6 **complete and committed** (1A.6 = `bc828d8`). S
 - **Error hardening**: unhandled errors append a full traceback to `<data_dir>/error.log` and return the error type; `DatabaseLocked` → clean **423 "please unlock"** (it can fire mid-session on a dev `--reload`). This explains the transient cost-center 500 seen during testing (a reload locked the DB between requests).
 
 ### Slice 1A.5 — Rules UI + cascade layers 1–2 (auto-categorization)
-- **`categorization_objects` table** (migration 0004) holding `recurring_expectation` + `one_off_rule` kinds (shared vendor/amount/account match grammar; both carry a category + cost center). Geography stays in its own `geography_rules` table for slice 1A.7 (decision logged).
+- **`categorization_objects` table** (migration 0004) holding `recurring_expectation` + `one_off_rule` kinds (shared vendor/amount/account match grammar; both carry a category + cost center). Geography stays in its own `geography_rules` table for slice 1A.8 (decision logged).
 - **Categorizer engine** (`app/categorizer.py`): two-cascade matcher — recurring → one-off → sentinel. Vendor match (substring/regex/exact) + amount range (matched on `abs(amount_cents)`) + account constraint. §3.5 precedence: recurring beats one-off; narrowest range wins, then account-specific, then priority; a true tie → yellow + `rule_conflict` event. Recurring on an unexpected card → entity yellow.
 - **Wired into ingest**: fresh rows auto-tag via the cascade, falling back to sentinels (replaces the 1A.3 sentinel-only tagging).
 - **Rules CRUD API** (`/api/rules`): list (with per-rule `match_count`), create, patch, delete (detaches tagged transactions' refs). Validates non-sentinel category/cost-center, regex compiles, amount min ≤ max.
 - **`POST /api/transactions/recategorize`**: re-runs the cascade over all transactions **per axis**, never overwriting a `manual_user` axis. Returns `{updated, total}`.
-- **Frontend Rules tab** (`RulesPanel.tsx`): flat view (name/kind/category/cost-center/match/tagged-count/status + edit/delete), **"+ New rule" picker** (3 cards; Location-based disabled until 1A.7), and the kind-specific **Recurring** (adds schedule: frequency / day / tolerance / expected card) and **One-off** forms. **"Re-run rules"** button. Amount fields are dollars (converted to cents).
+- **Frontend Rules tab** (`RulesPanel.tsx`): flat view (name/kind/category/cost-center/match/tagged-count/status + edit/delete), **"+ New rule" picker** (3 cards; Location-based disabled until 1A.8), and the kind-specific **Recurring** (adds schedule: frequency / day / tolerance / expected card) and **One-off** forms. **"Re-run rules"** button. Amount fields are dollars (converted to cents).
 - **Rules can set just one axis** (refinement 2026-06-09, decision logged): `category_id` / `cost_center_id` are nullable (migration 0005); a rule must set **at least one**. The categorizer resolves the category and entity axes **independently** (a category-only rule + a cost-center-only rule can both fire on one row). The form marks required fields (name, pattern) with red asterisks and offers "— none —" on each axis. Editing a rule can clear an axis (proper PATCH semantics).
 - **Verified**: 33/33 pytest (added single-axis + independent-resolution tests), `tsc` + `vite build` clean, and API e2e (create rule → import auto-tags PG&E green / Whole Foods red → add rule + recategorize → Whole Foods green; category-only rule → category green + cost-center yellow; no-axis rule rejected; manual edits preserved). **Not yet** clicked through in a browser.
 
@@ -110,30 +110,28 @@ Phase 1A — slices 1A.1–1A.6 **complete and committed** (1A.6 = `bc828d8`). S
 
 ## What's in progress
 
-Slice 1A.7 is code-complete. **Trainer to verify interactively**: in the Workspace, click a row's **ⓘ** → the Why panel explains the tag and lets you override; correct a category and confirm a later import of the same merchant auto-tags (yellow first, green after a few). Select 2+ rows of one merchant, tick **"Also save as a rule,"** Apply, and confirm a one-off rule appears in the Rules tab.
+Nothing — 1A.7 is committed (`f3d4a08`). Awaiting kickoff of slice 1A.8. Now is a clean point to `make reset-dev-db` and load real data against the committed state (migrations 0001–0006).
 
 ## What's next
 
-**Slice 1A.8 — Geography rules + card defaults + location parsing.** Per `docs/architecture.md` §9A / §3.3:
-- Location-parsing utility (`description_raw` → city/state, state normalized to 2-letter).
-- `geography_rules` populated by the setup wizard (home city/state + variants per person); the Rules picker's **Location-based** card becomes active.
-- Entity-cascade layers 3 (geography) + 4 (card default).
+**Slice 1A.8 — Geography rules + location parsing.** Per `docs/architecture.md` §9A / §3.3 (card defaults, entity-cascade layer 4, already shipped in 1A.7):
+- Location-parsing utility (`description_raw` → city/state, state normalized to a 2-letter code), upstream of the geography layer. Stored on `transactions.location_city`/`location_state` (currently always NULL).
+- `geography_rules` populated by the setup wizard (home city/state + accepted variants per person); the Rules picker's **Location-based** card becomes active and writes here.
+- Entity-cascade **layer 3 (geography)**, slotting between rules and the already-built card-default layer (so precedence becomes: rule > geography > card default > sentinel).
 
 ### Deferred (carry forward)
-- **Server-side AG Grid row model** for >5k rows — the list endpoint already paginates; the grid currently loads up to 1000 client-side. Swap in the infinite/server row model when real volume warrants.
-- **Group-by**, URL-param filter persistence (the "Why?" side panel is now slice 1A.7).
-
-### Deferred from 1A.4 (carry forward)
-- **Server-side AG Grid row model** for >5k rows — the list endpoint already paginates; the grid currently loads up to 1000 client-side. Swap in the infinite/server row model when real volume warrants.
-- **Search-as-you-type** category/cost-center editor — DONE 2026-06-08 via a custom Community cell editor (`SearchSelectEditor.tsx`), not the Enterprise `agRichSelectCellEditor`. Type to filter, arrow/Enter/click to commit, Esc to cancel; only commits exact known names. (The grid's Account column also now shows the account's assigned display name, with bank+last4 on hover.)
-- **Group-by**, URL-param filter persistence, and the per-transaction "Why?" side panel (the panel is slice 1A.6).
+- **Server-side AG Grid row model** for >5k rows — the list endpoint already paginates; the grid loads up to 1000 client-side. Swap in the infinite/server row model when real volume warrants.
+- **Group-by** and URL-param filter persistence in the grid.
+- **Per-account scoping of the learned vendor map** (§3.1's optional `account_id?` key) — the map is global for now.
+- **Search-as-you-type** category/cost-center editor — DONE 2026-06-08 (`SearchSelectEditor.tsx`, custom Community editor).
+- **"Why?" side panel** — DONE in 1A.7 (`TransactionPanel.tsx`).
 
 ## Known issues / open questions
 
 These are non-blocking and live in `docs/architecture.md` §14:
 
 - **#2 First ingestion adapter bank** — **RESOLVED 2026-06-05 → Bank of America** (see `docs/decisions.md`). Diverged from the doc's Chase recommendation per trainer's available data.
-- **#3 Anthropic model default** — recommend Sonnet 4.6. Resolve at slice 1A.8.
+- **#3 Anthropic model default** — recommend Sonnet 4.6. Resolve at slice 1A.9 (Claude API).
 - **#9 MSI signing** — recommend click-through for Phase 1B. Resolve at slice 1B.2.
 - Remaining open questions (#1, #4–#8) tied to later slices.
 
@@ -144,14 +142,16 @@ These are non-blocking and live in `docs/architecture.md` §14:
 ## Notes for next session
 
 - The migration runner runs on every `/unlock`. If a future migration needs irreversible behavior, gate it explicitly — the current Alembic config has no protection against multiple unlocks running migrations in sequence (it's a no-op once applied).
-- **Migration 0003** (accounts.sort_order) is the only new table change in 1A.3; everything else came from `0001`. The grid slice needs no new tables, just a list endpoint over `transactions`.
+- **Migrations now run to 0006**: `0003` accounts.sort_order, `0004` categorization_objects (rules), `0005` rule axes nullable, `0006` learned_vendor_map. A fresh DB applies 0001→0006 on first unlock.
+- **Cascade ordering (for 1A.8)**: category axis = recurring → one-off → learned vendor map → sentinel. Entity axis = recurring → one-off → **card default** → sentinel; slice 1A.8 inserts **geography** *between* one-off and card default. The shared per-axis re-apply lives in `transactions_api._recategorize_one`; `categorizer.categorize(facts, rules, learned_map, sentinels)` takes the card default via `TxnFacts.default_cost_center_id` and account_defaults are loaded by `categorizer.load_account_defaults`.
+- **Confirming a category teaches + propagates**: `transactions_api._learn_vendor_category` upserts the map (keyed by `categorizer.merchant_key`, lowercased/collapsed); `_propagate_learning` then re-applies the cascade to other non-manual rows with the same merchant (matched via `lower(transactions.merchant)`). Same-merchant matching assumes `merchant` is already whitespace-collapsed (it is, from `best_effort_merchant`).
 - **Dedupe key formula changed mid-1A.3** (added the reference/occurrence discriminator). If a real BofA file was imported *before* this change, re-importing it now would duplicate (old vs new hashes differ). Before importing real data fresh, run `make reset-dev-db` to start clean. No production data exists yet, so this is a dev-only concern.
 - **Reusable list pattern**: new list panels should use `components/common/SortableList` + `confirmCascadeDelete` and expose a backend `PUT …/reorder` + a `sort_order` column, rather than re-implementing drag/delete.
-- **Manual-override is the one edit path**: the side panel (1A.6) must reuse `PATCH /api/transactions/{id}` / `POST /api/transactions/bulk` (not invent its own), so audit events and the manual_user/green stamping stay consistent. The learned vendor map write-back (1A.6) hooks in there.
+- **Manual-override is the one edit path** (now realized): the Why side panel, grid inline edits, and bulk all go through `PATCH /api/transactions/{id}` / `POST /api/transactions/bulk` / `…/confirm`, which is what stamps manual_user/green, writes audit events, AND teaches the learned vendor map. Future edit surfaces should reuse these, not invent their own.
 - **AG Grid bundle**: the vendor JS is ~1.4 MB (≈400 kB gzipped) — `vite build` warns about the 500 kB chunk limit. Fine for a bundled desktop app; if it matters later, lazy-load the grid for the Workspace view or set `build.chunkSizeWarningLimit`.
 - The grid reads `categories`/`cost-centers` with `include_sentinels:true, only_active:true` so a row's current sentinel value is always a valid dropdown option (else `agSelectCellEditor` shows blank).
 - The grid (1A.4) will need the categories list available before render — the categories endpoint is already in place; just plug it into the AG Grid value-list editor.
-- **BofA `Address` is preserved inside `description_raw`** (the suggested mapping joins `Payee` + `Address`). The location parser (1A.7) reads it back out; nothing parses `location_city`/`location_state` yet — they're `NULL` on every imported row for now.
+- **BofA `Address` is preserved inside `description_raw`** (the suggested mapping joins `Payee` + `Address`). The location parser (slice 1A.8) reads it back out; nothing parses `location_city`/`location_state` yet — they're `NULL` on every imported row for now.
 - **Force-import** salts a duplicate's dedupe key as `…:forced:{source_file_id}:{row_index}` so the UNIQUE constraint holds. Re-forcing the same file always creates a fresh copy (each upload is a new `source_file`), which matches the explicit "import as new" intent.
 - The frontend keeps the uploaded file's text in memory so "Force-import as new" re-submits without re-reading the file. If 1A.4 moves upload into the grid surface, preserve that.
 - `httpx` is now in the venv (it's already in `backend[dev]`) because Starlette's `TestClient` needs it; `make setup` installs the dev extras.
