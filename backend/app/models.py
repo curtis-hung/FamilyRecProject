@@ -336,6 +336,39 @@ class CategorizationObject(Base):
     )
 
 
+# ─── Learned vendor map (auto-grown merchant → category) ───────────────────────
+
+
+class LearnedVendorMap(Base):
+    """Auto-grown `merchant → category` lookup (docs/architecture.md §3.1 layer 3).
+
+    Written silently whenever the operator confirms/corrects a transaction's
+    *category* (the entity axis is not learned this way — who/which-building is
+    not merchant-deterministic). Applied in the category cascade after explicit
+    rules: a match is green once it's been confirmed enough times, else yellow
+    ("learned, worth a glance"). Confidence is derived from `occurrence_count`.
+
+    Keyed on `merchant_normalized` only for slice 1A.7 (the optional per-account
+    scoping in §3.1 is deferred).
+    """
+
+    __tablename__ = "learned_vendor_map"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    merchant_normalized: Mapped[str] = mapped_column(String, nullable=False, unique=True)
+    category_id: Mapped[int] = mapped_column(Integer, ForeignKey("categories.id"), nullable=False)
+    occurrence_count: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime, nullable=False, server_default=func.current_timestamp()
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime,
+        nullable=False,
+        server_default=func.current_timestamp(),
+        onupdate=func.current_timestamp(),
+    )
+
+
 # ─── Settings (key/value scalar store) ─────────────────────────────────────────
 
 

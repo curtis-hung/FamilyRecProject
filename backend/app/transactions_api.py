@@ -21,7 +21,7 @@ logic works in unit tests against a plain SQLite schema.
 from __future__ import annotations
 
 import json
-from datetime import date
+from datetime import date, datetime
 from typing import Annotated, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -33,8 +33,10 @@ from app import categorizer
 from app.db import get_session
 from app.models import (
     Account,
+    CategorizationObject,
     Category,
     CostCenter,
+    LearnedVendorMap,
     Transaction,
     TransactionEvent,
     sentinel_flag_color,
@@ -219,6 +221,77 @@ def flag_counts(
     return FlagCounts(red=counts["red"], yellow=counts["yellow"], green=counts["green"], total=total)
 
 
+# ─── Per-transaction detail (the "Why?" panel) ─────────────────────────────────
+
+
+class EventOut(BaseModel):
+    kind: str
+    payload: Optional[dict] = None
+    created_at: datetime
+
+
+class TransactionDetailOut(TransactionOut):
+    categorizer_ref_id: Optional[int] = None
+    categorizer_ref_name: Optional[str] = None
+    categorizer_confidence: Optional[float] = None
+    categorizer_explanation: Optional[str] = None
+    entity_ref_id: Optional[int] = None
+    entity_ref_name: Optional[str] = None
+    entity_confidence: Optional[float] = None
+    entity_explanation: Optional[str] = None
+    events: list[EventOut] = []
+
+
+def _ref_name(s: Session, source: str, ref_id: Optional[int]) -> Optional[str]:
+    if ref_id is None:
+        return None
+    if source in ("recurring_expectation", "one_off_rule"):
+        r = s.get(CategorizationObject, ref_id)
+        return r.name if r else None
+    if source == "learned_vendor_map":
+        m = s.get(LearnedVendorMap, ref_id)
+        return m.merchant_normalized if m else None
+    if source == "card_default":
+        a = s.get(Account, ref_id)
+        return a.display_name if a else None
+    return None
+
+
+@router.get("/{txn_id}", response_model=TransactionDetailOut)
+def get_transaction(txn_id: int, s: Session = Depends(get_session)) -> TransactionDetailOut:
+    t = s.get(Transaction, txn_id)
+    if t is None:
+        raise HTTPException(status_code=404, detail="Transaction not found")
+    base = _serialize(
+        t, s.get(Account, t.account_id), s.get(Category, t.category_id), s.get(CostCenter, t.cost_center_id)
+    )
+    events = (
+        s.query(TransactionEvent)
+        .filter_by(transaction_id=t.id)
+        .order_by(TransactionEvent.created_at.desc(), TransactionEvent.id.desc())
+        .all()
+    )
+    return TransactionDetailOut(
+        **base.model_dump(),
+        categorizer_ref_id=t.categorizer_ref_id,
+        categorizer_ref_name=_ref_name(s, t.categorizer_source, t.categorizer_ref_id),
+        categorizer_confidence=t.categorizer_confidence,
+        categorizer_explanation=t.categorizer_explanation,
+        entity_ref_id=t.entity_ref_id,
+        entity_ref_name=_ref_name(s, t.entity_source, t.entity_ref_id),
+        entity_confidence=t.entity_confidence,
+        entity_explanation=t.entity_explanation,
+        events=[
+            EventOut(
+                kind=e.kind,
+                payload=json.loads(e.payload_json) if e.payload_json else None,
+                created_at=e.created_at,
+            )
+            for e in events
+        ],
+    )
+
+
 # ─── Manual override (single + bulk) ───────────────────────────────────────────
 
 
@@ -245,17 +318,19 @@ class BulkOverrideBody(OverrideBody):
 
 def _apply_override(
     s: Session, t: Transaction, category_id: Optional[int], cost_center_id: Optional[int]
-) -> None:
+) -> Optional[str]:
     """Apply a manual override to one transaction and record an audit event.
+    Returns the merchant key that was taught to the learned map (if any), so the
+    caller can propagate the learning to other same-merchant rows.
 
     The user is the authority, so a manual edit to a *real* category/cost-center
     becomes manual_user / 1.0 / green (docs/architecture.md §3.4, §4.3). But the
     §3.4 exception "any sentinel is red" wins: manually choosing a sentinel
-    (Uncategorized / Unassigned-Personal / Unassigned-Business / Needs-Review)
     means "still unresolved", so that axis stays red and remains in the review
-    queue. The cascade is not re-run.
+    queue.
     """
     changes: dict[str, dict] = {}
+    taught_key: Optional[str] = None
     if category_id is not None and category_id != t.category_id:
         cat = s.get(Category, category_id)
         is_sentinel = bool(cat and cat.is_sentinel)
@@ -268,6 +343,10 @@ def _apply_override(
         t.categorizer_explanation = (
             "Manually set to a sentinel (still to resolve)." if is_sentinel else "Set manually by the operator."
         )
+        # Teach the learned vendor map (merchant → category) from this
+        # confirmation, unless it's a sentinel (§3.1 layer 3, §5.3).
+        if not is_sentinel:
+            taught_key = _learn_vendor_category(s, t.merchant, category_id)
     if cost_center_id is not None and cost_center_id != t.cost_center_id:
         cc = s.get(CostCenter, cost_center_id)
         is_sentinel = bool(cc and cc.is_sentinel)
@@ -288,6 +367,28 @@ def _apply_override(
                 payload_json=json.dumps(changes),
             )
         )
+    return taught_key
+
+
+def _learn_vendor_category(s: Session, merchant: Optional[str], category_id: int) -> Optional[str]:
+    """Upsert the learned vendor map from a confirmed merchant → category and
+    return the merchant key (or None if the merchant was empty). Same category →
+    bump the count (more confident); different category → relearn, count = 1."""
+    key = categorizer.merchant_key(merchant)
+    if not key:
+        return None
+    entry = s.query(LearnedVendorMap).filter_by(merchant_normalized=key).first()
+    if entry is None:
+        s.add(LearnedVendorMap(merchant_normalized=key, category_id=category_id, occurrence_count=1))
+    elif entry.category_id == category_id:
+        entry.occurrence_count += 1
+    else:
+        entry.category_id = category_id
+        entry.occurrence_count = 1
+    # Flush so that a later row in the SAME bulk batch (e.g. 10 rows of the same
+    # merchant) sees this entry instead of inserting a duplicate.
+    s.flush()
+    return key
 
 
 def _validate_targets(
@@ -301,20 +402,161 @@ def _validate_targets(
             raise HTTPException(status_code=400, detail=f"Cost center not found: {cost_center_id}")
 
 
-@router.patch("/{txn_id}", response_model=TransactionOut)
+def _recategorize_one(s: Session, t: Transaction, rules, learned_map, account_defaults, sentinels) -> bool:
+    """Re-run the cascade on one transaction, per axis, preserving manual edits.
+    Returns True if anything changed. Shared by recategorize + propagation."""
+    cat_manual = t.categorizer_source == "manual_user"
+    ent_manual = t.entity_source == "manual_user"
+    if cat_manual and ent_manual:
+        return False
+    res = categorizer.categorize(
+        categorizer.TxnFacts(
+            merchant=t.merchant,
+            description_raw=t.description_raw,
+            description_normalized=t.description_normalized,
+            amount_cents=t.amount_cents,
+            account_id=t.account_id,
+            default_cost_center_id=account_defaults.get(t.account_id),
+        ),
+        rules,
+        learned_map,
+        sentinels,
+    )
+    changed = False
+    if not cat_manual:
+        if (t.category_id, t.category_flag, t.categorizer_ref_id) != (
+            res.category_id,
+            res.category_flag,
+            res.categorizer_ref_id,
+        ):
+            changed = True
+        t.category_id = res.category_id
+        t.category_flag = res.category_flag
+        t.categorizer_source = res.categorizer_source
+        t.categorizer_ref_id = res.categorizer_ref_id
+        t.categorizer_confidence = res.categorizer_confidence
+        t.categorizer_explanation = res.categorizer_explanation
+    if not ent_manual:
+        if (t.cost_center_id, t.entity_flag, t.entity_ref_id) != (
+            res.cost_center_id,
+            res.entity_flag,
+            res.entity_ref_id,
+        ):
+            changed = True
+        t.cost_center_id = res.cost_center_id
+        t.entity_flag = res.entity_flag
+        t.entity_source = res.entity_source
+        t.entity_ref_id = res.entity_ref_id
+        t.entity_confidence = res.entity_confidence
+        t.entity_explanation = res.entity_explanation
+    return changed
+
+
+def _propagate_learning(s: Session, merchant_keys: set[Optional[str]]) -> list[Transaction]:
+    """After a confirmation teaches the learned map, immediately re-apply the
+    cascade to the OTHER (non-manual) rows with the same merchant — so the rest
+    of an already-imported statement updates without re-import or a manual rerun.
+    Targeted to the affected merchants, so it stays cheap. Returns the rows that
+    actually changed (for the caller to push back to the grid in place)."""
+    keys = [k for k in merchant_keys if k]
+    if not keys:
+        return []
+    rules = categorizer.load_rules(s)
+    learned_map = categorizer.load_learned_map(s)
+    account_defaults = categorizer.load_account_defaults(s)
+    sentinels = categorizer.load_sentinels(s)
+    txns = s.query(Transaction).filter(func.lower(Transaction.merchant).in_(keys)).all()
+    changed = [t for t in txns if _recategorize_one(s, t, rules, learned_map, account_defaults, sentinels)]
+    s.flush()
+    return changed
+
+
+def recategorize_account(s: Session, account_id: int) -> int:
+    """Re-run the cascade over one account's transactions (per axis, preserving
+    manual edits). Used when a card's default cost center changes so existing
+    rows reflect it."""
+    rules = categorizer.load_rules(s)
+    learned_map = categorizer.load_learned_map(s)
+    account_defaults = categorizer.load_account_defaults(s)
+    sentinels = categorizer.load_sentinels(s)
+    txns = s.query(Transaction).filter_by(account_id=account_id).all()
+    updated = sum(
+        1 for t in txns if _recategorize_one(s, t, rules, learned_map, account_defaults, sentinels)
+    )
+    s.flush()
+    return updated
+
+
+class OverrideResult(BaseModel):
+    transaction: TransactionOut
+    also_updated: list[TransactionOut] = []
+
+
+def _serialize_full(s: Session, t: Transaction) -> TransactionOut:
+    return _serialize(
+        t, s.get(Account, t.account_id), s.get(Category, t.category_id), s.get(CostCenter, t.cost_center_id)
+    )
+
+
+@router.patch("/{txn_id}", response_model=OverrideResult)
 def override_transaction(
     txn_id: int, body: OverrideBody, s: Session = Depends(get_session)
-) -> TransactionOut:
+) -> OverrideResult:
     t = s.get(Transaction, txn_id)
     if t is None:
         raise HTTPException(status_code=404, detail="Transaction not found")
     _validate_targets(s, body.category_id, body.cost_center_id)
-    _apply_override(s, t, body.category_id, body.cost_center_id)
+    taught = _apply_override(s, t, body.category_id, body.cost_center_id)
     s.flush()
-    acct = s.get(Account, t.account_id)
-    cat = s.get(Category, t.category_id)
-    cc = s.get(CostCenter, t.cost_center_id)
-    return _serialize(t, acct, cat, cc)
+    changed = _propagate_learning(s, {taught}) if taught else []
+    also = [_serialize_full(s, x) for x in changed if x.id != t.id]
+    return OverrideResult(transaction=_serialize_full(s, t), also_updated=also)
+
+
+class ConfirmBody(BaseModel):
+    category: bool = True
+    cost_center: bool = True
+
+
+@router.post("/{txn_id}/confirm", response_model=OverrideResult)
+def confirm_transaction(
+    txn_id: int, body: Optional[ConfirmBody] = None, s: Session = Depends(get_session)
+) -> OverrideResult:
+    """Accept the current *inferred* tags as correct — stamps each requested axis
+    manual_user / green (so the row resolves) without changing the value. Only
+    real (non-sentinel) values can be confirmed; an axis still on a sentinel must
+    actually be set first. Confirming the category also teaches the learned map."""
+    t = s.get(Transaction, txn_id)
+    if t is None:
+        raise HTTPException(status_code=404, detail="Transaction not found")
+    body = body or ConfirmBody()
+    changes: dict[str, dict] = {}
+    taught: Optional[str] = None
+    if body.category and t.categorizer_source != "manual_user":
+        cat = s.get(Category, t.category_id)
+        if cat and not cat.is_sentinel:
+            changes["category"] = {"confirmed": t.category_id}
+            t.category_flag = "green"
+            t.categorizer_source = "manual_user"
+            t.categorizer_confidence = 1.0
+            t.categorizer_ref_id = None
+            t.categorizer_explanation = "Confirmed by the operator."
+            taught = _learn_vendor_category(s, t.merchant, t.category_id)
+    if body.cost_center and t.entity_source != "manual_user":
+        cc = s.get(CostCenter, t.cost_center_id)
+        if cc and not cc.is_sentinel:
+            changes["cost_center"] = {"confirmed": t.cost_center_id}
+            t.entity_flag = "green"
+            t.entity_source = "manual_user"
+            t.entity_confidence = 1.0
+            t.entity_ref_id = None
+            t.entity_explanation = "Confirmed by the operator."
+    if changes:
+        s.add(TransactionEvent(transaction_id=t.id, kind="confirmed", payload_json=json.dumps(changes)))
+    s.flush()
+    changed = _propagate_learning(s, {taught}) if taught else []
+    also = [_serialize_full(s, x) for x in changed if x.id != t.id]
+    return OverrideResult(transaction=_serialize_full(s, t), also_updated=also)
 
 
 class BulkResult(BaseModel):
@@ -325,9 +567,11 @@ class BulkResult(BaseModel):
 def bulk_override(body: BulkOverrideBody, s: Session = Depends(get_session)) -> BulkResult:
     _validate_targets(s, body.category_id, body.cost_center_id)
     txns = s.query(Transaction).filter(Transaction.id.in_(body.ids)).all()
+    taught: set[Optional[str]] = set()
     for t in txns:
-        _apply_override(s, t, body.category_id, body.cost_center_id)
+        taught.add(_apply_override(s, t, body.category_id, body.cost_center_id))
     s.flush()
+    _propagate_learning(s, taught)
     return BulkResult(updated=len(txns))
 
 
@@ -342,53 +586,12 @@ def recategorize(s: Session = Depends(get_session)) -> RecategorizeResult:
     any axis a user set manually (manual edits always win, §3.5). Used by the
     Rules UI's "Re-run rules" action and after creating/editing a rule."""
     rules = categorizer.load_rules(s)
+    learned_map = categorizer.load_learned_map(s)
+    account_defaults = categorizer.load_account_defaults(s)
     sentinels = categorizer.load_sentinels(s)
     txns = s.query(Transaction).all()
-    updated = 0
-    for t in txns:
-        cat_manual = t.categorizer_source == "manual_user"
-        ent_manual = t.entity_source == "manual_user"
-        if cat_manual and ent_manual:
-            continue
-        res = categorizer.categorize(
-            categorizer.TxnFacts(
-                merchant=t.merchant,
-                description_raw=t.description_raw,
-                description_normalized=t.description_normalized,
-                amount_cents=t.amount_cents,
-                account_id=t.account_id,
-            ),
-            rules,
-            sentinels,
-        )
-        changed = False
-        if not cat_manual:
-            if (t.category_id, t.category_flag, t.categorizer_ref_id) != (
-                res.category_id,
-                res.category_flag,
-                res.categorizer_ref_id,
-            ):
-                changed = True
-            t.category_id = res.category_id
-            t.category_flag = res.category_flag
-            t.categorizer_source = res.categorizer_source
-            t.categorizer_ref_id = res.categorizer_ref_id
-            t.categorizer_confidence = res.categorizer_confidence
-            t.categorizer_explanation = res.categorizer_explanation
-        if not ent_manual:
-            if (t.cost_center_id, t.entity_flag, t.entity_ref_id) != (
-                res.cost_center_id,
-                res.entity_flag,
-                res.entity_ref_id,
-            ):
-                changed = True
-            t.cost_center_id = res.cost_center_id
-            t.entity_flag = res.entity_flag
-            t.entity_source = res.entity_source
-            t.entity_ref_id = res.entity_ref_id
-            t.entity_confidence = res.entity_confidence
-            t.entity_explanation = res.entity_explanation
-        if changed:
-            updated += 1
+    updated = sum(
+        1 for t in txns if _recategorize_one(s, t, rules, learned_map, account_defaults, sentinels)
+    )
     s.flush()
     return RecategorizeResult(updated=updated, total=len(txns))

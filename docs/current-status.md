@@ -4,7 +4,7 @@ Updated at the end of every working session.
 
 ## Phase
 
-Phase 1A, slice 1A.5 — **complete and committed** (`d9b4487`). **Now building slice 1A.6 — Account & import management + coverage timeline** (newly inserted; bumped later slices +1 — see decision log 2026-06-09). The learned vendor map is now slice 1A.7.
+Phase 1A — slices 1A.1–1A.6 **complete and committed** (1A.6 = `bc828d8`). Slice 1A.7 (learned vendor map + "Why?" panel + bulk save-as-rule) is **code-complete, pending interactive verification**. Next is slice 1A.8 (geography rules + card defaults + location parsing).
 
 ## What's done
 
@@ -92,21 +92,32 @@ Phase 1A, slice 1A.5 — **complete and committed** (`d9b4487`). **Now building 
 - **Accounts tab** now shows, below the cards: a **coverage timeline** (`CoverageTimeline.tsx`) — one track per card on a shared date axis, covered ranges as green bars, **gaps as a hatched red break** (range labeled on hover) — and a per-card expandable **imports list** with a **Delete** button (confirm warns manual edits are lost + the overlap/re-import note).
 - **Verified**: 38/38 pytest (added `test_imports.py`: span-merge/gaps, coverage endpoint, delete-cascade-frees-dedupe), `tsc` + `vite build` clean, and API e2e (two imports → one gap; delete one → its rows vanish + coverage updates). **Not yet** clicked through in a browser.
 
+### Slice 1A.7 — Learned vendor map + "Why?" panel + bulk save-as-rule
+- **`learned_vendor_map` table** (migration 0006) + **category-cascade layer 3** in `categorizer.py`: keyed on `merchant_normalized` (global; per-account scoping deferred). Confirming a transaction's *category* upserts it (`_learn_vendor_category` in `transactions_api.py`); the cost-center axis is **not** learned this way. Confidence climbs with repetition (`learned_confidence`): 1 confirmation = yellow, ≥3 = green. Rules still beat the learned map.
+- **Learning wired into ingest + recategorize + manual/bulk override.** Fixed a UNIQUE-constraint bug: bulk-applying one category across many same-merchant rows now flushes after each upsert so the batch learns once (count = N) instead of inserting duplicates.
+- **Immediate propagation**: confirming a category (inline cell edit, Why panel, or bulk) instantly re-applies the cascade to the OTHER non-manual same-merchant rows (`_propagate_learning`, targeted by `lower(merchant)`), so an already-imported statement updates in place — no re-import or manual "Re-run rules". The confirmed row stays manual/green; the others become the learned category (yellow). Cost-center is not auto-learned (use a rule for that).
+- **Non-disruptive inline edits** (trainer feedback): `PATCH /api/transactions/{id}` now returns `{transaction, also_updated}`; the grid patches those rows **in place** (no full reload), so the row you just edited stays put and you can go straight to its cost-center cell. Shared `_recategorize_one` helper underpins recategorize + propagation + account-default re-apply.
+- **Card-default entity layer pulled forward from 1A.8** (trainer feedback): the categorizer's entity cascade now applies a card's `default_cost_center_id` when no rule fills the entity axis (source `card_default`, **yellow** — a soft prior, never overriding a rule or manual edit). Applied at ingest, and changing a card's default re-applies the cascade to that card's existing rows (`recategorize_account` from `patch_account`). Geography (entity layer 3) + location parsing remain in 1A.8.
+- **"Confirm as correct"** (`POST /api/transactions/{id}/confirm`, button in the Why panel): a yellow row whose tags are *inferred* (e.g. a learned category) stays yellow until confirmed — setting the other axis doesn't resolve it. Confirm stamps the current non-sentinel category/cost-center as manual_user/green (and teaches the learned map for the category), so an inferred row resolves in one click without re-typing the value. A sentinel axis can't be confirmed (must be set).
+- **Learned map surfaced + editable in the Rules tab** (trainer feedback): `GET/PATCH/DELETE /api/learned-map` (`learned_map_api.py`). The Rules tab now has two sections — **"Your rules"** (the `categorization_objects`) and **"Learned from your confirmations"** (the vendor map): each learned entry shows merchant, an editable category dropdown, tentative/confident status, confirm count, and # currently tagged, with a **Forget** action. Re-pointing or forgetting an entry re-applies to that merchant's non-manual transactions immediately (reuses `_propagate_learning`).
+- **`GET /api/transactions/{id}`** detail endpoint — full per-axis reasoning (source, ref name, confidence, explanation) + `transaction_events` history. Powers the panel.
+- **"Why?" side panel** (`TransactionPanel.tsx`): opens from a new ⓘ column; shows both axes' reasoning, an **override** control (reuses the override path → also teaches the learned map), and history. Closes on Esc / ✕.
+- **Bulk "Also save as a rule"** in the grid toolbar: computes the longest common merchant substring of the selection (greyed out if none ≥3 chars), and on apply creates a one-off rule (`contains "<pattern>"` → the applied category/cost-center, account-scoped if the selection shares one card).
+- **Verified**: 43/43 pytest (learned-map match/confidence/relearn, learning-on-confirm, bulk-same-merchant-learns-once), `tsc` + `vite build` clean, API e2e (confirm → next import auto-tags via learned map; bulk → save-as-rule → next import green via rule). **Not yet** clicked through in a browser.
+
 ### Anthropic API key
 - Configured locally (per user, 2026-06-04). Not yet exercised — slice 1A.9 will start consuming it.
 
 ## What's in progress
 
-Slice 1A.6 is code-complete. **Trainer to verify interactively**: import two non-adjacent statements on one card → on the **Accounts** tab see a covered/gap timeline; expand the card, **Delete** one import → its rows disappear from the Workspace and the timeline updates; re-import the deleted file and confirm it comes back.
+Slice 1A.7 is code-complete. **Trainer to verify interactively**: in the Workspace, click a row's **ⓘ** → the Why panel explains the tag and lets you override; correct a category and confirm a later import of the same merchant auto-tags (yellow first, green after a few). Select 2+ rows of one merchant, tick **"Also save as a rule,"** Apply, and confirm a one-off rule appears in the Rules tab.
 
 ## What's next
 
-**Slice 1A.7 — Learned vendor map + side-panel "why?" view + grid "save as rule".** Per `docs/architecture.md` §9A / §6:
-
-- `learned_vendor_map` table + category-cascade layer 3 (auto-learns `merchant → category` from your confirmations, so you tag a vendor once).
-- Per-transaction **"Why?" side panel** (reuses the existing `PATCH /api/transactions/{id}` override path) showing the reasoning per axis + an override control.
-- Grid bulk-apply gains an **"Also save as a rule"** checkbox that auto-proposes a one-off rule from the selection.
-- This is the slice that most directly addresses "I don't want to hand-build every rule" — the system starts learning from what you confirm.
+**Slice 1A.8 — Geography rules + card defaults + location parsing.** Per `docs/architecture.md` §9A / §3.3:
+- Location-parsing utility (`description_raw` → city/state, state normalized to 2-letter).
+- `geography_rules` populated by the setup wizard (home city/state + variants per person); the Rules picker's **Location-based** card becomes active.
+- Entity-cascade layers 3 (geography) + 4 (card default).
 
 ### Deferred (carry forward)
 - **Server-side AG Grid row model** for >5k rows — the list endpoint already paginates; the grid currently loads up to 1000 client-side. Swap in the infinite/server row model when real volume warrants.

@@ -17,6 +17,7 @@ from app.models import (
     CategorizationObject,
     Category,
     CostCenter,
+    LearnedVendorMap,
     Transaction,
 )
 from app.transactions_api import OverrideBody, override_transaction, recategorize
@@ -92,7 +93,9 @@ def facts(s, **kw):
 
 
 def run(s, f):
-    return categorizer.categorize(f, categorizer.load_rules(s), categorizer.load_sentinels(s))
+    return categorizer.categorize(
+        f, categorizer.load_rules(s), categorizer.load_learned_map(s), categorizer.load_sentinels(s)
+    )
 
 
 # ─── Matching ──────────────────────────────────────────────────────────────────
@@ -165,6 +168,32 @@ def test_two_single_axis_rules_combine_on_one_row(session):
     assert res.cost_center_id == _cc(session, "joint") and res.entity_flag == "green"
 
 
+# ─── Card default (entity layer 4) ─────────────────────────────────────────────
+
+
+def test_card_default_fills_entity_when_no_rule(session):
+    f = categorizer.TxnFacts(
+        merchant="STARBUCKS",
+        description_raw="STARBUCKS SEATTLE WA US",
+        description_normalized="starbucks seattle wa us",
+        amount_cents=-650,
+        account_id=_acct(session, "1234"),
+        default_cost_center_id=_cc(session, "joint"),
+    )
+    res = run(session, f)
+    assert res.entity_source == "card_default"
+    assert res.cost_center_id == _cc(session, "joint")
+    assert res.entity_flag == "yellow"  # soft prior, always reviewable
+
+
+def test_rule_beats_card_default(session):
+    add_rule(session, vendor_pattern="whole foods", cost_center_id=_cc(session, "building-1"))
+    f = facts(session, default_cost_center_id=_cc(session, "joint"))
+    res = run(session, f)
+    assert res.entity_source == "one_off_rule"
+    assert res.cost_center_id == _cc(session, "building-1")  # rule wins over default
+
+
 # ─── Precedence (§3.5) ─────────────────────────────────────────────────────────
 
 
@@ -205,6 +234,146 @@ def test_expected_card_mismatch_is_yellow_on_entity(session):
     res = run(session, f)
     assert res.category_flag == "green"
     assert res.entity_flag == "yellow"  # matched on an unexpected card
+
+
+# ─── Learned vendor map (cascade layer 3) ──────────────────────────────────────
+
+
+def _learn(s, merchant_norm, slug, n=1):
+    s.add(LearnedVendorMap(merchant_normalized=merchant_norm, category_id=_cat(s, slug), occurrence_count=n))
+    s.flush()
+
+
+def test_learned_map_applies_after_rules_yellow_at_first(session):
+    _learn(session, "whole foods mkt", "groceries", n=1)
+    res = run(session, facts(session, merchant="WHOLE FOODS MKT"))
+    assert res.categorizer_source == "learned_vendor_map"
+    assert res.category_id == _cat(session, "groceries")
+    assert res.category_flag == "yellow"  # one confirmation → tentative
+
+
+def test_learned_map_green_after_repetition(session):
+    _learn(session, "whole foods mkt", "groceries", n=3)
+    res = run(session, facts(session, merchant="WHOLE FOODS MKT"))
+    assert res.category_flag == "green"
+
+
+def test_rule_beats_learned_map(session):
+    _learn(session, "whole foods mkt", "groceries", n=5)
+    add_rule(session, vendor_pattern="whole foods", category_id=_cat(session, "utilities"), cost_center_id=_cc(session, "joint"))
+    res = run(session, facts(session, merchant="WHOLE FOODS MKT"))
+    assert res.categorizer_source == "one_off_rule"
+    assert res.category_id == _cat(session, "utilities")
+
+
+def test_bulk_category_on_same_merchant_learns_once(session):
+    from app.transactions_api import BulkOverrideBody, bulk_override
+
+    acct = session.query(Account).filter_by(last4="1234").first()
+    csv = (
+        "Posted Date,Reference Number,Payee,Address,Amount\n"
+        "04/10/2026,R1,WHOLE FOODS MKT,SF CA US,-10.00\n"
+        "04/11/2026,R2,WHOLE FOODS MKT,SF CA US,-20.00\n"
+        "04/12/2026,R3,WHOLE FOODS MKT,SF CA US,-30.00\n"
+    )
+    run_ingest(session, acct, "s.csv", csv, MAPPING)
+    ids = [t.id for t in session.query(Transaction).all()]
+    # Bulk-applying the same category to three same-merchant rows must not blow
+    # up on the learned-map UNIQUE constraint; it learns once, count = 3.
+    bulk_override(BulkOverrideBody(ids=ids, category_id=_cat(session, "groceries")), session)
+    rows = session.query(LearnedVendorMap).filter_by(merchant_normalized="whole foods mkt").all()
+    assert len(rows) == 1
+    assert rows[0].occurrence_count == 3
+
+
+def test_confirming_one_propagates_to_other_same_merchant_rows(session):
+    from app.transactions_api import OverrideBody, override_transaction
+
+    acct = session.query(Account).filter_by(last4="1234").first()
+    csv = (
+        "Posted Date,Reference Number,Payee,Address,Amount\n"
+        "04/10/2026,R1,WHOLE FOODS MKT,SF CA US,-10.00\n"
+        "04/11/2026,R2,WHOLE FOODS MKT,SF CA US,-20.00\n"
+        "04/12/2026,R3,WHOLE FOODS MKT,SF CA US,-30.00\n"
+    )
+    run_ingest(session, acct, "s.csv", csv, MAPPING)
+    txns = session.query(Transaction).order_by(Transaction.posted_date).all()
+
+    # Confirm ONE row → Groceries. No re-import, no manual rerun.
+    override_transaction(txns[0].id, OverrideBody(category_id=_cat(session, "groceries")), session)
+
+    # The other same-merchant rows update immediately via the learned map.
+    for o in txns[1:]:
+        refreshed = session.get(Transaction, o.id)
+        assert refreshed.category_id == _cat(session, "groceries")
+        assert refreshed.categorizer_source == "learned_vendor_map"
+        assert refreshed.category_flag == "yellow"  # learned, tentative
+    # The confirmed row stays the authoritative manual one.
+    first = session.get(Transaction, txns[0].id)
+    assert first.categorizer_source == "manual_user" and first.category_flag == "green"
+
+
+def test_confirm_resolves_an_inferred_yellow_row(session):
+    from app.transactions_api import ConfirmBody, confirm_transaction, override_transaction
+    from app.transactions_api import OverrideBody
+
+    # Learn Whole Foods → Groceries (1 confirmation) so a fresh row infers it (yellow).
+    _learn(session, "whole foods mkt", "groceries", n=1)
+    acct = session.query(Account).filter_by(last4="1234").first()
+    run_ingest(session, acct, "s.csv", "Posted Date,Reference Number,Payee,Address,Amount\n04/12/2026,R1,WHOLE FOODS MKT,SF CA US,-82.34\n", MAPPING)
+    t = session.query(Transaction).first()
+    assert t.category_flag == "yellow" and t.categorizer_source == "learned_vendor_map"
+
+    # Set the cost center (entity green) — row is still yellow because category is inferred.
+    out = override_transaction(t.id, OverrideBody(cost_center_id=_cc(session, "joint")), session).transaction
+    assert out.flag_color_effective == "yellow"
+
+    # Confirm → the inferred category is accepted (green), row resolves.
+    confirm_transaction(t.id, ConfirmBody(), session)
+    refreshed = session.get(Transaction, t.id)
+    assert refreshed.category_flag == "green" and refreshed.categorizer_source == "manual_user"
+    assert refreshed.entity_flag == "green"
+
+
+def test_confirming_category_teaches_and_next_import_uses_it(session):
+    from app.transactions_api import OverrideBody, override_transaction
+
+    acct = session.query(Account).filter_by(last4="1234").first()
+    run_ingest(session, acct, "a.csv", "Posted Date,Reference Number,Payee,Address,Amount\n04/12/2026,R1,WHOLE FOODS MKT,SF CA US,-82.34\n", MAPPING)
+    t = session.query(Transaction).first()
+    override_transaction(t.id, OverrideBody(category_id=_cat(session, "groceries")), session)
+
+    lm = session.query(LearnedVendorMap).filter_by(merchant_normalized="whole foods mkt").first()
+    assert lm is not None and lm.category_id == _cat(session, "groceries")
+
+    # A later import of the same merchant auto-tags from the learned map.
+    run_ingest(session, acct, "b.csv", "Posted Date,Reference Number,Payee,Address,Amount\n05/01/2026,R2,WHOLE FOODS MKT,SF CA US,-50.00\n", MAPPING)
+    t2 = session.query(Transaction).order_by(Transaction.posted_date.desc()).first()
+    assert t2.categorizer_source == "learned_vendor_map"
+    assert t2.category_id == _cat(session, "groceries")
+    assert t2.category_flag == "yellow"
+
+
+def test_learned_map_api_list_patch_delete_reapplies(session):
+    from app.learned_map_api import LearnedMapPatch, delete_learned, list_learned, patch_learned
+
+    acct = session.query(Account).filter_by(last4="1234").first()
+    _learn(session, "whole foods mkt", "groceries", n=1)
+    run_ingest(session, acct, "s.csv", "Posted Date,Reference Number,Payee,Address,Amount\n04/12/2026,R1,WHOLE FOODS MKT,SF CA US,-82.34\n", MAPPING)
+    t = session.query(Transaction).first()
+    assert t.categorizer_source == "learned_vendor_map"
+
+    entry = [e for e in list_learned(session) if e.merchant_normalized == "whole foods mkt"][0]
+    assert entry.category_name == "Groceries" and entry.match_count == 1 and entry.flag == "yellow"
+
+    # Re-point the learned category → the tagged transaction updates immediately.
+    patch_learned(entry.id, LearnedMapPatch(category_id=_cat(session, "utilities")), session)
+    assert session.get(Transaction, t.id).category_id == _cat(session, "utilities")
+
+    # Forget it → the transaction falls back (no rule → sentinel).
+    delete_learned(entry.id, session)
+    assert session.get(Transaction, t.id).categorizer_source == "sentinel"
+    assert session.query(LearnedVendorMap).count() == 0
 
 
 # ─── Ingest + recategorize ─────────────────────────────────────────────────────

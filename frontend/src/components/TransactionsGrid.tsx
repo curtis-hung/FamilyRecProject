@@ -21,6 +21,7 @@ import {
   type SelectionChangedEvent,
 } from "ag-grid-community";
 import { SearchSelectEditor } from "./SearchSelectEditor";
+import { TransactionPanel } from "./TransactionPanel";
 import {
   api,
   formatCents,
@@ -61,6 +62,49 @@ function KindCell(params: ICellRendererParams<Transaction, string>) {
   return <span className={`kind-badge kind-${v}`}>{v === "business" ? "Business" : "Personal"}</span>;
 }
 
+// Longest common substring of two strings (DP).
+function lcs2(a: string, b: string): string {
+  let best = "";
+  const dp = new Array(b.length + 1).fill(0);
+  for (let i = 1; i <= a.length; i++) {
+    let prev = 0;
+    for (let j = 1; j <= b.length; j++) {
+      const tmp = dp[j];
+      if (a[i - 1] === b[j - 1]) {
+        dp[j] = prev + 1;
+        if (dp[j] > best.length) best = a.slice(i - dp[j], i);
+      } else {
+        dp[j] = 0;
+      }
+      prev = tmp;
+    }
+  }
+  return best;
+}
+
+// The shared merchant pattern across selected rows for "save as a rule", or null
+// if there isn't a clean one (≥3 chars after trimming stray punctuation).
+function commonMerchantPattern(merchants: string[]): string | null {
+  if (merchants.length < 2) return null;
+  let acc = merchants[0];
+  for (let i = 1; i < merchants.length && acc; i++) acc = lcs2(acc, merchants[i]);
+  const clean = acc.trim().replace(/^[^a-z0-9]+|[^a-z0-9]+$/gi, "");
+  return clean.length >= 3 ? clean : null;
+}
+
+function WhyCell(params: ICellRendererParams<Transaction>) {
+  const onWhy = (params.context as { onWhy?: (id: number) => void })?.onWhy;
+  return (
+    <button
+      className="why-btn"
+      title="Why is this tagged this way?"
+      onClick={() => params.data && onWhy?.(params.data.id)}
+    >
+      ⓘ
+    </button>
+  );
+}
+
 export function TransactionsGrid({ active = true }: { active?: boolean }) {
   const [rows, setRows] = useState<Transaction[] | null>(null);
   const [counts, setCounts] = useState<FlagCounts | null>(null);
@@ -74,7 +118,17 @@ export function TransactionsGrid({ active = true }: { active?: boolean }) {
   const [selectedIds, setSelectedIds] = useState<number[]>([]);
   const [search, setSearch] = useState("");
   const [error, setError] = useState<string | null>(null);
+  const [whyId, setWhyId] = useState<number | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
   const gridRef = useRef<AgGridReact<Transaction>>(null);
+  const gridContext = useMemo(() => ({ onWhy: (id: number) => setWhyId(id) }), []);
+
+  // The shared merchant pattern across the current selection (for "save as rule").
+  const rulePattern = useMemo(() => {
+    if (!rows) return null;
+    const sel = rows.filter((r) => selectedIds.includes(r.id));
+    return commonMerchantPattern(sel.map((r) => (r.merchant ?? r.description_raw).toLowerCase()));
+  }, [rows, selectedIds]);
 
   // name → id maps for committing inline dropdown edits.
   const catByName = useMemo(() => new Map(categories.map((c) => [c.name, c.id])), [categories]);
@@ -142,21 +196,26 @@ export function TransactionsGrid({ active = true }: { active?: boolean }) {
     const field = e.colDef.field;
     setError(null);
     try {
-      let updated: Transaction | null = null;
+      let result: Awaited<ReturnType<typeof api.overrideTransaction>> | null = null;
       if (field === "category_name") {
         const id = catByName.get(e.newValue);
         if (id && id !== e.data.category_id) {
-          updated = await api.overrideTransaction(e.data.id, { category_id: id });
+          result = await api.overrideTransaction(e.data.id, { category_id: id });
         }
       } else if (field === "cost_center_name") {
         const id = ccByName.get(e.newValue);
         if (id && id !== e.data.cost_center_id) {
-          updated = await api.overrideTransaction(e.data.id, { cost_center_id: id });
+          result = await api.overrideTransaction(e.data.id, { cost_center_id: id });
         }
       }
-      if (updated) {
-        const u = updated;
-        setRows((rs) => (rs ? rs.map((r) => (r.id === u.id ? u : r)) : rs));
+      if (result) {
+        // Patch the edited row AND any rows the learning propagated to, in place
+        // (no reload) — so the row you just edited stays put and you can go
+        // straight to its cost-center cell, while other same-merchant rows still
+        // update. Rows that change flag stay visible until the next refresh.
+        const updated = [result.transaction, ...result.also_updated];
+        const byId = new Map(updated.map((r) => [r.id, r]));
+        setRows((rs) => (rs ? rs.map((r) => byId.get(r.id) ?? r) : rs));
         setCounts(await api.flagCounts(filters));
       } else {
         // No-op edit (same value) — revert the cell display.
@@ -235,6 +294,16 @@ export function TransactionsGrid({ active = true }: { active?: boolean }) {
         width: 110,
         cellRenderer: KindCell,
       },
+      {
+        headerName: "",
+        colId: "why",
+        width: 52,
+        sortable: false,
+        filter: false,
+        resizable: false,
+        cellRenderer: WhyCell,
+        cellClass: "why-cell",
+      },
     ],
     [categories, costCenters],
   );
@@ -244,10 +313,35 @@ export function TransactionsGrid({ active = true }: { active?: boolean }) {
     [],
   );
 
-  async function applyBulk(patch: { category_id?: number; cost_center_id?: number }) {
+  async function applyBulk(
+    patch: { category_id?: number; cost_center_id?: number },
+    saveAsRule: boolean,
+  ) {
     setError(null);
+    setNotice(null);
     try {
-      await api.bulkOverride(selectedIds, patch);
+      const ids = selectedIds;
+      const sel = (rows ?? []).filter((r) => ids.includes(r.id));
+      await api.bulkOverride(ids, patch);
+
+      if (saveAsRule && rulePattern) {
+        const accountIds = new Set(sel.map((r) => r.account_id));
+        const rule = await api.createRule({
+          kind: "one_off_rule",
+          name: `Auto: contains "${rulePattern}"`,
+          vendor_mode: "substring",
+          vendor_pattern: rulePattern,
+          category_id: patch.category_id ?? null,
+          cost_center_id: patch.cost_center_id ?? null,
+          account_ids: accountIds.size === 1 ? [[...accountIds][0]] : [],
+        });
+        setNotice(`Saved rule "${rule.name}" — future matches tag automatically.`);
+      } else if (saveAsRule) {
+        setNotice(
+          "Applied. These rows don't share a common merchant, so no rule was saved — select rows from one merchant to auto-create one.",
+        );
+      }
+
       gridRef.current?.api.deselectAll();
       setSelectedIds([]);
       await loadRows();
@@ -326,6 +420,11 @@ export function TransactionsGrid({ active = true }: { active?: boolean }) {
       </div>
 
       {error && <div className="panel-error">{error}</div>}
+      {notice && (
+        <div className="rules-notice" onClick={() => setNotice(null)}>
+          {notice}
+        </div>
+      )}
 
       {rows && rows.length === 0 ? (
         <div className="grid-empty">
@@ -345,10 +444,19 @@ export function TransactionsGrid({ active = true }: { active?: boolean }) {
             columnDefs={columnDefs}
             defaultColDef={defaultColDef}
             getRowId={(p) => String(p.data.id)}
+            context={gridContext}
             quickFilterText={search}
             singleClickEdit
             stopEditingWhenCellsLoseFocus
-            rowSelection={{ mode: "multiRow", checkboxes: true, headerCheckbox: true, enableClickSelection: false }}
+            rowSelection={{
+              mode: "multiRow",
+              checkboxes: true,
+              headerCheckbox: true,
+              enableClickSelection: false,
+              // "Select all" picks only the rows passing the current search/filters,
+              // so you can filter to one merchant, select all, and save a rule.
+              selectAll: "filtered",
+            }}
             onSelectionChanged={(e: SelectionChangedEvent<Transaction>) =>
               setSelectedIds(e.api.getSelectedRows().map((r) => r.id))
             }
@@ -364,10 +472,21 @@ export function TransactionsGrid({ active = true }: { active?: boolean }) {
           categories={categories}
           costCenters={costCenters}
           onApply={applyBulk}
+          rulePattern={rulePattern}
           onClear={() => {
             gridRef.current?.api.deselectAll();
             setSelectedIds([]);
           }}
+        />
+      )}
+
+      {whyId != null && (
+        <TransactionPanel
+          txnId={whyId}
+          categories={categories}
+          costCenters={costCenters}
+          onClose={() => setWhyId(null)}
+          onSaved={() => loadRows().catch(() => {})}
         />
       )}
     </div>
@@ -432,25 +551,29 @@ function BulkToolbar({
   categories,
   costCenters,
   onApply,
+  rulePattern,
   onClear,
 }: {
   count: number;
   categories: Category[];
   costCenters: CostCenter[];
-  onApply: (patch: { category_id?: number; cost_center_id?: number }) => void;
+  onApply: (patch: { category_id?: number; cost_center_id?: number }, saveAsRule: boolean) => void;
+  rulePattern: string | null;
   onClear: () => void;
 }) {
   const [catId, setCatId] = useState("");
   const [ccId, setCcId] = useState("");
+  const [saveRule, setSaveRule] = useState(false);
   const canApply = catId !== "" || ccId !== "";
 
   function apply() {
     const patch: { category_id?: number; cost_center_id?: number } = {};
     if (catId) patch.category_id = Number(catId);
     if (ccId) patch.cost_center_id = Number(ccId);
-    if (catId || ccId) onApply(patch);
+    if (catId || ccId) onApply(patch, saveRule);
     setCatId("");
     setCcId("");
+    setSaveRule(false);
   }
 
   return (
@@ -477,6 +600,25 @@ function BulkToolbar({
             </option>
           ))}
         </select>
+      </label>
+      <label className="bulk-saverule">
+        <input
+          type="checkbox"
+          checked={saveRule}
+          onChange={(e) => setSaveRule(e.target.checked)}
+        />
+        <span className="bulk-saverule-text">
+          Also save as a rule{rulePattern ? ` (“${rulePattern}”)` : ""}
+        </span>
+        <span className="bulk-saverule-pop">
+          {rulePattern ? (
+            <>
+              New rule: vendor contains “<strong>{rulePattern}</strong>”
+            </>
+          ) : (
+            "These rows don't share a common merchant, so no rule can be auto-created. Select rows from one merchant to use this."
+          )}
+        </span>
       </label>
       <button disabled={!canApply} onClick={apply}>
         Apply to {count}

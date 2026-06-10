@@ -617,7 +617,7 @@ Each slice is testable in roughly one session. Steps are sequential unless noted
 - **Location parsing utility** (Section 3.3.1). Extracts `(parsed_city, parsed_state)` from `description_raw` for major US patterns and **normalizes state to a canonical 2-letter code** (`NY ↔ New York` happens once, here, never in each rule).
 - `geography_rules` table populated by setup wizard with one default per person. The wizard prompts for each person's home city/state **and a list of accepted variants** — e.g. "Curtis lives in: New York, NY (also accept: NYC, Brooklyn, Queens, Manhattan, Bronx)". Variants are persisted on the rule (`match_city_variants`).
 - Setup wizard adds a "any category-specific overrides?" follow-up step (e.g. seed `(NYC + variants, NY) + Travel → Joint`).
-- Entity-cascade layers 3 (geography) and 4 (card default).
+- Entity-cascade layer 3 (geography). *(Layer 4, card default, was pulled forward into slice 1A.7 — see decision log 2026-06-09; it's independent of location parsing.)*
 - Match logic: parsed_state equals `match_state` AND lowercase(parsed_city) is in the lowercase set of `[match_city] ∪ match_city_variants`.
 - DoD: ingest a transaction with `description_raw` containing "BROOKLYN NY" and confirm it resolves to Curtis via the variant match; ingest one with "NEW YORK NY" and confirm the same; ingest a Travel-categorized charge in any NYC variant on a shared card and confirm it resolves to Joint via the override rule.
 

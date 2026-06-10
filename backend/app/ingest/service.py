@@ -245,9 +245,10 @@ def run_ingest(
     sig = header_signature(headers)
     force = set(force_keys or [])
 
-    # The categorizer (rules cascade) runs on every fresh row, falling back to
-    # the sentinels when nothing matches. Rules + sentinels are loaded once.
+    # The categorizer (rules cascade + learned vendor map) runs on every fresh
+    # row, falling back to the sentinels when nothing matches. Loaded once.
     rules = categorizer.load_rules(s)
+    learned_map = categorizer.load_learned_map(s)
     sentinels = categorizer.load_sentinels(s)
 
     # Pre-load existing dedupe keys for this account in one query.
@@ -330,8 +331,10 @@ def run_ingest(
                 description_normalized=nr.description_normalized,
                 amount_cents=nr.amount_cents,
                 account_id=account.id,
+                default_cost_center_id=account.default_cost_center_id,
             ),
             rules,
+            learned_map,
             sentinels,
         )
         txn = Transaction(

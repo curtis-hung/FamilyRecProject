@@ -4,6 +4,22 @@ Running log of meaningful decisions and their reasoning. Newest entries at the t
 
 ---
 
+## 2026-06-09 — Learned vendor map: category-only, confidence-by-repetition, global key
+
+**Decision (slice 1A.7):** The learned vendor map (`merchant_normalized → category`) is grown silently whenever the operator confirms a transaction's **category**. It is **category-only** — the cost-center/entity axis is never learned this way, because who/which-building is not merchant-deterministic (the architecture attributes entity via geography/card-default/rules/manual). Confidence is derived from `occurrence_count`: a single confirmation is **yellow** ("learned, worth a glance"), reaching **green** at the 3rd confirmation (`round(min(0.95, 0.7 + 0.1*(n-1)), 2)`). The map is keyed on `merchant_normalized` **globally** (the optional per-account scoping in §3.1 is deferred). Explicit rules always beat the learned map; the learned map beats the sentinel.
+
+**Reasoning:** Category is mechanical and merchant-deterministic ("Whole Foods is always Groceries"), so it's safe to learn and re-apply. Entity isn't, so learning it would mis-attribute. Confidence-by-repetition keeps a single example tentative (review it) while letting a confirmed pattern go green, matching how the operator actually trusts the system more over time. Global keying is simpler and right for the common case; per-account scoping can be added later without breaking the key.
+
+**Bulk-learning bug fixed:** `_learn_vendor_category` now flushes after each upsert so that bulk-applying one category across many same-merchant rows learns once (count = N) rather than attempting duplicate inserts (UNIQUE violation).
+
+**Override is the one edit path, now also the teacher:** the "Why?" side panel's override and the grid's inline/bulk edits all go through `PATCH /api/transactions/{id}` / `/bulk`, which is what writes the learned map — so every correction teaches, from every surface.
+
+**Immediate propagation (added same day, per trainer feedback):** confirming a category now **immediately re-applies the cascade to the other non-manual rows with the same merchant** (`_propagate_learning`, targeted by `lower(merchant)` so it stays cheap), so an already-imported statement updates in place — no re-import, no manual "Re-run rules". The confirmed row stays the authoritative manual one (green category); the others become the learned category (yellow until repetition makes them green). Cost-center is still **not** auto-learned/propagated (who/which-building isn't merchant-deterministic); for "this merchant is always this cost center", make a rule (which already auto-applies on save).
+
+**Non-disruptive inline edits + card default pulled forward (trainer feedback, same day):** (1) The full grid reload after an inline edit was disruptive — setting a category yanked the row before the operator could add the cost center. Fixed: `PATCH /api/transactions/{id}` returns `{transaction, also_updated}` and the grid patches just those rows **in place** (no reload), so the edited row stays put and editable while same-merchant rows still update. (2) The **card-default entity layer** (§3.2 layer 4) was pulled forward from slice 1A.8 — it's independent of the location parsing that slice is really about. The card's `default_cost_center_id` now fills the entity axis when no rule does (source `card_default`, **yellow** — a soft prior, never overriding a rule/manual edit, always reviewable). Applied at ingest; changing a card's default re-applies the cascade to that card's existing rows (`recategorize_account`).
+
+---
+
 ## 2026-06-09 — New slice 1A.6 inserted (account & import management + coverage timeline); later slices bumped +1
 
 **Decision:** A new **Slice 1A.6 — Account & import management + coverage timeline** is inserted before the learned vendor map, bumping the rest of Phase 1A by one: learned vendor map → 1A.7, geography → 1A.8, Claude API → 1A.9, flag dock → 1A.10, per-entity dashboards → 1A.11. Scope: per-source-file **delete** (cascade — its transactions + audit events, freeing dedupe slots), a **coverage endpoint** (merged spans + gaps per card), and an **Accounts-tab UI** showing each card's imports (with delete) and a **coverage timeline with visible gaps**. **No re-assign-to-another-account** (the trainer confirmed delete + re-import is sufficient, avoiding dedupe-key recomputation). No new tables — `source_files` already holds everything.

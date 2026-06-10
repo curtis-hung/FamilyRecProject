@@ -1,0 +1,294 @@
+// Per-transaction "Why?" side panel (slice 1A.7, §6).
+//
+// Slides in from the right when you click a row's ⓘ. Shows, per axis, what
+// produced the current tag (rule / learned map / manual / sentinel) with its
+// confidence; an override control (reuses the manual-override path, which also
+// teaches the learned vendor map); and the change history.
+
+import { useCallback, useEffect, useState } from "react";
+import {
+  api,
+  formatCents,
+  type Category,
+  type CostCenter,
+  type FlagColor,
+  type TransactionDetail,
+} from "../api";
+
+const SOURCE_LABEL: Record<string, string> = {
+  recurring_expectation: "Recurring bill",
+  one_off_rule: "One-off rule",
+  learned_vendor_map: "Learned from your edits",
+  geography_rule: "Location rule",
+  card_default: "Card default",
+  claude_api: "AI suggestion",
+  manual_user: "You set this",
+  sentinel: "Unresolved",
+  historical_seed: "Historical import",
+};
+
+function Pill({ flag }: { flag: FlagColor }) {
+  return <span className={`flag-pill flag-${flag}`} title={flag} />;
+}
+
+function pct(c: number | null): string {
+  return c == null ? "—" : `${Math.round(c * 100)}%`;
+}
+
+function Axis({
+  title,
+  flag,
+  source,
+  refName,
+  confidence,
+  explanation,
+}: {
+  title: string;
+  flag: FlagColor;
+  source: string;
+  refName: string | null;
+  confidence: number | null;
+  explanation: string | null;
+}) {
+  return (
+    <div className="why-axis">
+      <div className="why-axis-head">
+        <Pill flag={flag} /> {title}
+      </div>
+      <div className="why-source">{SOURCE_LABEL[source] ?? source}</div>
+      {refName && <div className="why-ref">“{refName}”</div>}
+      {explanation && <p className="why-expl">{explanation}</p>}
+      <div className="why-conf muted">confidence: {pct(confidence)}</div>
+    </div>
+  );
+}
+
+export function TransactionPanel({
+  txnId,
+  categories,
+  costCenters,
+  onClose,
+  onSaved,
+}: {
+  txnId: number;
+  categories: Category[];
+  costCenters: CostCenter[];
+  onClose: () => void;
+  onSaved: () => void;
+}) {
+  const [d, setD] = useState<TransactionDetail | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [catId, setCatId] = useState("");
+  const [ccId, setCcId] = useState("");
+  const [saving, setSaving] = useState(false);
+  const [confirming, setConfirming] = useState(false);
+  const [ruleMsg, setRuleMsg] = useState<string | null>(null);
+
+  const load = useCallback(async () => {
+    const detail = await api.getTransaction(txnId);
+    setD(detail);
+    setCatId(String(detail.category_id));
+    setCcId(String(detail.cost_center_id));
+  }, [txnId]);
+
+  useEffect(() => {
+    setD(null);
+    load().catch((e: Error) => setError(e.message));
+  }, [load]);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [onClose]);
+
+  async function saveOverride() {
+    if (!d) return;
+    const patch: { category_id?: number; cost_center_id?: number } = {};
+    if (Number(catId) !== d.category_id) patch.category_id = Number(catId);
+    if (Number(ccId) !== d.cost_center_id) patch.cost_center_id = Number(ccId);
+    if (!patch.category_id && !patch.cost_center_id) return;
+    setSaving(true);
+    setError(null);
+    try {
+      await api.overrideTransaction(d.id, patch);
+      await load();
+      onSaved();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function confirmAsCorrect() {
+    if (!d) return;
+    setConfirming(true);
+    setError(null);
+    try {
+      await api.confirmTransaction(d.id);
+      await load();
+      onSaved();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setConfirming(false);
+    }
+  }
+
+  async function saveAsRule() {
+    if (!d) return;
+    const cat = categories.find((c) => c.id === d.category_id);
+    const cc = costCenters.find((c) => c.id === d.cost_center_id);
+    const catId = cat && !cat.is_sentinel ? d.category_id : null;
+    const ccId = cc && !cc.is_sentinel ? d.cost_center_id : null;
+    if (!catId && !ccId) {
+      setError("Set a real category or cost center on this row first, then save the rule.");
+      return;
+    }
+    const pattern = (d.merchant ?? d.description_raw).toLowerCase().trim();
+    setError(null);
+    setRuleMsg(null);
+    try {
+      await api.createRule({
+        kind: "one_off_rule",
+        name: `Rule: ${pattern}`.slice(0, 120),
+        vendor_mode: "substring",
+        vendor_pattern: pattern,
+        category_id: catId,
+        cost_center_id: ccId,
+        account_ids: [d.account_id],
+      });
+      await api.recategorize();
+      setRuleMsg(`Saved a rule — any “${pattern}” charge tags this way. Edit it in the Rules tab.`);
+      onSaved();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    }
+  }
+
+  const dirty = d ? Number(catId) !== d.category_id || Number(ccId) !== d.cost_center_id : false;
+
+  return (
+    <aside className="why-panel">
+      <div className="why-head">
+        <strong>Why?</strong>
+        <button className="ghost" onClick={onClose} title="Close (Esc)">
+          ✕
+        </button>
+      </div>
+
+      {error && <div className="panel-error">{error}</div>}
+      {d === null ? (
+        <p className="muted">Loading…</p>
+      ) : (
+        <>
+          <div className="why-summary">
+            <div className="why-merchant">{d.merchant ?? d.description_raw}</div>
+            <div className="muted">
+              {d.posted_date} · {d.account_display_name}
+              {d.account_last4 ? ` ••${d.account_last4}` : ""}
+            </div>
+            <div className={`why-amount ${d.amount_cents < 0 ? "neg" : "pos"}`}>
+              {formatCents(d.amount_cents)}
+            </div>
+            <div className="muted why-desc">{d.description_raw}</div>
+          </div>
+
+          <div className="why-axes">
+            <Axis
+              title="Category"
+              flag={d.category_flag}
+              source={d.categorizer_source}
+              refName={d.categorizer_ref_name}
+              confidence={d.categorizer_confidence}
+              explanation={d.categorizer_explanation}
+            />
+            <Axis
+              title="Cost center"
+              flag={d.entity_flag}
+              source={d.entity_source}
+              refName={d.entity_ref_name}
+              confidence={d.entity_confidence}
+              explanation={d.entity_explanation}
+            />
+          </div>
+
+          {d.flag_color_effective !== "green" && (
+            <div className="why-confirm-row">
+              <button className="why-confirm" onClick={confirmAsCorrect} disabled={confirming}>
+                {confirming ? "Confirming…" : "✓ Confirm as correct"}
+              </button>
+              <p className="muted why-hint">
+                Accepts the current category and cost center (including any inferred ones) as-is
+                and marks this row resolved (green). Anything still unset stays for you to fill in.
+              </p>
+            </div>
+          )}
+
+          <div className="why-override">
+            <h4>Or change it</h4>
+            <label className="rf-field">
+              <span>Category</span>
+              <select value={catId} onChange={(e) => setCatId(e.target.value)}>
+                {categories.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.name}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className="rf-field">
+              <span>Cost center</span>
+              <select value={ccId} onChange={(e) => setCcId(e.target.value)}>
+                {costCenters.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.name}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <button onClick={saveOverride} disabled={!dirty || saving}>
+              {saving ? "Saving…" : "Save"}
+            </button>
+            <p className="muted why-hint">
+              Setting a real category teaches the system this merchant, so future ones tag
+              themselves.
+            </p>
+          </div>
+
+          <div className="why-makerule">
+            <h4>Make a rule</h4>
+            <button className="ghost" onClick={saveAsRule}>
+              Save as a rule
+            </button>
+            <p className="muted why-hint">
+              Turns this row's category/cost-center into a one-off rule (vendor contains “
+              {(d.merchant ?? d.description_raw).toLowerCase()}”) and applies it now. Edit or broaden
+              it in the Rules tab.
+            </p>
+            {ruleMsg && <div className="rules-notice">{ruleMsg}</div>}
+          </div>
+
+          <div className="why-history">
+            <h4>History</h4>
+            {d.events.length === 0 ? (
+              <p className="muted">No changes recorded yet.</p>
+            ) : (
+              <ul>
+                {d.events.map((e, i) => (
+                  <li key={i}>
+                    <span className="muted">{new Date(e.created_at).toLocaleString()}</span> —{" "}
+                    {e.kind.replace(/_/g, " ")}
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+        </>
+      )}
+    </aside>
+  );
+}

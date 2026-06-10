@@ -33,10 +33,45 @@ from app.models import (
     CategorizationObject,
     Category,
     CostCenter,
+    LearnedVendorMap,
     sentinel_flag_color,
 )
 
 SENTINEL_PERSONAL_SLUG = "unassigned-personal"
+
+_WS = re.compile(r"\s+")
+
+
+def merchant_key(merchant: Optional[str]) -> Optional[str]:
+    """Normalized key for the learned vendor map (lowercased, whitespace
+    collapsed). Both the write side (override) and read side (cascade) use this
+    so the same merchant string always maps to the same entry."""
+    if not merchant:
+        return None
+    k = _WS.sub(" ", merchant).strip().lower()
+    return k or None
+
+
+def learned_confidence(occurrences: int) -> float:
+    """A single confirmation is tentative (yellow); confidence climbs with
+    repetition, reaching green (≥0.9) at the 3rd confirmation. Rounded to avoid
+    float drift landing just under a threshold (0.7 + 0.1*2 == 0.8999…)."""
+    return round(min(0.95, 0.7 + 0.1 * max(0, occurrences - 1)), 2)
+
+
+def flag_for_confidence(conf: float) -> str:
+    if conf >= 0.9:
+        return "green"
+    if conf >= 0.6:
+        return "yellow"
+    return "red"
+
+
+@dataclass
+class LearnedEntry:
+    category_id: int
+    occurrence_count: int
+    row_id: int
 
 
 @dataclass
@@ -48,6 +83,7 @@ class TxnFacts:
     description_normalized: str
     amount_cents: int
     account_id: int
+    default_cost_center_id: Optional[int] = None  # the card's soft prior (§3.2 layer 4)
 
 
 @dataclass
@@ -88,6 +124,25 @@ def load_rules(s: Session) -> list[CategorizationObject]:
         .filter(CategorizationObject.is_active.is_(True))
         .all()
     )
+
+
+def load_learned_map(s: Session) -> dict[str, LearnedEntry]:
+    """The full learned vendor map, keyed by merchant_normalized."""
+    return {
+        m.merchant_normalized: LearnedEntry(m.category_id, m.occurrence_count, m.id)
+        for m in s.query(LearnedVendorMap).all()
+    }
+
+
+def load_account_defaults(s: Session) -> dict[int, int]:
+    """account_id → default_cost_center_id for cards that have one set."""
+    from app.models import Account
+
+    return {
+        a.id: a.default_cost_center_id
+        for a in s.query(Account).all()
+        if a.default_cost_center_id is not None
+    }
 
 
 def load_sentinels(s: Session) -> Sentinels:
@@ -214,13 +269,17 @@ def _resolve_axis(
 
 
 def categorize(
-    facts: TxnFacts, rules: list[CategorizationObject], sentinels: Sentinels
+    facts: TxnFacts,
+    rules: list[CategorizationObject],
+    learned_map: dict[str, LearnedEntry],
+    sentinels: Sentinels,
 ) -> CategorizationResult:
     matching = [r for r in rules if _matches(r, facts)]
     events: list[tuple[str, dict]] = []
 
-    # ── Category axis ──
+    # ── Category axis: rules → learned vendor map → sentinel ──
     cat_rule, cat_source, cat_conflict = _resolve_axis(matching, "category_id")
+    learned = learned_map.get(merchant_key(facts.merchant) or "")
     if cat_rule is not None:
         category_id = cat_rule.category_id
         category_flag = "yellow" if cat_conflict else "green"
@@ -230,6 +289,16 @@ def categorize(
         categorizer_explanation = f"Matched {cat_source.replace('_', ' ')} '{cat_rule.name}'."
         if cat_conflict:
             events.append(("rule_conflict", {"axis": "category", "rule_id": cat_rule.id, "name": cat_rule.name}))
+    elif learned is not None:
+        conf = learned_confidence(learned.occurrence_count)
+        category_id = learned.category_id
+        category_flag = flag_for_confidence(conf)
+        categorizer_source = "learned_vendor_map"
+        categorizer_ref_id = learned.row_id
+        categorizer_confidence = conf
+        categorizer_explanation = (
+            f"Learned from {learned.occurrence_count} past categorization(s) of this merchant."
+        )
     else:
         category_id = sentinels.category_id
         category_flag = sentinels.category_flag
@@ -238,7 +307,7 @@ def categorize(
         categorizer_confidence = None
         categorizer_explanation = "No rule matched yet; awaiting categorization."
 
-    # ── Entity axis (independent of the category axis) ──
+    # ── Entity axis: rules → card default → sentinel (geography is a later slice) ──
     ent_rule, ent_source, ent_conflict = _resolve_axis(matching, "cost_center_id")
     if ent_rule is not None:
         cost_center_id = ent_rule.cost_center_id
@@ -257,6 +326,15 @@ def categorize(
         ):
             entity_flag = "yellow"
             entity_explanation += " Landed on an unexpected card."
+    elif facts.default_cost_center_id is not None:
+        # Card default: a soft prior, never an override — only used when no rule
+        # filled the entity axis. At most yellow regardless of confidence (§3.2/§3.4).
+        cost_center_id = facts.default_cost_center_id
+        entity_flag = "yellow"
+        entity_source = "card_default"
+        entity_ref_id = facts.account_id
+        entity_confidence = 0.6
+        entity_explanation = "From this card's default cost center — confirm if it differs."
     else:
         cost_center_id = sentinels.cost_center_id
         entity_flag = sentinels.cost_center_flag

@@ -19,6 +19,7 @@ import {
   type Account,
   type Category,
   type CostCenter,
+  type LearnedMapEntry,
   type Rule,
   type RuleInput,
   type RuleKind,
@@ -37,6 +38,7 @@ const KIND_LABEL: Record<RuleKind, string> = {
 
 export function RulesPanel({ active = true }: { active?: boolean }) {
   const [rules, setRules] = useState<Rule[] | null>(null);
+  const [learned, setLearned] = useState<LearnedMapEntry[]>([]);
   const [categories, setCategories] = useState<Category[]>([]);
   const [costCenters, setCostCenters] = useState<CostCenter[]>([]);
   const [accounts, setAccounts] = useState<Account[]>([]);
@@ -46,7 +48,9 @@ export function RulesPanel({ active = true }: { active?: boolean }) {
   const [busy, setBusy] = useState(false);
 
   async function reloadRules() {
-    setRules(await api.listRules());
+    const [rs, lm] = await Promise.all([api.listRules(), api.listLearnedMap()]);
+    setRules(rs);
+    setLearned(lm);
   }
 
   // Load (and refresh) whenever the panel becomes the active tab. The component
@@ -57,12 +61,14 @@ export function RulesPanel({ active = true }: { active?: boolean }) {
     if (!active) return;
     Promise.all([
       api.listRules(),
+      api.listLearnedMap(),
       api.listCategories({ only_active: true }),
       api.listCostCenters({ only_active: true }),
       api.listAccounts({ only_active: true }),
     ])
-      .then(([rs, cats, ccs, accts]) => {
+      .then(([rs, lm, cats, ccs, accts]) => {
         setRules(rs);
+        setLearned(lm);
         setCategories(cats);
         setCostCenters(ccs);
         setAccounts(accts);
@@ -93,6 +99,34 @@ export function RulesPanel({ active = true }: { active?: boolean }) {
     try {
       await api.deleteRule(rule.id);
       await reloadRules();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    }
+  }
+
+  async function editLearned(id: number, categoryId: number) {
+    setError(null);
+    try {
+      await api.patchLearnedMap(id, categoryId);
+      await reloadRules();
+      setNotice("Updated learned category and re-applied it to that merchant's transactions.");
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    }
+  }
+
+  async function forgetLearned(l: LearnedMapEntry) {
+    if (
+      !window.confirm(
+        `Forget the learned category for "${l.merchant_normalized}"?\n\nIts transactions will be re-evaluated by your rules (or fall back to needing a category).`,
+      )
+    )
+      return;
+    setError(null);
+    try {
+      const r = await api.deleteLearnedMap(l.id);
+      await reloadRules();
+      setNotice(`Forgot "${l.merchant_normalized}" — ${r.recategorized} transaction(s) re-evaluated.`);
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     }
@@ -160,9 +194,14 @@ export function RulesPanel({ active = true }: { active?: boolean }) {
         to transactions you've already imported (your manual edits are never overwritten).
       </p>
 
-      {notice && <div className="rules-notice">{notice}</div>}
+      {notice && (
+        <div className="rules-notice" onClick={() => setNotice(null)}>
+          {notice}
+        </div>
+      )}
       {error && <div className="panel-error">{error}</div>}
 
+      <h3 className="rules-subhead">Your rules</h3>
       {rules.length === 0 ? (
         <p className="muted">No rules yet. Click “+ New rule” to create one.</p>
       ) : (
@@ -209,6 +248,64 @@ export function RulesPanel({ active = true }: { active?: boolean }) {
           </tbody>
         </table>
       )}
+
+      <div className="learned-section">
+        <h3 className="rules-subhead">Learned from your confirmations</h3>
+        <p className="panel-help">
+          Categories the system inferred from what you've confirmed (the <strong>category</strong>{" "}
+          axis only — cost centers come from rules/card defaults). <strong>Tentative</strong> after
+          one or two confirmations, <strong>confident</strong> once you've confirmed a few. Change
+          the category or forget an entry; it re-applies to that merchant's transactions.
+        </p>
+        {learned.length === 0 ? (
+          <p className="muted">
+            Nothing learned yet — confirm a few transactions and they'll appear here.
+          </p>
+        ) : (
+          <table className="ctable">
+            <thead>
+              <tr>
+                <th>Merchant</th>
+                <th>Category</th>
+                <th>Status</th>
+                <th>Confirmed</th>
+                <th>Tagged</th>
+                <th></th>
+              </tr>
+            </thead>
+            <tbody>
+              {learned.map((l) => (
+                <tr key={l.id}>
+                  <td>{l.merchant_normalized}</td>
+                  <td>
+                    <select
+                      value={l.category_id}
+                      onChange={(e) => editLearned(l.id, Number(e.target.value))}
+                    >
+                      {categories.map((c) => (
+                        <option key={c.id} value={c.id}>
+                          {c.name}
+                        </option>
+                      ))}
+                    </select>
+                  </td>
+                  <td>
+                    <span className={`flag-pill flag-${l.flag}`} />{" "}
+                    {l.flag === "green" ? "Confident" : "Tentative"}
+                  </td>
+                  <td>{l.occurrence_count}×</td>
+                  <td>{l.match_count}</td>
+                  <td className="actions">
+                    <button className="ghost danger" onClick={() => forgetLearned(l)}>
+                      Forget
+                    </button>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
+      </div>
     </div>
   );
 }

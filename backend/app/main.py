@@ -29,6 +29,7 @@ from app.cost_centers_api import router as cost_centers_router
 from app.db import DatabaseLocked, db_state
 from app.ingest_api import history_router as imports_history_router
 from app.ingest_api import router as ingest_router
+from app.learned_map_api import router as learned_map_router
 from app.rules_api import router as rules_router
 from app.settings_api import router as settings_router
 from app.transactions_api import router as transactions_router
@@ -67,6 +68,7 @@ app.include_router(ingest_router)
 app.include_router(imports_history_router)
 app.include_router(transactions_router)
 app.include_router(rules_router)
+app.include_router(learned_map_router)
 app.include_router(settings_router)
 
 

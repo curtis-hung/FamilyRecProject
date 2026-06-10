@@ -78,7 +78,7 @@ def test_text_and_account_filters(session: Session):
 
 def test_manual_override_sets_green_and_writes_event(session: Session):
     t = session.query(Transaction).order_by(Transaction.posted_date).first()
-    out = override_transaction(t.id, OverrideBody(category_id=_cat(session, "groceries")), session)
+    out = override_transaction(t.id, OverrideBody(category_id=_cat(session, "groceries")), session).transaction
     assert out.category_name == "Groceries"
     assert out.category_flag == "green"
     assert out.categorizer_source == "manual_user"
@@ -99,7 +99,7 @@ def test_override_both_axes_turns_row_green(session: Session):
         t.id,
         OverrideBody(category_id=_cat(session, "groceries"), cost_center_id=_cc(session, "curtis")),
         session,
-    )
+    ).transaction
     assert out.flag_color_effective == "green"
     # now it leaves the review queue
     assert t.id not in {r.id for r in list_transactions(s=session).rows}
@@ -132,15 +132,15 @@ def test_flag_counts(session: Session):
 def test_manual_assignment_to_sentinels_uses_their_flag_colors(session: Session):
     t = session.query(Transaction).first()
     # → a real cost center turns the entity axis green...
-    out1 = override_transaction(t.id, OverrideBody(cost_center_id=_cc(session, "curtis")), session)
+    out1 = override_transaction(t.id, OverrideBody(cost_center_id=_cc(session, "curtis")), session).transaction
     assert out1.entity_flag == "green"
     # ...Unassigned-Personal is a to-do ("personal, but who?") → yellow, not green.
     up = session.query(CostCenter).filter_by(slug="unassigned-personal").first().id
-    out2 = override_transaction(t.id, OverrideBody(cost_center_id=up), session)
+    out2 = override_transaction(t.id, OverrideBody(cost_center_id=up), session).transaction
     assert out2.entity_flag == "yellow"
     # ...Needs-Review (don't even know personal vs business) → red.
     nr = session.query(CostCenter).filter_by(slug="needs-review").first().id
-    out3 = override_transaction(t.id, OverrideBody(cost_center_id=nr), session)
+    out3 = override_transaction(t.id, OverrideBody(cost_center_id=nr), session).transaction
     assert out3.entity_flag == "red"
     # all three keep it out of "green-only" and in the review queue
     assert t.id in {r.id for r in list_transactions(s=session).rows}

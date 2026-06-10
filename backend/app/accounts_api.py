@@ -174,14 +174,23 @@ def patch_account(
         acct.bank = body.bank
     if body.last4 is not None:
         acct.last4 = body.last4
+    default_changed = False
     if "default_cost_center_id" in body.model_fields_set:
         _validate_default_cc(s, body.default_cost_center_id)
+        default_changed = acct.default_cost_center_id != body.default_cost_center_id
         acct.default_cost_center_id = body.default_cost_center_id
     if body.is_active is not None:
         acct.is_active = body.is_active
     if body.notes is not None:
         acct.notes = body.notes
     s.flush()
+    # Changing the card's default re-applies the cascade to its existing rows so
+    # the new default shows up (it only fills the entity axis where no rule did,
+    # and never overrides a manual edit).
+    if default_changed:
+        from app.transactions_api import recategorize_account
+
+        recategorize_account(s, acct.id)
     count = s.query(func.count(Transaction.id)).filter_by(account_id=acct.id).scalar() or 0
     return _serialize(acct, count)
 

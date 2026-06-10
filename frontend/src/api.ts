@@ -136,6 +136,24 @@ export interface Transaction {
 export type FlagColor = "green" | "yellow" | "red";
 export type FlagView = "review" | "red" | "yellow" | "green" | "all";
 
+export interface TxnEvent {
+  kind: string;
+  payload: Record<string, unknown> | null;
+  created_at: string;
+}
+
+export interface TransactionDetail extends Transaction {
+  categorizer_ref_id: number | null;
+  categorizer_ref_name: string | null;
+  categorizer_confidence: number | null;
+  categorizer_explanation: string | null;
+  entity_ref_id: number | null;
+  entity_ref_name: string | null;
+  entity_confidence: number | null;
+  entity_explanation: string | null;
+  events: TxnEvent[];
+}
+
 export interface TransactionList {
   rows: Transaction[];
   total: number;
@@ -148,6 +166,11 @@ export interface FlagCounts {
   yellow: number;
   green: number;
   total: number;
+}
+
+export interface OverrideResult {
+  transaction: Transaction;
+  also_updated: Transaction[]; // other same-merchant rows the learning propagated to
 }
 
 export interface TransactionFilters {
@@ -216,6 +239,17 @@ export interface Rule {
   priority: number;
   is_active: boolean;
   notes: string | null;
+  match_count: number;
+}
+
+export interface LearnedMapEntry {
+  id: number;
+  merchant_normalized: string;
+  category_id: number;
+  category_name: string;
+  occurrence_count: number;
+  confidence: number;
+  flag: FlagColor;
   match_count: number;
 }
 
@@ -392,6 +426,9 @@ export const api = {
     const suffix = qs.toString() ? `?${qs}` : "";
     return getJson<TransactionList>(`/api/transactions${suffix}`);
   },
+  getTransaction: (id: number) => getJson<TransactionDetail>(`/api/transactions/${id}`),
+  confirmTransaction: (id: number, axes?: { category?: boolean; cost_center?: boolean }) =>
+    sendJson<OverrideResult>("POST", `/api/transactions/${id}/confirm`, axes ?? {}),
   flagCounts: (filters: { account_id?: number; date_from?: string; date_to?: string } = {}) => {
     const qs = new URLSearchParams();
     for (const [k, v] of Object.entries(filters)) {
@@ -403,7 +440,7 @@ export const api = {
   overrideTransaction: (
     id: number,
     patch: { category_id?: number; cost_center_id?: number },
-  ) => sendJson<Transaction>("PATCH", `/api/transactions/${id}`, patch),
+  ) => sendJson<OverrideResult>("PATCH", `/api/transactions/${id}`, patch),
   bulkOverride: (
     ids: number[],
     patch: { category_id?: number; cost_center_id?: number },
@@ -425,6 +462,12 @@ export const api = {
       .catch(() => res.statusText);
     throw new Error(detail);
   },
+
+  listLearnedMap: () => getJson<LearnedMapEntry[]>("/api/learned-map"),
+  patchLearnedMap: (id: number, category_id: number) =>
+    sendJson<LearnedMapEntry>("PATCH", `/api/learned-map/${id}`, { category_id }),
+  deleteLearnedMap: (id: number) =>
+    sendJson<{ recategorized: number }>("DELETE", `/api/learned-map/${id}`, {}),
 };
 
 // Dollars ↔ signed-cents-magnitude helpers for rule amount fields.

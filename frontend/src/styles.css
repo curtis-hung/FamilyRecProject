@@ -923,6 +923,25 @@ button:disabled {
   border-radius: 8px;
   padding: 10px 12px;
   font-size: 13px;
+  cursor: pointer;
+}
+.rules-subhead {
+  margin: 8px 0 4px;
+  font-size: 14px;
+}
+.learned-section {
+  margin-top: 24px;
+  border-top: 1px solid var(--border);
+  padding-top: 12px;
+}
+.learned-section .ctable td select {
+  font: inherit;
+  font-size: 12px;
+  padding: 4px 6px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: #0c0e13;
+  color: var(--text);
 }
 .rules-panel code {
   background: rgba(255, 255, 255, 0.06);
@@ -1261,6 +1280,172 @@ button:disabled {
 .editable-cell {
   cursor: pointer;
 }
+.why-cell {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.why-btn {
+  background: transparent;
+  border: none;
+  color: var(--muted);
+  font-size: 15px;
+  padding: 0;
+  line-height: 1;
+}
+.why-btn:hover {
+  color: var(--accent);
+}
+
+/* "Why?" side panel */
+.why-panel {
+  position: fixed;
+  top: 49px;
+  right: 0;
+  bottom: 0;
+  width: 380px;
+  max-width: 92vw;
+  background: var(--panel);
+  border-left: 1px solid var(--border);
+  box-shadow: -8px 0 28px rgba(0, 0, 0, 0.45);
+  z-index: 30;
+  overflow-y: auto;
+  padding: 14px 18px 28px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+.why-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.why-summary {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.why-merchant {
+  font-size: 15px;
+  font-weight: 600;
+}
+.why-amount {
+  font-size: 18px;
+  font-variant-numeric: tabular-nums;
+  margin-top: 2px;
+}
+.why-amount.neg {
+  color: #ff8585;
+}
+.why-amount.pos {
+  color: #7ddf9a;
+}
+.why-desc {
+  font-size: 12px;
+  word-break: break-word;
+}
+.why-axes {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+}
+.why-axis {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.why-axis-head {
+  font-size: 12px;
+  font-weight: 600;
+}
+.why-source {
+  font-size: 13px;
+}
+.why-ref {
+  font-size: 12px;
+  color: var(--accent);
+}
+.why-expl {
+  margin: 2px 0 0;
+  font-size: 12px;
+  color: var(--muted);
+  line-height: 1.4;
+}
+.why-conf {
+  font-size: 11px;
+  margin-top: 2px;
+}
+.why-override,
+.why-makerule,
+.why-history {
+  border-top: 1px solid var(--border);
+  padding-top: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.why-override h4,
+.why-makerule h4,
+.why-history h4 {
+  margin: 0;
+  font-size: 13px;
+}
+.why-makerule .ghost {
+  align-self: flex-start;
+}
+.why-override select {
+  font: inherit;
+  font-size: 13px;
+  padding: 7px 9px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: #0c0e13;
+  color: var(--text);
+}
+.why-override button:not(.ghost) {
+  align-self: flex-start;
+  padding: 7px 16px;
+  border-radius: 8px;
+  background: var(--accent);
+  color: var(--accent-fg);
+  border: none;
+  font-weight: 600;
+}
+.why-hint {
+  font-size: 11px;
+  margin: 0;
+}
+.why-confirm-row {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  border-top: 1px solid var(--border);
+  padding-top: 12px;
+}
+.why-confirm {
+  align-self: flex-start;
+  padding: 8px 16px;
+  border-radius: 8px;
+  background: #2c7a4b;
+  color: #fff;
+  border: none;
+  font-weight: 600;
+  font-size: 13px;
+}
+.why-confirm:hover:not(:disabled) {
+  background: #34925a;
+}
+.why-history ul {
+  margin: 0;
+  padding-left: 16px;
+  font-size: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
 
 /* Searchable cell editor (custom AG Grid editor) */
 .cell-combo {
@@ -1340,6 +1525,39 @@ button:disabled {
   border: 1px solid var(--border);
   background: #0c0e13;
   color: var(--text);
+}
+.bulk-saverule {
+  position: relative;
+  max-width: 240px;
+  min-width: 0;
+}
+.bulk-saverule-text {
+  flex: 1;
+  min-width: 0; /* let the flex item shrink so the ellipsis works instead of overflowing onto Apply */
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+/* Full suggested-rule text pops out above the toolbar on hover, so a long
+   merchant pattern is readable even though the inline label is truncated. */
+.bulk-saverule-pop {
+  display: none;
+  position: absolute;
+  bottom: calc(100% + 10px);
+  left: 0;
+  max-width: 60vw;
+  white-space: normal;
+  background: var(--panel);
+  border: 1px solid var(--accent);
+  border-radius: 8px;
+  padding: 8px 12px;
+  font-size: 13px;
+  color: var(--text);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.5);
+  z-index: 40;
+}
+.bulk-saverule:hover .bulk-saverule-pop {
+  display: block;
 }
 .bulk-toolbar button:not(.ghost) {
   padding: 6px 14px;
