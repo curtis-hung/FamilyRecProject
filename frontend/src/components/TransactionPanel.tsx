@@ -195,6 +195,11 @@ export function TransactionPanel({
               {formatCents(d.amount_cents)}
             </div>
             <div className="muted why-desc">{d.description_raw}</div>
+            {(d.location_city || d.location_state) && (
+              <div className="muted why-desc">
+                📍 {[d.location_city, d.location_state].filter(Boolean).join(", ")}
+              </div>
+            )}
           </div>
 
           <div className="why-axes">

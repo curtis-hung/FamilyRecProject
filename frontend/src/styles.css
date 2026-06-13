@@ -285,6 +285,58 @@ button:disabled {
   outline: 2px solid var(--accent);
   outline-offset: 1px;
 }
+
+/* Setup-wizard home locations + overrides (slice 1A.8). */
+.loc-list {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.loc-row {
+  display: grid;
+  grid-template-columns: 120px 1fr;
+  gap: 12px;
+  align-items: start;
+}
+.loc-name {
+  padding-top: 8px;
+  font-weight: 600;
+}
+.loc-fields {
+  display: grid;
+  grid-template-columns: 1fr 120px;
+  gap: 8px;
+}
+.loc-fields textarea {
+  grid-column: 1 / -1;
+}
+.loc-fields input,
+.loc-fields textarea,
+.override-row input,
+.override-row textarea {
+  font: inherit;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: #0c0e13;
+  color: var(--text);
+  width: 100%;
+  box-sizing: border-box;
+}
+.override-row {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+}
+.override-row .rf-row {
+  align-items: end;
+}
+input.loc-state {
+  text-transform: uppercase;
+}
 .ghost {
   background: transparent;
   border: 1px solid var(--border);

@@ -31,11 +31,13 @@ from sqlalchemy.orm import Session
 
 from app import categorizer
 from app.db import get_session
+from app.ingest.location import parse_location
 from app.models import (
     Account,
     CategorizationObject,
     Category,
     CostCenter,
+    GeographyRule,
     LearnedVendorMap,
     Transaction,
     TransactionEvent,
@@ -62,6 +64,8 @@ class TransactionOut(BaseModel):
     currency: str
     description_raw: str
     merchant: Optional[str] = None
+    location_city: Optional[str] = None
+    location_state: Optional[str] = None
 
     account_id: int
     account_display_name: str
@@ -98,6 +102,8 @@ def _serialize(t: Transaction, acct: Account, cat: Category, cc: CostCenter) -> 
         currency=t.currency,
         description_raw=t.description_raw,
         merchant=t.merchant,
+        location_city=t.location_city,
+        location_state=t.location_state,
         account_id=acct.id,
         account_display_name=acct.display_name,
         account_bank=acct.bank,
@@ -254,6 +260,11 @@ def _ref_name(s: Session, source: str, ref_id: Optional[int]) -> Optional[str]:
     if source == "card_default":
         a = s.get(Account, ref_id)
         return a.display_name if a else None
+    if source == "geography_rule":
+        g = s.get(GeographyRule, ref_id)
+        if g is None:
+            return None
+        return g.name or g.match_city or g.match_state
     return None
 
 
@@ -402,13 +413,24 @@ def _validate_targets(
             raise HTTPException(status_code=400, detail=f"Cost center not found: {cost_center_id}")
 
 
-def _recategorize_one(s: Session, t: Transaction, rules, learned_map, account_defaults, sentinels) -> bool:
+def _recategorize_one(
+    s: Session, t: Transaction, rules, learned_map, account_defaults, sentinels, geo_rules
+) -> bool:
     """Re-run the cascade on one transaction, per axis, preserving manual edits.
-    Returns True if anything changed. Shared by recategorize + propagation."""
+    Returns True if anything changed. Shared by recategorize + propagation.
+
+    Also **backfills** the parsed location onto rows imported before slice 1A.8
+    (when `location_city`/`location_state` were always NULL): if both are unset
+    we parse them from `description_raw` now and store them, so a later geography
+    rule can match without a re-import. Parsing is cheap and idempotent."""
     cat_manual = t.categorizer_source == "manual_user"
     ent_manual = t.entity_source == "manual_user"
     if cat_manual and ent_manual:
         return False
+    if t.location_city is None and t.location_state is None:
+        city, state = parse_location(t.description_raw, t.merchant)
+        t.location_city = city
+        t.location_state = state
     res = categorizer.categorize(
         categorizer.TxnFacts(
             merchant=t.merchant,
@@ -417,10 +439,13 @@ def _recategorize_one(s: Session, t: Transaction, rules, learned_map, account_de
             amount_cents=t.amount_cents,
             account_id=t.account_id,
             default_cost_center_id=account_defaults.get(t.account_id),
+            location_city=t.location_city,
+            location_state=t.location_state,
         ),
         rules,
         learned_map,
         sentinels,
+        geo_rules,
     )
     changed = False
     if not cat_manual:
@@ -464,9 +489,14 @@ def _propagate_learning(s: Session, merchant_keys: set[Optional[str]]) -> list[T
     rules = categorizer.load_rules(s)
     learned_map = categorizer.load_learned_map(s)
     account_defaults = categorizer.load_account_defaults(s)
+    geo_rules = categorizer.load_geography_rules(s)
     sentinels = categorizer.load_sentinels(s)
     txns = s.query(Transaction).filter(func.lower(Transaction.merchant).in_(keys)).all()
-    changed = [t for t in txns if _recategorize_one(s, t, rules, learned_map, account_defaults, sentinels)]
+    changed = [
+        t
+        for t in txns
+        if _recategorize_one(s, t, rules, learned_map, account_defaults, sentinels, geo_rules)
+    ]
     s.flush()
     return changed
 
@@ -478,10 +508,13 @@ def recategorize_account(s: Session, account_id: int) -> int:
     rules = categorizer.load_rules(s)
     learned_map = categorizer.load_learned_map(s)
     account_defaults = categorizer.load_account_defaults(s)
+    geo_rules = categorizer.load_geography_rules(s)
     sentinels = categorizer.load_sentinels(s)
     txns = s.query(Transaction).filter_by(account_id=account_id).all()
     updated = sum(
-        1 for t in txns if _recategorize_one(s, t, rules, learned_map, account_defaults, sentinels)
+        1
+        for t in txns
+        if _recategorize_one(s, t, rules, learned_map, account_defaults, sentinels, geo_rules)
     )
     s.flush()
     return updated
@@ -588,10 +621,13 @@ def recategorize(s: Session = Depends(get_session)) -> RecategorizeResult:
     rules = categorizer.load_rules(s)
     learned_map = categorizer.load_learned_map(s)
     account_defaults = categorizer.load_account_defaults(s)
+    geo_rules = categorizer.load_geography_rules(s)
     sentinels = categorizer.load_sentinels(s)
     txns = s.query(Transaction).all()
     updated = sum(
-        1 for t in txns if _recategorize_one(s, t, rules, learned_map, account_defaults, sentinels)
+        1
+        for t in txns
+        if _recategorize_one(s, t, rules, learned_map, account_defaults, sentinels, geo_rules)
     )
     s.flush()
     return RecategorizeResult(updated=updated, total=len(txns))

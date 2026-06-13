@@ -7,6 +7,7 @@ atomically via POST /api/setup.
 
 from __future__ import annotations
 
+import json
 from datetime import date
 from typing import Optional
 
@@ -15,7 +16,8 @@ from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from app.db import get_session
-from app.models import CostCenter, Setting
+from app.ingest.location import normalize_state
+from app.models import Category, CostCenter, GeographyRule, Setting
 
 router = APIRouter(tags=["settings"])
 
@@ -58,6 +60,12 @@ def setup_status(s: Session = Depends(get_session)) -> SetupStatus:
 
 class SetupPersonInput(BaseModel):
     name: str = Field(min_length=1, max_length=80)
+    # Optional home location → seeds a geography rule attributing charges in that
+    # place to this person (slice 1A.8 / §3.3). State accepts a code or full name
+    # and is normalized to a 2-letter code on save.
+    home_city: Optional[str] = Field(default=None, max_length=120)
+    home_state: Optional[str] = Field(default=None, max_length=40)
+    home_variants: list[str] = Field(default_factory=list)
 
 
 class SetupBuildingInput(BaseModel):
@@ -65,15 +73,79 @@ class SetupBuildingInput(BaseModel):
     notes: Optional[str] = None
 
 
+class SetupOverrideInput(BaseModel):
+    """A category-specific geography override, e.g. "NYC + Travel → Joint"."""
+
+    cost_center_name: str = Field(min_length=1, max_length=80)
+    category_name: str = Field(min_length=1, max_length=80)
+    city: Optional[str] = Field(default=None, max_length=120)
+    state: Optional[str] = Field(default=None, max_length=40)
+    variants: list[str] = Field(default_factory=list)
+    name: Optional[str] = Field(default=None, max_length=120)
+
+
 class SetupCommit(BaseModel):
     people: list[SetupPersonInput] = Field(min_length=1)
     buildings: list[SetupBuildingInput]
     reconciliation_start_date: date
+    geography_overrides: list[SetupOverrideInput] = Field(default_factory=list)
 
 
 def _slugify(name: str) -> str:
     return (
         name.strip().lower().replace(" ", "-").replace("/", "-").replace("'", "").replace(",", "")
+    )
+
+
+def _clean_variants(variants: list[str]) -> list[str]:
+    out: list[str] = []
+    for v in variants:
+        t = v.strip()
+        if t and t not in out:
+            out.append(t)
+    return out
+
+
+def _upsert_geography_rule(
+    s: Session,
+    *,
+    name: Optional[str],
+    cost_center_id: int,
+    city: Optional[str],
+    variants: list[str],
+    state: Optional[str],
+    match_category_id: Optional[int],
+    priority: int,
+) -> None:
+    """Create a geography rule unless an equivalent one already exists (same
+    cost center + city + state + category condition). Keeps setup idempotent so
+    re-committing the wizard doesn't pile up duplicate rules."""
+    city = (city or "").strip() or None
+    variants = _clean_variants(variants)
+    if not city and not variants and not state:
+        return  # nothing to match on — skip
+    existing = (
+        s.query(GeographyRule)
+        .filter_by(
+            cost_center_id=cost_center_id,
+            match_city=city,
+            match_state=state,
+            match_category_id=match_category_id,
+        )
+        .first()
+    )
+    if existing:
+        return
+    s.add(
+        GeographyRule(
+            name=name,
+            match_city=city,
+            match_city_variants=json.dumps(variants) if variants else None,
+            match_state=state,
+            match_category_id=match_category_id,
+            cost_center_id=cost_center_id,
+            priority=priority,
+        )
     )
 
 
@@ -92,9 +164,8 @@ def commit_setup(body: SetupCommit, s: Session = Depends(get_session)) -> SetupS
     # People — seeded names are already present; this only adds new ones.
     for p in body.people:
         slug = _slugify(p.name)
-        if s.query(CostCenter).filter_by(slug=slug).first():
-            continue
-        s.add(CostCenter(kind="personal", name=p.name, slug=slug))
+        if not s.query(CostCenter).filter_by(slug=slug).first():
+            s.add(CostCenter(kind="personal", name=p.name, slug=slug))
 
     # Buildings.
     for b in body.buildings:
@@ -111,6 +182,53 @@ def commit_setup(body: SetupCommit, s: Session = Depends(get_session)) -> SetupS
                 clash.notes = b.notes
             continue
         s.add(CostCenter(kind="business", name=b.name, slug=slug, notes=b.notes))
+
+    s.flush()  # ensure new people/buildings have ids before seeding geography rules
+
+    # Per-person home-location geography rules (priority 1): "anything in this
+    # place → this person". State is normalized to a 2-letter code; an
+    # unrecognized state is a clear 400 rather than a silently dead rule.
+    for p in body.people:
+        if not (p.home_city or p.home_state):
+            continue
+        person = s.query(CostCenter).filter_by(slug=_slugify(p.name)).first()
+        if person is None:
+            continue
+        state = normalize_state(p.home_state) if p.home_state else None
+        if p.home_state and state is None:
+            raise HTTPException(status_code=400, detail=f"Unrecognized state for {p.name}: {p.home_state!r}")
+        _upsert_geography_rule(
+            s,
+            name=f"{p.name} — home location",
+            cost_center_id=person.id,
+            city=p.home_city,
+            variants=p.home_variants,
+            state=state,
+            match_category_id=None,
+            priority=1,
+        )
+
+    # Category-specific overrides (priority 2): e.g. "NYC + Travel → Joint".
+    for o in body.geography_overrides:
+        cc = s.query(CostCenter).filter_by(slug=_slugify(o.cost_center_name)).first()
+        if cc is None:
+            raise HTTPException(status_code=400, detail=f"Unknown cost center in override: {o.cost_center_name!r}")
+        cat = s.query(Category).filter_by(name=o.category_name).first()
+        if cat is None:
+            raise HTTPException(status_code=400, detail=f"Unknown category in override: {o.category_name!r}")
+        state = normalize_state(o.state) if o.state else None
+        if o.state and state is None:
+            raise HTTPException(status_code=400, detail=f"Unrecognized state in override: {o.state!r}")
+        _upsert_geography_rule(
+            s,
+            name=o.name or f"{o.city or o.state} + {o.category_name} → {o.cost_center_name}",
+            cost_center_id=cc.id,
+            city=o.city,
+            variants=o.variants,
+            state=state,
+            match_category_id=cat.id,
+            priority=2,
+        )
 
     # Settings.
     rsd = s.get(Setting, RECONCILIATION_START_DATE_KEY)

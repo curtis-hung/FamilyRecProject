@@ -4,7 +4,7 @@ Updated at the end of every working session.
 
 ## Phase
 
-Phase 1A — slices **1A.1–1A.7 complete and committed** (1A.7 = `f3d4a08`). 1A.7 was exercised interactively this session; several UI fixes landed (bulk save-as-rule, select-all-respects-filter, the Confirm action, card-default visibility, non-disruptive inline edits). **Card defaults shipped early in 1A.7** (the entity-cascade layer 4), so slice 1A.8 is now just **geography rules + location parsing** (entity-cascade layer 3).
+Phase 1A — slices **1A.1–1A.7 committed** (1A.7 = `f3d4a08`); **slice 1A.8 (geography rules + location parsing) built this session, not yet committed.** 70/70 pytest green, `tsc` + `vite build` clean. The categorization cascade is now complete for Phase 1A except the Claude API fallback (1A.9): category axis = recurring → one-off → learned map → sentinel; entity axis = recurring → one-off → **geography** → card default → sentinel.
 
 ## What's done
 
@@ -105,19 +105,28 @@ Phase 1A — slices **1A.1–1A.7 complete and committed** (1A.7 = `f3d4a08`). 1
 - **Bulk "Also save as a rule"** in the grid toolbar: computes the longest common merchant substring of the selection (greyed out if none ≥3 chars), and on apply creates a one-off rule (`contains "<pattern>"` → the applied category/cost-center, account-scoped if the selection shares one card).
 - **Verified**: 43/43 pytest (learned-map match/confidence/relearn, learning-on-confirm, bulk-same-merchant-learns-once), `tsc` + `vite build` clean, API e2e (confirm → next import auto-tags via learned map; bulk → save-as-rule → next import green via rule). **Not yet** clicked through in a browser.
 
+### Slice 1A.8 — Geography rules + location parsing (built, not yet committed)
+- **Location parser** (`app/ingest/location.py`): `description_raw` → `(city, state)`, state normalized to a canonical 2-letter code (50 states + DC map lives here, nowhere else). Conservative heuristic — trailing-location only, all-caps city run capped at 3 words, **strips a known merchant prefix first** (so real BofA `"WHOLE FOODS MKT SAN FRANCISCO CA US"` → `"SAN FRANCISCO", "CA"`); over-captures rather than mis-attributes when unsure (a miss is safe). `test_location.py` (9 cases).
+- **Location stored at ingest**: `service.py` parses + persists `location_city`/`location_state` on every new row (were always NULL before). `_recategorize_one` **back-fills** location on pre-1A.8 rows the first time it touches them (Re-run rules / card-default change / learned-map propagation) — so a geography rule applies to already-imported statements with no re-import.
+- **Geography cascade layer 3** (`categorizer.py`): entity axis is now recurring → one-off → **geography** → card default → sentinel. `categorize()` gained an optional `geo_rules` arg (defaults to none → existing call sites/tests unaffected). Always at-most-yellow (location is reviewable). Most-specific wins; a category-conditioned rule (`NYC + Travel → Joint`) beats a location-only one and only fires once the category cascade resolved to that category.
+- **Geography rules CRUD API** (`/api/geography-rules`, `geography_api.py`): list (with `match_count`), create, patch, delete (detaches tagged rows). Validates non-sentinel cost center / category, normalizes `match_state` on save (typo'd state → clean 400), requires city and/or state. Registered in `main.py`. Why-panel `_ref_name` resolves geography rule names; `TransactionOut` now carries `location_city`/`location_state`.
+- **Setup wizard seeds geography rules** (`settings_api.py` + `SetupWizard.tsx`): per-person home location (city / state / accepted variants) → priority-1 rule; new **Overrides** step → priority-2 category-specific rules. Idempotent (skips an equivalent existing rule).
+- **Rules UI** (`RulesPanel.tsx`): the **Location-based** card is enabled and opens a new geography form (city + variants textarea + state + optional category condition + priority); a **"Location rules"** section lists them with edit/delete. The Why panel shows the parsed 📍 location.
+- **Verified**: 70/70 pytest (added `test_location.py` + `test_geography.py`: variant match, state guard, geography-beats-card-default, one-off-beats-geography, category-override, ingest DoD for BROOKLYN NY / NEW YORK NY → home person, backfill-on-recategorize, API normalize/validate/delete-detaches), `tsc` + `vite build` clean. **Not yet** clicked through in a browser — that's the trainer's DoD step.
+
 ### Anthropic API key
 - Configured locally (per user, 2026-06-04). Not yet exercised — slice 1A.9 will start consuming it.
 
 ## What's in progress
 
-Nothing — 1A.7 is committed (`f3d4a08`). Awaiting kickoff of slice 1A.8. Now is a clean point to `make reset-dev-db` and load real data against the committed state (migrations 0001–0006).
+Slice 1A.8 is **built but not committed**. Next session: review, commit, then `make reset-dev-db` + load real data to exercise geography in a browser (the DoD click-through).
 
 ## What's next
 
-**Slice 1A.8 — Geography rules + location parsing.** Per `docs/architecture.md` §9A / §3.3 (card defaults, entity-cascade layer 4, already shipped in 1A.7):
-- Location-parsing utility (`description_raw` → city/state, state normalized to a 2-letter code), upstream of the geography layer. Stored on `transactions.location_city`/`location_state` (currently always NULL).
-- `geography_rules` populated by the setup wizard (home city/state + accepted variants per person); the Rules picker's **Location-based** card becomes active and writes here.
-- Entity-cascade **layer 3 (geography)**, slotting between rules and the already-built card-default layer (so precedence becomes: rule > geography > card default > sentinel).
+**Commit 1A.8**, then **Slice 1A.9 — Claude API fallback (both cascades).** Per `docs/architecture.md` §9A / §3.1 layer 5 / §3.2 layer 5 / §12:
+- Scrubbing utility (house-rules payload contract — strip names/last4, allowed fields only).
+- Encrypted secrets store for the Anthropic key + Settings UI to enter/rotate it.
+- Category-cascade layer 4 + entity-cascade layer 5 (Claude API), new-category proposals stored `is_active=false` until approved.
 
 ### Deferred (carry forward)
 - **Server-side AG Grid row model** for >5k rows — the list endpoint already paginates; the grid loads up to 1000 client-side. Swap in the infinite/server row model when real volume warrants.
@@ -142,8 +151,8 @@ These are non-blocking and live in `docs/architecture.md` §14:
 ## Notes for next session
 
 - The migration runner runs on every `/unlock`. If a future migration needs irreversible behavior, gate it explicitly — the current Alembic config has no protection against multiple unlocks running migrations in sequence (it's a no-op once applied).
-- **Migrations now run to 0006**: `0003` accounts.sort_order, `0004` categorization_objects (rules), `0005` rule axes nullable, `0006` learned_vendor_map. A fresh DB applies 0001→0006 on first unlock.
-- **Cascade ordering (for 1A.8)**: category axis = recurring → one-off → learned vendor map → sentinel. Entity axis = recurring → one-off → **card default** → sentinel; slice 1A.8 inserts **geography** *between* one-off and card default. The shared per-axis re-apply lives in `transactions_api._recategorize_one`; `categorizer.categorize(facts, rules, learned_map, sentinels)` takes the card default via `TxnFacts.default_cost_center_id` and account_defaults are loaded by `categorizer.load_account_defaults`.
+- **Migrations run to 0006**: `0003` accounts.sort_order, `0004` categorization_objects (rules), `0005` rule axes nullable, `0006` learned_vendor_map. A fresh DB applies 0001→0006 on first unlock. **1A.8 added no migration** — `geography_rules` was created in `0001` with the exact columns the model now writes (name / match_city / match_city_variants / match_state / match_category_id / cost_center_id / priority / …), so there's no schema drift; only `transactions.location_city`/`location_state` (also from `0001`) start getting populated.
+- **Cascade ordering (as built through 1A.8)**: category axis = recurring → one-off → learned vendor map → sentinel. Entity axis = recurring → one-off → **geography** → **card default** → sentinel. The shared per-axis re-apply lives in `transactions_api._recategorize_one`; `categorizer.categorize(facts, rules, learned_map, sentinels, geo_rules)` takes the card default via `TxnFacts.default_cost_center_id` (loaded by `load_account_defaults`), parsed location via `TxnFacts.location_city/state`, and geography rules via `load_geography_rules`. Next inserts are the Claude API layers (1A.9): category layer 4, entity layer 5, both at the *end* of their cascades.
 - **Confirming a category teaches + propagates**: `transactions_api._learn_vendor_category` upserts the map (keyed by `categorizer.merchant_key`, lowercased/collapsed); `_propagate_learning` then re-applies the cascade to other non-manual rows with the same merchant (matched via `lower(transactions.merchant)`). Same-merchant matching assumes `merchant` is already whitespace-collapsed (it is, from `best_effort_merchant`).
 - **Dedupe key formula changed mid-1A.3** (added the reference/occurrence discriminator). If a real BofA file was imported *before* this change, re-importing it now would duplicate (old vs new hashes differ). Before importing real data fresh, run `make reset-dev-db` to start clean. No production data exists yet, so this is a dev-only concern.
 - **Reusable list pattern**: new list panels should use `components/common/SortableList` + `confirmCascadeDelete` and expose a backend `PUT …/reorder` + a `sort_order` column, rather than re-implementing drag/delete.
@@ -151,7 +160,7 @@ These are non-blocking and live in `docs/architecture.md` §14:
 - **AG Grid bundle**: the vendor JS is ~1.4 MB (≈400 kB gzipped) — `vite build` warns about the 500 kB chunk limit. Fine for a bundled desktop app; if it matters later, lazy-load the grid for the Workspace view or set `build.chunkSizeWarningLimit`.
 - The grid reads `categories`/`cost-centers` with `include_sentinels:true, only_active:true` so a row's current sentinel value is always a valid dropdown option (else `agSelectCellEditor` shows blank).
 - The grid (1A.4) will need the categories list available before render — the categories endpoint is already in place; just plug it into the AG Grid value-list editor.
-- **BofA `Address` is preserved inside `description_raw`** (the suggested mapping joins `Payee` + `Address`). The location parser (slice 1A.8) reads it back out; nothing parses `location_city`/`location_state` yet — they're `NULL` on every imported row for now.
+- **BofA `Address` is preserved inside `description_raw`** (the suggested mapping joins `Payee` + `Address`). The location parser (1A.8) reads it back out: it strips the extracted merchant prefix (the `Payee` part) and parses the trailing `Address` (`"CITY ST"`), so `location_city`/`location_state` are now populated at ingest and back-filled on Re-run for older rows.
 - **Force-import** salts a duplicate's dedupe key as `…:forced:{source_file_id}:{row_index}` so the UNIQUE constraint holds. Re-forcing the same file always creates a fresh copy (each upload is a new `source_file`), which matches the explicit "import as new" intent.
 - The frontend keeps the uploaded file's text in memory so "Force-import as new" re-submits without re-reading the file. If 1A.4 moves upload into the grid surface, preserve that.
 - `httpx` is now in the venv (it's already in `backend[dev]`) because Starlette's `TestClient` needs it; `make setup` installs the dev extras.

@@ -4,6 +4,26 @@ Running log of meaningful decisions and their reasoning. Newest entries at the t
 
 ---
 
+## 2026-06-10 — Slice 1A.8: location parser + geography cascade layer + setup-wizard seeding
+
+**Decisions:**
+
+- **The location parser is a conservative heuristic that errs toward a miss, never a wrong city.** US bank descriptions concatenate merchant + (optional store number) + city + state with no reliable delimiter, so perfect city segmentation isn't solvable. The parser (`app/ingest/location.py`) looks only at the *trailing* location, recognizes the state as a 2-letter code **or** full name, and takes the city as the run of UPPERCASE words before it (capped at 3, stopping at any mixed-case/digit token). Crucially it also **strips a known merchant prefix first** (we already extract the merchant), which turns the real BofA shape `"WHOLE FOODS MKT SAN FRANCISCO CA US"` (merchant `"WHOLE FOODS MKT"`) into a clean `"SAN FRANCISCO", "CA"`. When unsure it *over-captures* (e.g. `"SOME SHOP BROOKLYN"`), which simply fails to match any rule's city/variant set → the row falls through to card default/sentinel. A miss is safe; a false match would mis-attribute money, which this avoids. State normalization (`NY ↔ New York`, 50 states + DC) lives **only** in the parser, done once at ingest — a rule's `match_state` is always a 2-letter code.
+
+- **State normalization is the parser's job; cities use variants + case-insensitive matching.** Geography rules carry a canonical `match_city` plus a JSON list of accepted `match_city_variants` (e.g. New York also accepting NYC / Brooklyn / Manhattan / Queens / Bronx). The categorizer matches `parsed_state == match_state` (or the rule sets no state) AND `lower(parsed_city) ∈ lower({match_city} ∪ variants)` (or the rule sets no city). A rule with neither city nor state never matches (it would attribute everything).
+
+- **Geography slots into the entity cascade as layer 3: rule > geography > card default > sentinel** (§3.2). It runs *after* the category cascade so a category-conditioned rule (`NYC + Travel → Joint`) can fire, and it is **always at-most-yellow** — location is an inference the operator reviews, never silently confirmed (house rules). `categorize()` gained an optional `geo_rules` arg (defaults to none, so existing call sites/tests are unaffected). Most-specific wins: a rule that also conditions on category beats a location-only one (priority auto-computed from the number of conditions set; the operator can override).
+
+- **Geography rules keep their own table + API; they are not merged into `categorization_objects`.** Their match shape is genuinely different (no vendor/amount/account grammar — they attribute *all* charges in a place), so `geography_rules` (built in migration 0001) gets its own `/api/geography-rules` CRUD and its own section in the Rules UI, surfaced alongside "Your rules" and the learned map. This continues the deliberate deviation logged 2026-06-08 (geography is a different shape on its own slice).
+
+- **Location is parsed at ingest and back-filled lazily on re-run.** Fresh rows store `location_city`/`location_state` at import. Rows imported before 1A.8 (location always NULL) get parsed-and-stored the first time `_recategorize_one` touches them (i.e. on "Re-run rules", a card-default change, or learned-map propagation) — so adding a geography rule + clicking "Re-run rules" attributes existing statements with no re-import. Parsing is cheap and idempotent.
+
+- **The setup wizard seeds geography rules.** People gained an optional home location (city / state / accepted variants) → a priority-1 "anything here → this person" rule; a new Overrides step seeds priority-2 category-specific rules (`NYC + Travel → Joint`). Seeding is idempotent (skips an equivalent existing rule), so re-committing setup doesn't pile up duplicates. Because the trainer's setup is already complete, these steps mainly serve a fresh setup / the eventual operator handoff; the trainer adds geography rules day-to-day from the Rules UI's now-enabled "Location-based rule" card.
+
+**Reasoning:** Geography was the last categorization gap in Phase 1A (card defaults were pulled forward in 1A.7). The hard part is parsing messy free-text locations; making the parser conservative (miss-not-mis-attribute) keeps it honest given that wrong attribution moves money in the wrong tally. Keeping state normalization in one place and cities as operator-editable variants matches the house-rule that everything is user-facing and that location inference is always reviewable (yellow).
+
+---
+
 ## 2026-06-10 — Confirming inferred tags, surfacing the learned map, and rule-creation affordances (1A.7 polish)
 
 **Decisions (from hands-on use, all in the committed 1A.7 batch):**

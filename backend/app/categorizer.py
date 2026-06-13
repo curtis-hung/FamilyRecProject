@@ -1,22 +1,25 @@
-"""The categorization cascade (slice 1A.5 — layers 1–2).
+"""The categorization cascade (docs/architecture.md §3).
 
-For each transaction the categorizer runs two sequential cascades
-(docs/architecture.md §3):
+For each transaction the categorizer runs two sequential cascades; the entity
+cascade can read the category the first cascade resolved (so a category-
+conditioned geography rule like "NYC + Travel → Joint" can fire):
 
-- **Category cascade**: recurring expectation → one-off rule → sentinel.
-- **Entity cascade**: the rule that set the category also sets the cost center
-  (both kinds carry a category *and* a cost center), else sentinel.
+- **Category cascade**: recurring expectation → one-off rule → learned vendor
+  map → sentinel.
+- **Entity cascade**: recurring expectation → one-off rule → **geography rule**
+  (slice 1A.8) → card default → sentinel.
 
-Matching grammar this slice: vendor pattern (substring / regex / exact) +
-optional amount range (matched on the *magnitude* `abs(amount_cents)`) + optional
-account constraint. Location- and category-conditioned matching (one-off rules)
-and the geography layer arrive in slice 1A.7; the learned vendor map is 1A.6;
-the Claude API fallback is 1A.8.
+Rule matching grammar: vendor pattern (substring / regex / exact) + optional
+amount range (matched on the *magnitude* `abs(amount_cents)`) + optional account
+constraint. Geography rules use a separate location grammar (parsed city/state vs
+the rule's city + variants + state) — see `_geography_matches`. The Claude API
+fallback (both cascades) arrives in slice 1A.9.
 
 Precedence (§3.5): recurring expectations beat one-off rules. Within a kind, the
 narrowest amount range wins, then the more specific account constraint, then the
 higher priority. A genuine tie still applies the match but downgrades the flag to
-yellow and records a `rule_conflict` event.
+yellow and records a `rule_conflict` event. Geography and card-default entity
+tags are at-most-yellow — they're inferences the operator reviews (§3.4).
 """
 
 from __future__ import annotations
@@ -33,6 +36,7 @@ from app.models import (
     CategorizationObject,
     Category,
     CostCenter,
+    GeographyRule,
     LearnedVendorMap,
     sentinel_flag_color,
 )
@@ -84,6 +88,8 @@ class TxnFacts:
     amount_cents: int
     account_id: int
     default_cost_center_id: Optional[int] = None  # the card's soft prior (§3.2 layer 4)
+    location_city: Optional[str] = None  # parsed upstream (app/ingest/location.py)
+    location_state: Optional[str] = None  # canonical 2-letter code, or None
 
 
 @dataclass
@@ -132,6 +138,11 @@ def load_learned_map(s: Session) -> dict[str, LearnedEntry]:
         m.merchant_normalized: LearnedEntry(m.category_id, m.occurrence_count, m.id)
         for m in s.query(LearnedVendorMap).all()
     }
+
+
+def load_geography_rules(s: Session) -> list[GeographyRule]:
+    """Active geography rules only. Caller loads once and reuses across a batch."""
+    return s.query(GeographyRule).filter(GeographyRule.is_active.is_(True)).all()
 
 
 def load_account_defaults(s: Session) -> dict[int, int]:
@@ -245,6 +256,75 @@ def _pick_best(
     return best, False
 
 
+# ─── Geography matching (entity-cascade layer 3, §3.2 / §3.3) ──────────────────
+
+
+def _geography_matches(
+    rule: GeographyRule, facts: TxnFacts, resolved_category_id: int
+) -> bool:
+    """A geography rule fires when the parsed location satisfies it and (if the
+    rule is category-conditioned) the category cascade resolved to that category.
+
+    Match logic (§3.3): parsed_state == match_state (or the rule sets no state),
+    AND lowercase(parsed_city) is in the lowercase set of
+    {match_city} ∪ match_city_variants (or the rule sets no city). A rule with
+    neither city nor state set never matches (it would attribute everything).
+    """
+    if facts.location_city is None and facts.location_state is None:
+        return False
+
+    if rule.match_category_id is not None and rule.match_category_id != resolved_category_id:
+        return False
+
+    has_state = bool(rule.match_state)
+    has_city = bool(rule.match_city) or bool(rule.match_city_variants)
+    if not has_state and not has_city:
+        return False
+
+    if has_state:
+        if facts.location_state is None or facts.location_state.upper() != rule.match_state.upper():
+            return False
+
+    if has_city:
+        if facts.location_city is None:
+            return False
+        accepted = set()
+        if rule.match_city:
+            accepted.add(rule.match_city.strip().lower())
+        if rule.match_city_variants:
+            try:
+                accepted.update(
+                    str(v).strip().lower() for v in json.loads(rule.match_city_variants) if str(v).strip()
+                )
+            except (ValueError, TypeError):
+                pass
+        if facts.location_city.strip().lower() not in accepted:
+            return False
+
+    return True
+
+
+def _geography_specificity(rule: GeographyRule) -> tuple:
+    """Lower sorts first = more specific = wins. Most conditions set wins; a
+    category-conditioned rule beats a location-only one; then explicit priority,
+    then id for a stable tiebreak."""
+    conditions = (
+        (1 if rule.match_category_id is not None else 0)
+        + (1 if rule.match_state else 0)
+        + (1 if (rule.match_city or rule.match_city_variants) else 0)
+    )
+    return (-conditions, -rule.priority, rule.id)
+
+
+def _match_geography(
+    geo_rules: list[GeographyRule], facts: TxnFacts, resolved_category_id: int
+) -> Optional[GeographyRule]:
+    matches = [r for r in geo_rules if _geography_matches(r, facts, resolved_category_id)]
+    if not matches:
+        return None
+    return sorted(matches, key=_geography_specificity)[0]
+
+
 # ─── Cascade ──────────────────────────────────────────────────────────────────
 
 
@@ -273,8 +353,10 @@ def categorize(
     rules: list[CategorizationObject],
     learned_map: dict[str, LearnedEntry],
     sentinels: Sentinels,
+    geo_rules: Optional[list[GeographyRule]] = None,
 ) -> CategorizationResult:
     matching = [r for r in rules if _matches(r, facts)]
+    geo_rules = geo_rules or []
     events: list[tuple[str, dict]] = []
 
     # ── Category axis: rules → learned vendor map → sentinel ──
@@ -326,6 +408,18 @@ def categorize(
         ):
             entity_flag = "yellow"
             entity_explanation += " Landed on an unexpected card."
+    elif (geo := _match_geography(geo_rules, facts, category_id)) is not None:
+        # Geography rule (§3.2 layer 3): wins over the card default, loses to any
+        # rule above. Always at-most-yellow — location is always reviewable
+        # (§3.4), never silently confirmed (house rules: location inference).
+        cost_center_id = geo.cost_center_id
+        entity_flag = "yellow"
+        entity_source = "geography_rule"
+        entity_ref_id = geo.id
+        entity_confidence = 0.7
+        loc = ", ".join(p for p in (facts.location_city, facts.location_state) if p)
+        label = geo.name or f"{geo.match_city or geo.match_state}"
+        entity_explanation = f"Location '{loc}' matched the location rule '{label}'."
     elif facts.default_cost_center_id is not None:
         # Card default: a soft prior, never an override — only used when no rule
         # filled the entity axis. At most yellow regardless of confidence (§3.2/§3.4).

@@ -1,15 +1,14 @@
-// Rules UI — recurring expectations + one-off rules (slice 1A.5, §5).
+// Rules UI — recurring expectations + one-off rules + location rules (§5).
 //
-// Three surfaces in one panel:
-//   - Flat view: every rule, with its match count, edit/delete, and the two
-//     primary actions ("+ New rule", "Re-run rules").
-//   - "Create rule" picker: three labeled cards. Recurring + One-off open a
-//     kind-specific form; Location-based is shown but disabled (it needs the
-//     location parser built in slice 1A.7).
-//   - The kind-specific form (§5.2.A / §5.2.B).
+// Surfaces in one panel:
+//   - Flat lists: "Your rules" (recurring + one-off), "Location rules"
+//     (geography, slice 1A.8), and "Learned from your confirmations" (the
+//     vendor map) — each with match counts and edit/delete.
+//   - "Create rule" picker: three labeled cards. Recurring + One-off open the
+//     vendor-grammar form; Location-based opens the geography form (§5.2.C).
 //
-// Every edit goes through the rules API; "Re-run rules" re-applies the cascade
-// to all transactions (manual edits are preserved server-side).
+// Every edit goes through its API; "Re-run rules" re-applies the cascade to all
+// transactions (manual edits are preserved server-side).
 
 import { useEffect, useState } from "react";
 import {
@@ -19,6 +18,8 @@ import {
   type Account,
   type Category,
   type CostCenter,
+  type GeoRule,
+  type GeoRuleInput,
   type LearnedMapEntry,
   type Rule,
   type RuleInput,
@@ -29,7 +30,8 @@ import {
 type Screen =
   | { name: "list" }
   | { name: "picker" }
-  | { name: "form"; kind: RuleKind; rule?: Rule };
+  | { name: "form"; kind: RuleKind; rule?: Rule }
+  | { name: "geoform"; rule?: GeoRule };
 
 const KIND_LABEL: Record<RuleKind, string> = {
   recurring_expectation: "Recurring",
@@ -38,6 +40,7 @@ const KIND_LABEL: Record<RuleKind, string> = {
 
 export function RulesPanel({ active = true }: { active?: boolean }) {
   const [rules, setRules] = useState<Rule[] | null>(null);
+  const [geoRules, setGeoRules] = useState<GeoRule[]>([]);
   const [learned, setLearned] = useState<LearnedMapEntry[]>([]);
   const [categories, setCategories] = useState<Category[]>([]);
   const [costCenters, setCostCenters] = useState<CostCenter[]>([]);
@@ -48,8 +51,13 @@ export function RulesPanel({ active = true }: { active?: boolean }) {
   const [busy, setBusy] = useState(false);
 
   async function reloadRules() {
-    const [rs, lm] = await Promise.all([api.listRules(), api.listLearnedMap()]);
+    const [rs, gs, lm] = await Promise.all([
+      api.listRules(),
+      api.listGeoRules(),
+      api.listLearnedMap(),
+    ]);
     setRules(rs);
+    setGeoRules(gs);
     setLearned(lm);
   }
 
@@ -61,13 +69,15 @@ export function RulesPanel({ active = true }: { active?: boolean }) {
     if (!active) return;
     Promise.all([
       api.listRules(),
+      api.listGeoRules(),
       api.listLearnedMap(),
       api.listCategories({ only_active: true }),
       api.listCostCenters({ only_active: true }),
       api.listAccounts({ only_active: true }),
     ])
-      .then(([rs, lm, cats, ccs, accts]) => {
+      .then(([rs, gs, lm, cats, ccs, accts]) => {
         setRules(rs);
+        setGeoRules(gs);
         setLearned(lm);
         setCategories(cats);
         setCostCenters(ccs);
@@ -98,6 +108,18 @@ export function RulesPanel({ active = true }: { active?: boolean }) {
     setError(null);
     try {
       await api.deleteRule(rule.id);
+      await reloadRules();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    }
+  }
+
+  async function removeGeo(rule: GeoRule) {
+    const label = rule.name || rule.match_city || rule.match_state || "this location rule";
+    if (!window.confirm(`Delete "${label}"? Transactions it tagged keep their cost center.`)) return;
+    setError(null);
+    try {
+      await api.deleteGeoRule(rule.id);
       await reloadRules();
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
@@ -144,7 +166,32 @@ export function RulesPanel({ active = true }: { active?: boolean }) {
     return (
       <RulePicker
         onPick={(kind) => setScreen({ name: "form", kind })}
+        onPickGeo={() => setScreen({ name: "geoform" })}
         onCancel={() => setScreen({ name: "list" })}
+      />
+    );
+  }
+
+  if (screen.name === "geoform") {
+    return (
+      <GeographyForm
+        rule={screen.rule}
+        categories={categories}
+        costCenters={costCenters}
+        onCancel={() => setScreen({ name: "list" })}
+        onSaved={async () => {
+          setScreen({ name: "list" });
+          try {
+            const r = await api.recategorize();
+            await reloadRules();
+            setNotice(
+              `Location rule saved and applied — ${r.updated} of ${r.total} transaction(s) updated. Check the Workspace.`,
+            );
+          } catch (e) {
+            await reloadRules();
+            setError(e instanceof Error ? e.message : String(e));
+          }
+        }}
       />
     );
   }
@@ -250,6 +297,62 @@ export function RulesPanel({ active = true }: { active?: boolean }) {
       )}
 
       <div className="learned-section">
+        <h3 className="rules-subhead">Location rules</h3>
+        <p className="panel-help">
+          Attribute a charge by <strong>where it happened</strong> (parsed from the description).
+          A location rule only sets the <strong>cost center</strong>, and its tag is always{" "}
+          <strong>yellow</strong> (a location guess worth a glance). A rule that also names a
+          category (e.g. “NYC + Travel → Joint”) wins over a plain location rule.
+        </p>
+        {geoRules.length === 0 ? (
+          <p className="muted">
+            No location rules yet. Click “+ New rule” → “Location-based rule”.
+          </p>
+        ) : (
+          <table className="ctable">
+            <thead>
+              <tr>
+                <th>Name</th>
+                <th>Location</th>
+                <th>When category</th>
+                <th>Cost center</th>
+                <th>Priority</th>
+                <th>Tagged</th>
+                <th>Status</th>
+                <th></th>
+              </tr>
+            </thead>
+            <tbody>
+              {geoRules.map((g) => (
+                <tr key={g.id} className={!g.is_active ? "inactive" : undefined}>
+                  <td>{g.name ?? "—"}</td>
+                  <td className="muted">
+                    {[g.match_city, g.match_state].filter(Boolean).join(", ") || "—"}
+                    {g.match_city_variants.length > 0 && (
+                      <span className="muted"> (+{g.match_city_variants.length})</span>
+                    )}
+                  </td>
+                  <td>{g.match_category_name ?? "any"}</td>
+                  <td>{g.cost_center_name ?? "—"}</td>
+                  <td>{g.priority}</td>
+                  <td>{g.match_count}</td>
+                  <td className="status">{g.is_active ? "Active" : "Inactive"}</td>
+                  <td className="actions">
+                    <button className="ghost" onClick={() => setScreen({ name: "geoform", rule: g })}>
+                      Edit
+                    </button>
+                    <button className="ghost danger" onClick={() => removeGeo(g)}>
+                      Delete
+                    </button>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
+      </div>
+
+      <div className="learned-section">
         <h3 className="rules-subhead">Learned from your confirmations</h3>
         <p className="panel-help">
           Categories the system inferred from what you've confirmed (the <strong>category</strong>{" "}
@@ -314,9 +417,11 @@ export function RulesPanel({ active = true }: { active?: boolean }) {
 
 function RulePicker({
   onPick,
+  onPickGeo,
   onCancel,
 }: {
   onPick: (kind: RuleKind) => void;
+  onPickGeo: () => void;
   onCancel: () => void;
 }) {
   return (
@@ -342,11 +447,11 @@ function RulePicker({
             Joint”).
           </p>
         </button>
-        <button className="rule-card disabled" disabled title="Arrives in a later step (1A.7)">
+        <button className="rule-card" onClick={onPickGeo}>
           <h3>Location-based rule</h3>
           <p>
-            Attribute by where a charge happened (e.g. “anything in NYC → Curtis”). Coming in a
-            later step.
+            Attribute by where a charge happened (e.g. “anything in NYC → Curtis,” or “NYC tagged
+            Travel → Joint”). Always sets the cost center, flagged yellow for review.
           </p>
         </button>
       </div>
@@ -578,6 +683,186 @@ function RuleForm({
             </label>
           </fieldset>
         )}
+
+        <label className="rf-field">
+          <span>Notes (optional)</span>
+          <textarea value={notes} onChange={(e) => setNotes(e.target.value)} rows={2} />
+        </label>
+
+        <label className="rf-check">
+          <input type="checkbox" checked={isActive} onChange={(e) => setIsActive(e.target.checked)} />
+          Active
+        </label>
+
+        {error && <div className="panel-error">{error}</div>}
+
+        <div className="rf-actions">
+          <button className="ghost" onClick={onCancel}>
+            Cancel
+          </button>
+          <button onClick={save} disabled={!valid || saving}>
+            {saving ? "Saving…" : rule ? "Save changes" : "Create rule"}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// ─── Location-based (geography) form (§5.2.C) ────────────────────────────────────
+
+function GeographyForm({
+  rule,
+  categories,
+  costCenters,
+  onCancel,
+  onSaved,
+}: {
+  rule?: GeoRule;
+  categories: Category[];
+  costCenters: CostCenter[];
+  onCancel: () => void;
+  onSaved: () => void;
+}) {
+  const [name, setName] = useState(rule?.name ?? "");
+  const [costCenterId, setCostCenterId] = useState(rule ? String(rule.cost_center_id) : "");
+  const [city, setCity] = useState(rule?.match_city ?? "");
+  const [variants, setVariants] = useState((rule?.match_city_variants ?? []).join("\n"));
+  const [state, setState] = useState(rule?.match_state ?? "");
+  const [categoryId, setCategoryId] = useState(rule?.match_category_id ? String(rule.match_category_id) : "");
+  const [priority, setPriority] = useState(rule?.priority != null ? String(rule.priority) : "");
+  const [notes, setNotes] = useState(rule?.notes ?? "");
+  const [isActive, setIsActive] = useState(rule?.is_active ?? true);
+  const [error, setError] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+
+  const variantList = variants
+    .split("\n")
+    .map((v) => v.trim())
+    .filter(Boolean);
+  // A location rule needs a cost center and at least one of city / variants / state.
+  const valid = Boolean(costCenterId && (city.trim() || state.trim() || variantList.length > 0));
+  // Sentinels can't be a rule target; only real cost centers.
+  const realCostCenters = costCenters.filter((c) => !c.is_sentinel);
+  const selectedCc = costCenters.find((c) => c.id === Number(costCenterId));
+
+  async function save() {
+    if (!valid) return;
+    setSaving(true);
+    setError(null);
+    const body: GeoRuleInput = {
+      name: name.trim() || null,
+      cost_center_id: Number(costCenterId),
+      match_city: city.trim() || null,
+      match_city_variants: variantList,
+      match_state: state.trim() || null,
+      match_category_id: categoryId ? Number(categoryId) : null,
+      priority: priority.trim() ? Number(priority) : null,
+      notes: notes.trim() || null,
+      is_active: isActive,
+    };
+    try {
+      if (rule) await api.patchGeoRule(rule.id, body);
+      else await api.createGeoRule(body);
+      onSaved();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return (
+    <div className="panel rules-panel">
+      <div className="rules-header">
+        <h2>{rule ? "Edit" : "New"} location rule</h2>
+        <button className="ghost" onClick={onCancel}>
+          Cancel
+        </button>
+      </div>
+
+      <div className="rule-form">
+        <label className="rf-field">
+          <span>Name (optional)</span>
+          <input
+            value={name}
+            onChange={(e) => setName(e.target.value)}
+            placeholder="e.g. NYC → Curtis"
+          />
+        </label>
+
+        <label className="rf-field">
+          <span>
+            Cost center <span className="req">*</span>{" "}
+            {selectedCc && (
+              <em className="badge">{selectedCc.kind === "business" ? "Business" : "Personal"}</em>
+            )}
+          </span>
+          <select value={costCenterId} onChange={(e) => setCostCenterId(e.target.value)}>
+            <option value="">— pick one —</option>
+            {realCostCenters.map((c) => (
+              <option key={c.id} value={c.id}>
+                {c.name}
+              </option>
+            ))}
+          </select>
+        </label>
+
+        <fieldset className="rf-group">
+          <legend>Match the location</legend>
+          <p className="rf-hint">
+            Set a city and/or a 2-letter state. Add accepted spellings (one per line) for the same
+            place — e.g. a New York rule also accepting NYC, Brooklyn, Manhattan, Queens, Bronx.
+          </p>
+          <div className="rf-row">
+            <label className="rf-field grow">
+              <span>City</span>
+              <input value={city} onChange={(e) => setCity(e.target.value)} placeholder="e.g. New York" />
+            </label>
+            <label className="rf-field">
+              <span>State (code or name)</span>
+              <input value={state} onChange={(e) => setState(e.target.value)} placeholder="e.g. NY" />
+            </label>
+          </div>
+          <label className="rf-field">
+            <span>Also accept these city spellings (one per line)</span>
+            <textarea
+              value={variants}
+              onChange={(e) => setVariants(e.target.value)}
+              rows={4}
+              placeholder={"NYC\nBrooklyn\nManhattan\nQueens\nBronx"}
+            />
+          </label>
+        </fieldset>
+
+        <div className="rf-row">
+          <label className="rf-field grow">
+            <span>Only when category is (optional)</span>
+            <select value={categoryId} onChange={(e) => setCategoryId(e.target.value)}>
+              <option value="">— any category —</option>
+              {categories
+                .filter((c) => !c.is_sentinel)
+                .map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.name}
+                  </option>
+                ))}
+            </select>
+          </label>
+          <label className="rf-field">
+            <span>Priority (optional)</span>
+            <input
+              value={priority}
+              onChange={(e) => setPriority(e.target.value)}
+              inputMode="numeric"
+              placeholder="auto"
+            />
+          </label>
+        </div>
+        <p className="rf-hint">
+          Higher priority wins when two location rules match. Leave blank to auto-set it (a rule
+          with a category condition is more specific and wins by default).
+        </p>
 
         <label className="rf-field">
           <span>Notes (optional)</span>

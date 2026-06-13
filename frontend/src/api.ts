@@ -117,6 +117,8 @@ export interface Transaction {
   currency: string;
   description_raw: string;
   merchant: string | null;
+  location_city: string | null;
+  location_state: string | null;
   account_id: number;
   account_display_name: string;
   account_bank: string | null;
@@ -242,6 +244,36 @@ export interface Rule {
   match_count: number;
 }
 
+// Geography rules (slice 1A.8) — the third rule kind, in their own table.
+export interface GeoRule {
+  id: number;
+  name: string | null;
+  match_city: string | null;
+  match_city_variants: string[];
+  match_state: string | null;
+  match_category_id: number | null;
+  match_category_name: string | null;
+  cost_center_id: number;
+  cost_center_name: string | null;
+  cost_center_kind: "personal" | "business" | null;
+  priority: number;
+  is_active: boolean;
+  notes: string | null;
+  match_count: number;
+}
+
+export interface GeoRuleInput {
+  name?: string | null;
+  match_city?: string | null;
+  match_city_variants?: string[];
+  match_state?: string | null;
+  match_category_id?: number | null;
+  cost_center_id?: number;
+  priority?: number | null;
+  notes?: string | null;
+  is_active?: boolean;
+}
+
 export interface LearnedMapEntry {
   id: number;
   merchant_normalized: string;
@@ -280,10 +312,27 @@ export interface SetupStatus {
   reconciliation_start_date: string | null; // ISO date
 }
 
+export interface SetupPerson {
+  name: string;
+  home_city?: string | null;
+  home_state?: string | null;
+  home_variants?: string[];
+}
+
+export interface SetupOverride {
+  cost_center_name: string;
+  category_name: string;
+  city?: string | null;
+  state?: string | null;
+  variants?: string[];
+  name?: string | null;
+}
+
 export interface SetupCommit {
-  people: { name: string }[];
+  people: SetupPerson[];
   buildings: { name: string; notes?: string }[];
   reconciliation_start_date: string; // ISO date
+  geography_overrides?: SetupOverride[];
 }
 
 async function getJson<T>(path: string): Promise<T> {
@@ -455,6 +504,21 @@ export const api = {
     sendJson<Rule>("PATCH", `/api/rules/${id}`, patch),
   deleteRule: async (id: number) => {
     const res = await fetch(`/api/rules/${id}`, { method: "DELETE" });
+    if (res.status === 204) return;
+    const detail = await res
+      .json()
+      .then((j: { detail?: string }) => j.detail ?? res.statusText)
+      .catch(() => res.statusText);
+    throw new Error(detail);
+  },
+
+  listGeoRules: () => getJson<GeoRule[]>("/api/geography-rules"),
+  createGeoRule: (body: GeoRuleInput) =>
+    sendJson<GeoRule>("POST", "/api/geography-rules", body),
+  patchGeoRule: (id: number, patch: GeoRuleInput) =>
+    sendJson<GeoRule>("PATCH", `/api/geography-rules/${id}`, patch),
+  deleteGeoRule: async (id: number) => {
+    const res = await fetch(`/api/geography-rules/${id}`, { method: "DELETE" });
     if (res.status === 204) return;
     const detail = await res
       .json()

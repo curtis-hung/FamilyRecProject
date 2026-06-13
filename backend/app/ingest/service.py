@@ -32,6 +32,7 @@ from sqlalchemy.orm import Session
 from app import categorizer
 from app.ingest.adapters import get_adapter
 from app.ingest.adapters.base import REQUIRED_FIELDS, FieldMapping
+from app.ingest.location import parse_location
 from app.ingest.normalize import (
     best_effort_merchant,
     compute_dedupe_key,
@@ -61,6 +62,8 @@ class NormalizedRow:
     description_normalized: str
     merchant: str | None
     reference: str  # bank's per-transaction id, or "" if the file has none
+    location_city: str | None = None  # parsed from description_raw (§3.3.1)
+    location_state: str | None = None  # canonical 2-letter code, or None
     dedupe_key: str = ""  # assigned in run_ingest once the file-wide ordinal is known
 
 
@@ -175,6 +178,7 @@ def _normalize_row(
     merchant = best_effort_merchant(parts[0] if parts and parts[0] else description_raw)
     ref_col = mapping.get("reference")
     reference = raw.get(ref_col, "").strip() if isinstance(ref_col, str) and ref_col else ""
+    city, state = parse_location(description_raw, merchant)
     return NormalizedRow(
         posted_date=posted,
         transaction_date=tx_date,
@@ -183,6 +187,8 @@ def _normalize_row(
         description_normalized=description_normalized,
         merchant=merchant,
         reference=reference,
+        location_city=city,
+        location_state=state,
     )
 
 
@@ -249,6 +255,7 @@ def run_ingest(
     # row, falling back to the sentinels when nothing matches. Loaded once.
     rules = categorizer.load_rules(s)
     learned_map = categorizer.load_learned_map(s)
+    geo_rules = categorizer.load_geography_rules(s)
     sentinels = categorizer.load_sentinels(s)
 
     # Pre-load existing dedupe keys for this account in one query.
@@ -332,10 +339,13 @@ def run_ingest(
                 amount_cents=nr.amount_cents,
                 account_id=account.id,
                 default_cost_center_id=account.default_cost_center_id,
+                location_city=nr.location_city,
+                location_state=nr.location_state,
             ),
             rules,
             learned_map,
             sentinels,
+            geo_rules,
         )
         txn = Transaction(
             account_id=account.id,
@@ -346,8 +356,8 @@ def run_ingest(
             description_raw=nr.description_raw,
             description_normalized=nr.description_normalized,
             merchant=nr.merchant,
-            location_city=None,
-            location_state=None,
+            location_city=nr.location_city,
+            location_state=nr.location_state,
             category_id=result.category_id,
             cost_center_id=result.cost_center_id,
             category_flag=result.category_flag,
