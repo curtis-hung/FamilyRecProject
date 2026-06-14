@@ -268,11 +268,7 @@ def _ref_name(s: Session, source: str, ref_id: Optional[int]) -> Optional[str]:
     return None
 
 
-@router.get("/{txn_id}", response_model=TransactionDetailOut)
-def get_transaction(txn_id: int, s: Session = Depends(get_session)) -> TransactionDetailOut:
-    t = s.get(Transaction, txn_id)
-    if t is None:
-        raise HTTPException(status_code=404, detail="Transaction not found")
+def _detail(s: Session, t: Transaction) -> TransactionDetailOut:
     base = _serialize(
         t, s.get(Account, t.account_id), s.get(Category, t.category_id), s.get(CostCenter, t.cost_center_id)
     )
@@ -301,6 +297,44 @@ def get_transaction(txn_id: int, s: Session = Depends(get_session)) -> Transacti
             for e in events
         ],
     )
+
+
+@router.get("/{txn_id}", response_model=TransactionDetailOut)
+def get_transaction(txn_id: int, s: Session = Depends(get_session)) -> TransactionDetailOut:
+    t = s.get(Transaction, txn_id)
+    if t is None:
+        raise HTTPException(status_code=404, detail="Transaction not found")
+    return _detail(s, t)
+
+
+@router.post("/{txn_id}/classify", response_model=TransactionDetailOut)
+def classify_transaction(txn_id: int, s: Session = Depends(get_session)) -> TransactionDetailOut:
+    """"Ask AI": run the Claude fallback on this one row (force — re-asks even if a
+    rule/learned guess already filled an axis, but never overrides a manual edit).
+    400 if no Anthropic key is configured."""
+    t = s.get(Transaction, txn_id)
+    if t is None:
+        raise HTTPException(status_code=404, detail="Transaction not found")
+    from app import claude_classify
+
+    if claude_classify.get_api_key(s) is None:
+        raise HTTPException(
+            status_code=400, detail="Add an Anthropic API key in Settings → AI to use Ask AI."
+        )
+    classifier = claude_classify.build_classifier(s)
+    if classifier is None:
+        raise HTTPException(
+            status_code=400,
+            detail="Couldn't start the AI client. Install it with `make setup`, then restart the backend.",
+        )
+    outcome = classifier.classify_txn(s, t, force=True)
+    s.flush()
+    if outcome.errored and not outcome.changed:
+        raise HTTPException(
+            status_code=502,
+            detail="The AI request didn't return a result — check your API key, model, and connection, then try again.",
+        )
+    return _detail(s, t)
 
 
 # ─── Manual override (single + bulk) ───────────────────────────────────────────
@@ -546,26 +580,25 @@ def override_transaction(
     return OverrideResult(transaction=_serialize_full(s, t), also_updated=also)
 
 
+class BulkResult(BaseModel):
+    updated: int
+
+
 class ConfirmBody(BaseModel):
     category: bool = True
     cost_center: bool = True
 
 
-@router.post("/{txn_id}/confirm", response_model=OverrideResult)
-def confirm_transaction(
-    txn_id: int, body: Optional[ConfirmBody] = None, s: Session = Depends(get_session)
-) -> OverrideResult:
-    """Accept the current *inferred* tags as correct — stamps each requested axis
-    manual_user / green (so the row resolves) without changing the value. Only
-    real (non-sentinel) values can be confirmed; an axis still on a sentinel must
-    actually be set first. Confirming the category also teaches the learned map."""
-    t = s.get(Transaction, txn_id)
-    if t is None:
-        raise HTTPException(status_code=404, detail="Transaction not found")
-    body = body or ConfirmBody()
+def _apply_confirm(s: Session, t: Transaction, do_category: bool, do_cost_center: bool) -> Optional[str]:
+    """Accept the current *inferred* tags as correct on the requested axes —
+    stamps each manual_user / green without changing the value. Only real
+    (non-sentinel) values can be confirmed. The two axes are independent:
+    confirming the category teaches the learned map (merchant → category) and
+    never touches the cost center, and vice versa. Returns the taught merchant
+    key (if the category axis was confirmed) for propagation."""
     changes: dict[str, dict] = {}
     taught: Optional[str] = None
-    if body.category and t.categorizer_source != "manual_user":
+    if do_category and t.categorizer_source != "manual_user":
         cat = s.get(Category, t.category_id)
         if cat and not cat.is_sentinel:
             changes["category"] = {"confirmed": t.category_id}
@@ -575,7 +608,7 @@ def confirm_transaction(
             t.categorizer_ref_id = None
             t.categorizer_explanation = "Confirmed by the operator."
             taught = _learn_vendor_category(s, t.merchant, t.category_id)
-    if body.cost_center and t.entity_source != "manual_user":
+    if do_cost_center and t.entity_source != "manual_user":
         cc = s.get(CostCenter, t.cost_center_id)
         if cc and not cc.is_sentinel:
             changes["cost_center"] = {"confirmed": t.cost_center_id}
@@ -586,14 +619,60 @@ def confirm_transaction(
             t.entity_explanation = "Confirmed by the operator."
     if changes:
         s.add(TransactionEvent(transaction_id=t.id, kind="confirmed", payload_json=json.dumps(changes)))
+    return taught
+
+
+@router.post("/{txn_id}/confirm", response_model=OverrideResult)
+def confirm_transaction(
+    txn_id: int, body: Optional[ConfirmBody] = None, s: Session = Depends(get_session)
+) -> OverrideResult:
+    """Confirm one transaction's inferred tags (see `_apply_confirm`). An axis
+    still on a sentinel must actually be set first, not confirmed."""
+    t = s.get(Transaction, txn_id)
+    if t is None:
+        raise HTTPException(status_code=404, detail="Transaction not found")
+    body = body or ConfirmBody()
+    taught = _apply_confirm(s, t, body.category, body.cost_center)
     s.flush()
     changed = _propagate_learning(s, {taught}) if taught else []
     also = [_serialize_full(s, x) for x in changed if x.id != t.id]
     return OverrideResult(transaction=_serialize_full(s, t), also_updated=also)
 
 
-class BulkResult(BaseModel):
-    updated: int
+class BulkConfirmBody(BaseModel):
+    ids: list[int]
+    category: bool = True
+    cost_center: bool = True
+
+    @model_validator(mode="after")
+    def _check(self) -> "BulkConfirmBody":
+        if not self.ids:
+            raise ValueError("ids must be non-empty")
+        if not self.category and not self.cost_center:
+            raise ValueError("Confirm at least one axis")
+        return self
+
+
+@router.post("/confirm-bulk", response_model=BulkResult)
+def confirm_bulk(body: BulkConfirmBody, s: Session = Depends(get_session)) -> BulkResult:
+    """Bulk version of confirm — accept the current inferred tags on the chosen
+    axis(es) for many rows at once. Per-axis on purpose: "Confirm category" across
+    a batch of, say, Uber rides teaches the merchant's category and leaves each
+    row's cost center alone (rides can belong to different people on the same
+    category). Rows whose chosen axis is still a sentinel are skipped (nothing to
+    confirm). Returns the count of rows that actually changed."""
+    txns = s.query(Transaction).filter(Transaction.id.in_(body.ids)).all()
+    taught: set[Optional[str]] = set()
+    updated = 0
+    for t in txns:
+        before = (t.categorizer_source, t.entity_source)
+        key = _apply_confirm(s, t, body.category, body.cost_center)
+        taught.add(key)
+        if (t.categorizer_source, t.entity_source) != before:
+            updated += 1
+    s.flush()
+    _propagate_learning(s, taught)
+    return BulkResult(updated=updated)
 
 
 @router.post("/bulk", response_model=BulkResult)

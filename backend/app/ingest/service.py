@@ -258,6 +258,18 @@ def run_ingest(
     geo_rules = categorizer.load_geography_rules(s)
     sentinels = categorizer.load_sentinels(s)
 
+    # Claude fallback (slice 1A.9) only runs at ingest when the operator has both
+    # set a key and turned on "auto-classify with AI" — it's a paid network call,
+    # so it's opt-in. Built once per batch; None when off or no key.
+    from app.models import SETTING_CLAUDE_AUTO_CLASSIFY, Setting
+
+    classifier = None
+    auto = s.get(Setting, SETTING_CLAUDE_AUTO_CLASSIFY)
+    if auto is not None and auto.value == "true":
+        from app import claude_classify
+
+        classifier = claude_classify.build_classifier(s)
+
     # Pre-load existing dedupe keys for this account in one query.
     existing_keys: set[str] = {
         k
@@ -383,6 +395,9 @@ def run_ingest(
                         transaction_id=txn.id, kind=kind, payload_json=json.dumps(payload)
                     )
                 )
+        # AI fallback: only for rows that fell through to a sentinel (opt-in).
+        if classifier is not None:
+            classifier.classify_txn(s, txn)
         seen.add(key)
         imported += 1
         if len(imported_preview) < 100:

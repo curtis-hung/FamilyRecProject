@@ -82,6 +82,7 @@ export function TransactionPanel({
   const [ccId, setCcId] = useState("");
   const [saving, setSaving] = useState(false);
   const [confirming, setConfirming] = useState(false);
+  const [asking, setAsking] = useState(false);
   const [ruleMsg, setRuleMsg] = useState<string | null>(null);
 
   const load = useCallback(async () => {
@@ -135,6 +136,23 @@ export function TransactionPanel({
       setError(e instanceof Error ? e.message : String(e));
     } finally {
       setConfirming(false);
+    }
+  }
+
+  async function askAi() {
+    if (!d) return;
+    setAsking(true);
+    setError(null);
+    try {
+      const detail = await api.classifyTransaction(d.id);
+      setD(detail);
+      setCatId(String(detail.category_id));
+      setCcId(String(detail.cost_center_id));
+      onSaved();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setAsking(false);
     }
   }
 
@@ -262,6 +280,31 @@ export function TransactionPanel({
               Setting a real category teaches the system this merchant, so future ones tag
               themselves.
             </p>
+          </div>
+
+          <div className="why-ai">
+            <h4>Ask AI</h4>
+            <button className="ghost" onClick={askAi} disabled={asking}>
+              {asking ? "Asking…" : "🤖 Ask AI to categorize"}
+            </button>
+            <p className="muted why-hint">
+              Sends a scrubbed summary (no names or card numbers) to Claude for a category and a
+              personal/business guess. Always yellow until you confirm. Needs an API key in
+              Settings.
+            </p>
+            {(() => {
+              const ai = d.events.find((e) => e.kind === "claude_api");
+              if (!ai || !ai.payload) return null;
+              return (
+                <details className="why-ai-payload">
+                  <summary>What was sent / what came back</summary>
+                  <div className="muted">Sent:</div>
+                  <pre>{JSON.stringify(ai.payload.request, null, 2)}</pre>
+                  <div className="muted">Response:</div>
+                  <pre>{JSON.stringify(ai.payload.response, null, 2)}</pre>
+                </details>
+              );
+            })()}
           </div>
 
           <div className="why-makerule">

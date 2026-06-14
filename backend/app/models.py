@@ -385,6 +385,34 @@ class Setting(Base):
     )
 
 
+# ─── Secrets (API keys; encrypted at rest by SQLCipher) ────────────────────────
+
+
+class Secret(Base):
+    """API keys and other secrets, stored inside the SQLCipher-encrypted DB
+    (slice 1A.9). Separate table from `settings` so the seed.db export (§8.4) can
+    treat secrets explicitly. The value is the raw secret; it is protected only
+    by the DB encryption + the passphrase held in process memory."""
+
+    __tablename__ = "secrets"
+
+    key: Mapped[str] = mapped_column(String, primary_key=True)
+    value: Mapped[str] = mapped_column(Text, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime,
+        nullable=False,
+        server_default=func.current_timestamp(),
+        onupdate=func.current_timestamp(),
+    )
+
+
+# Secret keys + the model setting key (slice 1A.9).
+SECRET_ANTHROPIC_API_KEY = "anthropic_api_key"
+SETTING_CLAUDE_MODEL = "claude_model"
+SETTING_CLAUDE_AUTO_CLASSIFY = "claude_auto_classify"
+DEFAULT_CLAUDE_MODEL = "claude-sonnet-4-6"
+
+
 # Reserved sentinel slugs (db.py & seed.py treat these as immovable).
 SENTINEL_COST_CENTER_SLUGS = {
     "unassigned-personal",

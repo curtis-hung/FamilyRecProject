@@ -4,6 +4,34 @@ Running log of meaningful decisions and their reasoning. Newest entries at the t
 
 ---
 
+## 2026-06-13 — Slice 1A.9: Claude API fallback (both cascades)
+
+**Decisions (the slice was scoped "full" with the trainer; three setup choices made up front):**
+
+- **The API key lives in the encrypted DB, not a separate `secrets.enc` file.** A new `secrets` table (migration 0007) holds the Anthropic key; it's encrypted at rest by SQLCipher under the same passphrase, held in memory only while unlocked, and carried by the future `seed.db` export naturally. This is a deliberate, small refinement of the architecture's §12/§13.2 "separate secrets.enc file" wording — one encrypted store is simpler to manage and unlock than two, and §8.4 already treats "the secrets store" as part of the slimmed seed. The key value is **never** returned by the API (only `key_set` + a last-4 hint).
+
+- **Default model = Sonnet 4.6, operator-switchable** (resolves open question #3). A Settings dropdown offers Sonnet 4.6 (default), Haiku 4.5 (cheapest), Opus 4.8 (most capable). Stored in `settings.claude_model`.
+
+- **The AI layer is the *last* layer of each cascade and only fires on a genuine fall-through.** Category: recurring → one-off → learned → **Claude** → sentinel. Entity: recurring → one-off → geography → card default → **Claude** → sentinel. Tags are flagged by the model's confidence (≥0.9 green / 0.6–0.89 yellow / <0.6 red).
+
+- **Cost-safety: Claude never runs silently in bulk.** Each call costs money, and a fresh statement with no rules could be hundreds of sentinel rows. So: (1) at **ingest** the AI fallback runs only when the operator has both set a key **and** turned on a `claude_auto_classify` toggle (default **off**); (2) **"Re-run rules" never calls the AI** — it re-applies user rules/learned/geography only; (3) a per-row **"Ask AI"** button (`POST /api/transactions/{id}/classify`, in the Why panel) is the always-available, explicit, one-row path (`force=true` — re-asks even a yellow guess, never overrides a manual edit). This satisfies the DoD ("upload a novel-merchant transaction → `categorizer_source = 'claude_api'`") via the toggle, while protecting a learning operator from a surprise bill.
+
+- **The network is isolated behind a `Transport` so tests never call the API or spend money.** `claude_classify.py` splits into a thin `AnthropicTransport` (the real `messages.parse` call — structured output via a Pydantic schema, system prompt cached) and a `ClaudeClassifier` that holds all the testable logic (scrubbing, name→id mapping, proposal creation, confidence→flag, audit logging, transaction mutation). Tests inject a `FakeTransport`. The SDK is imported **lazily**; `build_classifier` returns `None` (graceful no-op) when no key is set or the SDK isn't installed, and any API/parse error inside a call abstains (falls through to sentinel) rather than crashing.
+
+- **Security contract honored exactly (house-rules §Security).** A single scrubber (`app/scrub.py`) strips card last4 masks (`XXXX1234`/`*1234`/`····1234`), long digit runs, active family-member names, and account display-name identifiers from `description_raw` and `merchant`, then sends only the enumerated permitted fields. **Personal cost-center identity is never sent** — the entity call sees only `personal` and anonymized business labels (`Building-1`, …); a `personal` verdict resolves locally to the `Unassigned-Personal` sentinel (which family member stays a local geography/card-default/manual decision). Every call's scrubbed request + response is logged to a `claude_api` `transaction_event` for the audit trail and the Why panel.
+
+- **New-category proposals are created `is_active=false`, never auto-activated** (§Rules-are-user-facing). If Claude proposes a category outside the canonical list, the row is tagged with a new inactive `proposed_by='claude_api'` category (yellow, with an "approve it in Categories" explanation); the operator activates it in the Categories panel. The canonical list is otherwise enforced by instructing the model to copy a name from the provided list.
+
+**Reasoning:** The hard constraints here are *security* (a strict, enumerated payload — so one chokepoint scrubber, and personal identity never leaves) and *cost* (a paid call per transaction — so opt-in/explicit, never silent-bulk). Isolating the network behind a transport keeps the whole thing unit-testable without a key or spend, and lazy import + abstain-on-error means the app runs fine before `make setup` installs the SDK and degrades gracefully if a call fails.
+
+**Note:** `anthropic` was added to `backend/pyproject.toml`; **run `make setup`** (or `pip install -e backend`) before exercising AI features live.
+
+**Follow-ups (same day, trainer feedback during testing):**
+- **Confirmation is strictly per-axis, in bulk too.** Added a bulk confirm (`POST /api/transactions/confirm-bulk`, per-axis `category` / `cost_center` flags; grid toolbar "Confirm current: ✓ Category / ✓ Cost center"). The trainer's concern — that confirming a *category* might lock or learn a *cost center* — is structurally prevented: the learned vendor map is category-only (cost center is never auto-learned, decision 2026-06-09), and confirm acts only on the axis you choose. So "Uber → (always) the same category, but different cost centers per ride" works: bulk-confirm the category across all Uber rows (learns the category once), then assign cost centers separately. Single-row confirm already had the `ConfirmBody{category, cost_center}` axes; the bulk path shares the same `_apply_confirm` helper.
+- **"Ask AI" failures are legible.** The 400 the trainer hit was the no-key guard. The classify endpoint now returns distinct messages for *no key* vs *SDK not installed*, and a 502 (not a silent success) when a forced call returns nothing — `classify_txn` returns a `ClassifyOutcome{changed, errored}` so the caller can tell "nothing to do" from "the request failed."
+
+---
+
 ## 2026-06-10 — Slice 1A.8: location parser + geography cascade layer + setup-wizard seeding
 
 **Decisions:**

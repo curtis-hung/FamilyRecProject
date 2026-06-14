@@ -11,6 +11,7 @@ dependencies = [
     "sqlcipher3-wheels>=0.5.7",
     "alembic>=1.13",
     "sqlalchemy>=2.0",
+    "anthropic>=0.72",
 ]
 
 [project.optional-dependencies]
@@ -19,6 +20,13 @@ dev = [
     "ruff>=0.6",
     "httpx>=0.27",
 ]
+
+# Only `app` (and its subpackages) is the importable package. `migrations/` is
+# Alembic's script dir — loaded by path (alembic.ini `script_location`), never
+# imported — so it must be excluded, or newer setuptools errors on the flat
+# layout with "Multiple top-level packages discovered" (app + migrations).
+[tool.setuptools.packages.find]
+include = ["app*"]
 
 [tool.ruff]
 line-length = 110

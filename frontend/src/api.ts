@@ -312,6 +312,20 @@ export interface SetupStatus {
   reconciliation_start_date: string | null; // ISO date
 }
 
+// AI / Claude settings (slice 1A.9).
+export interface AiModelOption {
+  id: string;
+  label: string;
+}
+export interface AiSettings {
+  key_set: boolean;
+  key_hint: string | null;
+  model: string;
+  auto_classify: boolean;
+  default_model: string;
+  models: AiModelOption[];
+}
+
 export interface SetupPerson {
   name: string;
   home_city?: string | null;
@@ -511,6 +525,18 @@ export const api = {
       .catch(() => res.statusText);
     throw new Error(detail);
   },
+
+  confirmBulk: (ids: number[], axes: { category?: boolean; cost_center?: boolean }) =>
+    sendJson<{ updated: number }>("POST", "/api/transactions/confirm-bulk", { ids, ...axes }),
+
+  classifyTransaction: (id: number) =>
+    sendJson<TransactionDetail>("POST", `/api/transactions/${id}/classify`, {}),
+
+  getAiSettings: () => getJson<AiSettings>("/api/ai/settings"),
+  setApiKey: (apiKey: string) => sendJson<AiSettings>("PUT", "/api/ai/key", { api_key: apiKey }),
+  clearApiKey: () => sendJson<AiSettings>("DELETE", "/api/ai/key", {}),
+  patchAiSettings: (patch: { model?: string; auto_classify?: boolean }) =>
+    sendJson<AiSettings>("PUT", "/api/ai/settings", patch),
 
   listGeoRules: () => getJson<GeoRule[]>("/api/geography-rules"),
   createGeoRule: (body: GeoRuleInput) =>

@@ -4,7 +4,7 @@ Updated at the end of every working session.
 
 ## Phase
 
-Phase 1A — slices **1A.1–1A.7 committed** (1A.7 = `f3d4a08`); **slice 1A.8 (geography rules + location parsing) built this session, not yet committed.** 70/70 pytest green, `tsc` + `vite build` clean. The categorization cascade is now complete for Phase 1A except the Claude API fallback (1A.9): category axis = recurring → one-off → learned map → sentinel; entity axis = recurring → one-off → **geography** → card default → sentinel.
+Phase 1A — slices **1A.1–1A.8 committed** (1A.8 = `ed598a0`); **slice 1A.9 (Claude API fallback) built this session, not yet committed.** 88/88 pytest green, `tsc` + `vite build` clean. **The categorization cascade is now complete for Phase 1A:** category axis = recurring → one-off → learned map → **Claude API** → sentinel; entity axis = recurring → one-off → geography → card default → **Claude API** → sentinel.
 
 ## What's done
 
@@ -114,19 +114,31 @@ Phase 1A — slices **1A.1–1A.7 committed** (1A.7 = `f3d4a08`); **slice 1A.8 (
 - **Rules UI** (`RulesPanel.tsx`): the **Location-based** card is enabled and opens a new geography form (city + variants textarea + state + optional category condition + priority); a **"Location rules"** section lists them with edit/delete. The Why panel shows the parsed 📍 location.
 - **Verified**: 70/70 pytest (added `test_location.py` + `test_geography.py`: variant match, state guard, geography-beats-card-default, one-off-beats-geography, category-override, ingest DoD for BROOKLYN NY / NEW YORK NY → home person, backfill-on-recategorize, API normalize/validate/delete-detaches), `tsc` + `vite build` clean. **Not yet** clicked through in a browser — that's the trainer's DoD step.
 
-### Anthropic API key
-- Configured locally (per user, 2026-06-04). Not yet exercised — slice 1A.9 will start consuming it.
+### Slice 1A.9 — Claude API fallback (built, not yet committed)
+- **Secrets store**: `secrets` table (migration 0007) + `Secret` model; the Anthropic key lives encrypted-at-rest in the DB (decision logged; refines the architecture's separate-file wording). Key value never returned by the API.
+- **Scrubbing utility** (`app/scrub.py` + `test_scrub.py`): the single chokepoint enforcing the house-rules payload contract — strips card last4 masks, long digit runs, family-member names, and account identifiers; emits only the permitted fields. The entity payload never names a person (only `personal` + anonymized `Building-N`).
+- **Claude classifier** (`app/claude_classify.py`): the last layer of both cascades. Network isolated behind a `Transport` (`AnthropicTransport` = real `messages.parse` with a Pydantic schema + cached system prompt; tests inject a `FakeTransport`). SDK imported lazily; `build_classifier` returns None when no key / SDK missing; any call error abstains to sentinel. Flags by confidence. New categories → `is_active=false`, `proposed_by='claude_api'`. Logs scrubbed request+response to a `claude_api` `transaction_event`.
+- **Cost-safety wiring**: AI runs at **ingest only when a key is set AND `claude_auto_classify` is on** (default off); **"Re-run rules" never calls AI**; a per-row **"Ask AI"** button (`POST /api/transactions/{id}/classify`, force) is the explicit one-row path.
+- **AI settings API** (`/api/ai`, `ai_api.py`): key set/clear (write-only + last-4 hint), model dropdown (Sonnet 4.6 default / Haiku 4.5 / Opus 4.8), auto-classify toggle. Registered in `main.py`.
+- **Frontend**: a new **Settings** tab (`SettingsPanel.tsx`) for the key + model + auto-classify; the Why panel gained an **"Ask AI"** button + a collapsible "what was sent / what came back" viewer; the `claude_api` source already labelled "AI suggestion".
+- **`anthropic` added to `backend/pyproject.toml`** — run `make setup` (or `pip install -e backend`) before exercising AI live.
+- **Verified**: 89/89 pytest (added `test_scrub.py` + `test_claude_classify.py`: scrub contract, canonical/proposal mapping, personal→sentinel, business→building, confidence→flag, abstain-on-error, never-overrides-manual, audit event, key-missing/SDK-missing → None; plus the bulk-confirm test below), `tsc` + `vite build` clean. **Not yet** clicked through in a browser, and **not yet exercised against a live key** (the real `AnthropicTransport.call` is only run behind the operator's key).
+
+### Slice 1A.9 follow-ups (2026-06-13, trainer feedback during testing)
+- **Bulk per-axis confirm** (`POST /api/transactions/confirm-bulk`, `BulkConfirmBody{ids, category, cost_center}`): select many yellow rows and accept their current *inferred* tags as-is on **one axis at a time** → green. The grid's bulk toolbar gained **"Confirm current: ✓ Category / ✓ Cost center"**. Deliberately per-axis: confirming the category of, say, many Uber rides locks (and learns) the category while leaving each row's cost center untouched — rides can belong to different people on the same category. Single-row confirm already supported per-axis (`ConfirmBody{category, cost_center}`); this is the bulk equivalent (`_apply_confirm` shared by both). The learned vendor map remains **category-only** — cost center is never auto-learned — so the two confirmations never bleed together.
+- **"Ask AI" 400 made precise**: the per-row classify endpoint now distinguishes *no key set* ("Add an Anthropic API key in Settings → AI") from *SDK missing* ("Install it with `make setup`"), and a forced call that the API couldn't fulfill returns a clear 502 instead of a silent no-op (`classify_txn` now returns a `ClassifyOutcome{changed, errored}`). The earlier bare "400 Bad Request" the trainer saw was the no-key guard firing — **set a key in Settings → AI and run `make setup`** to enable it.
+- **Packaging fix for `make setup`**: newer setuptools refused the flat backend layout ("Multiple top-level packages discovered: app + migrations"). Added `[tool.setuptools.packages.find] include = ["app*"]` to `backend/pyproject.toml` so only `app` (and subpackages) is the importable package — `migrations/` is Alembic's path-loaded script dir, never imported. `make setup` now builds the editable install cleanly and installs `anthropic` (0.109.1 verified; `messages.parse` present).
 
 ## What's in progress
 
-Slice 1A.8 is **built but not committed**. Next session: review, commit, then `make reset-dev-db` + load real data to exercise geography in a browser (the DoD click-through).
+Slice 1A.9 is **built but not committed**. Next session: commit, then `make setup` (installs `anthropic`), enter a real key in Settings, and click through the DoD (a novel-merchant transaction → `claude_api`, the Why panel showing the scrubbed payload).
 
 ## What's next
 
-**Commit 1A.8**, then **Slice 1A.9 — Claude API fallback (both cascades).** Per `docs/architecture.md` §9A / §3.1 layer 5 / §3.2 layer 5 / §12:
-- Scrubbing utility (house-rules payload contract — strip names/last4, allowed fields only).
-- Encrypted secrets store for the Anthropic key + Settings UI to enter/rotate it.
-- Category-cascade layer 4 + entity-cascade layer 5 (Claude API), new-category proposals stored `is_active=false` until approved.
+**Commit 1A.9**, then **Slice 1A.10 — Flag dock fully populated + snooze + re-categorize-on-rule-edit queue.** Per `docs/architecture.md` §9A / §3.6 / §7:
+- Flag dock gains recurring-expectation entries (overdue detection) + snooze per entry.
+- Re-categorize-on-rule-edit "stale categorization" review queue wired into the dock.
+- "Test against last 50 transactions" preview in the rule editor.
 
 ### Deferred (carry forward)
 - **Server-side AG Grid row model** for >5k rows — the list endpoint already paginates; the grid loads up to 1000 client-side. Swap in the infinite/server row model when real volume warrants.
@@ -140,7 +152,7 @@ Slice 1A.8 is **built but not committed**. Next session: review, commit, then `m
 These are non-blocking and live in `docs/architecture.md` §14:
 
 - **#2 First ingestion adapter bank** — **RESOLVED 2026-06-05 → Bank of America** (see `docs/decisions.md`). Diverged from the doc's Chase recommendation per trainer's available data.
-- **#3 Anthropic model default** — recommend Sonnet 4.6. Resolve at slice 1A.9 (Claude API).
+- **#3 Anthropic model default** — **RESOLVED 2026-06-13 → Sonnet 4.6** (operator-switchable in Settings). Two-tier Haiku/Sonnet pass deferred past Phase 1A.
 - **#9 MSI signing** — recommend click-through for Phase 1B. Resolve at slice 1B.2.
 - Remaining open questions (#1, #4–#8) tied to later slices.
 
@@ -151,8 +163,9 @@ These are non-blocking and live in `docs/architecture.md` §14:
 ## Notes for next session
 
 - The migration runner runs on every `/unlock`. If a future migration needs irreversible behavior, gate it explicitly — the current Alembic config has no protection against multiple unlocks running migrations in sequence (it's a no-op once applied).
-- **Migrations run to 0006**: `0003` accounts.sort_order, `0004` categorization_objects (rules), `0005` rule axes nullable, `0006` learned_vendor_map. A fresh DB applies 0001→0006 on first unlock. **1A.8 added no migration** — `geography_rules` was created in `0001` with the exact columns the model now writes (name / match_city / match_city_variants / match_state / match_category_id / cost_center_id / priority / …), so there's no schema drift; only `transactions.location_city`/`location_state` (also from `0001`) start getting populated.
-- **Cascade ordering (as built through 1A.8)**: category axis = recurring → one-off → learned vendor map → sentinel. Entity axis = recurring → one-off → **geography** → **card default** → sentinel. The shared per-axis re-apply lives in `transactions_api._recategorize_one`; `categorizer.categorize(facts, rules, learned_map, sentinels, geo_rules)` takes the card default via `TxnFacts.default_cost_center_id` (loaded by `load_account_defaults`), parsed location via `TxnFacts.location_city/state`, and geography rules via `load_geography_rules`. Next inserts are the Claude API layers (1A.9): category layer 4, entity layer 5, both at the *end* of their cascades.
+- **Migrations run to 0007**: `0003` accounts.sort_order, `0004` categorization_objects (rules), `0005` rule axes nullable, `0006` learned_vendor_map, `0007` secrets. A fresh DB applies 0001→0007 on first unlock. (1A.8 added no migration — `geography_rules` was already in `0001` with matching columns; it only started populating `transactions.location_city`/`location_state`.)
+- **`make setup` must be re-run for 1A.9** — `anthropic` is now a backend dependency. The app boots without it (lazy import → AI disabled), but live AI needs the SDK installed.
+- **Cascade ordering (as built through 1A.9)**: category axis = recurring → one-off → learned vendor map → **Claude API** → sentinel. Entity axis = recurring → one-off → **geography** → **card default** → **Claude API** → sentinel. The rules/learned/geography/card-default part is `categorizer.categorize(facts, rules, learned_map, sentinels, geo_rules)` (pure, no network); the Claude layer is a **separate post-step** (`claude_classify.ClaudeClassifier.classify_txn`) that only fills axes still on a sentinel, so the pure cascade stays network-free and `_recategorize_one` ("Re-run rules") never calls the API. Claude fires at ingest only behind the `claude_auto_classify` toggle, and per-row via `POST /api/transactions/{id}/classify`.
 - **Confirming a category teaches + propagates**: `transactions_api._learn_vendor_category` upserts the map (keyed by `categorizer.merchant_key`, lowercased/collapsed); `_propagate_learning` then re-applies the cascade to other non-manual rows with the same merchant (matched via `lower(transactions.merchant)`). Same-merchant matching assumes `merchant` is already whitespace-collapsed (it is, from `best_effort_merchant`).
 - **Dedupe key formula changed mid-1A.3** (added the reference/occurrence discriminator). If a real BofA file was imported *before* this change, re-importing it now would duplicate (old vs new hashes differ). Before importing real data fresh, run `make reset-dev-db` to start clean. No production data exists yet, so this is a dev-only concern.
 - **Reusable list pattern**: new list panels should use `components/common/SortableList` + `confirmCascadeDelete` and expose a backend `PUT …/reorder` + a `sort_order` column, rather than re-implementing drag/delete.

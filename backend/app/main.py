@@ -22,6 +22,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
 from app.accounts_api import router as accounts_router
+from app.ai_api import router as ai_router
 from app.auth import router as auth_router
 from app.categories_api import router as categories_router
 from app.config import settings
@@ -71,6 +72,7 @@ app.include_router(transactions_router)
 app.include_router(rules_router)
 app.include_router(geography_router)
 app.include_router(learned_map_router)
+app.include_router(ai_router)
 app.include_router(settings_router)
 
 

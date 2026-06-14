@@ -313,6 +313,38 @@ def test_confirming_one_propagates_to_other_same_merchant_rows(session):
     assert first.categorizer_source == "manual_user" and first.category_flag == "green"
 
 
+def test_bulk_confirm_category_only_is_independent_of_cost_center(session):
+    # The Uber case: same category, but the cost center may differ per ride.
+    # "Confirm category" across the batch must lock the category (and learn it)
+    # while leaving each row's cost center exactly as it was.
+    from app.transactions_api import BulkConfirmBody, confirm_bulk
+
+    acct = session.query(Account).filter_by(last4="1234").first()
+    acct.default_cost_center_id = _cc(session, "joint")  # entity will be a card-default guess
+    _learn(session, "uber trip", "groceries", n=1)  # category inferred (yellow)
+    session.flush()
+    csv = (
+        "Posted Date,Reference Number,Payee,Address,Amount\n"
+        "04/10/2026,R1,UBER TRIP,SF CA US,-10.00\n"
+        "04/11/2026,R2,UBER TRIP,SF CA US,-20.00\n"
+    )
+    run_ingest(session, acct, "s.csv", csv, MAPPING)
+    rows = session.query(Transaction).all()
+    for r in rows:
+        assert r.categorizer_source == "learned_vendor_map" and r.category_flag == "yellow"
+        assert r.entity_source == "card_default" and r.entity_flag == "yellow"
+
+    res = confirm_bulk(BulkConfirmBody(ids=[r.id for r in rows], category=True, cost_center=False), session)
+    assert res.updated == 2
+    for r in session.query(Transaction).all():
+        assert r.categorizer_source == "manual_user" and r.category_flag == "green"  # category locked
+        assert r.entity_source == "card_default" and r.entity_flag == "yellow"  # cost center untouched
+
+    # Category was learned (count climbed); the cost center was never learned.
+    lm = session.query(LearnedVendorMap).filter_by(merchant_normalized="uber trip").first()
+    assert lm.occurrence_count >= 2
+
+
 def test_confirm_resolves_an_inferred_yellow_row(session):
     from app.transactions_api import ConfirmBody, confirm_transaction, override_transaction
     from app.transactions_api import OverrideBody

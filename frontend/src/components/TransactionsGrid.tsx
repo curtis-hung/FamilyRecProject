@@ -350,6 +350,24 @@ export function TransactionsGrid({ active = true }: { active?: boolean }) {
     }
   }
 
+  // Accept the current inferred tags on one axis for all selected rows (the bulk
+  // "Confirm category" / "Confirm cost center"). Per-axis on purpose so, e.g.,
+  // confirming the category of many Uber rides doesn't lock their cost centers.
+  async function confirmBulk(axes: { category?: boolean; cost_center?: boolean }) {
+    setError(null);
+    setNotice(null);
+    try {
+      const res = await api.confirmBulk(selectedIds, axes);
+      gridRef.current?.api.deselectAll();
+      setSelectedIds([]);
+      await loadRows();
+      const which = axes.category ? "category" : "cost center";
+      setNotice(`Confirmed the ${which} on ${res.updated} row(s).`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    }
+  }
+
   return (
     <div className="grid-workspace">
       <FlagDock counts={counts} view={view} onView={setView} />
@@ -472,6 +490,7 @@ export function TransactionsGrid({ active = true }: { active?: boolean }) {
           categories={categories}
           costCenters={costCenters}
           onApply={applyBulk}
+          onConfirm={confirmBulk}
           rulePattern={rulePattern}
           onClear={() => {
             gridRef.current?.api.deselectAll();
@@ -551,6 +570,7 @@ function BulkToolbar({
   categories,
   costCenters,
   onApply,
+  onConfirm,
   rulePattern,
   onClear,
 }: {
@@ -558,6 +578,7 @@ function BulkToolbar({
   categories: Category[];
   costCenters: CostCenter[];
   onApply: (patch: { category_id?: number; cost_center_id?: number }, saveAsRule: boolean) => void;
+  onConfirm: (axes: { category?: boolean; cost_center?: boolean }) => void;
   rulePattern: string | null;
   onClear: () => void;
 }) {
@@ -623,6 +644,17 @@ function BulkToolbar({
       <button disabled={!canApply} onClick={apply}>
         Apply to {count}
       </button>
+      <span className="bulk-confirm-group">
+        <span className="bulk-confirm-label" title="Accept the current (inferred) tags as correct — turns them green — without re-picking. The two axes are kept separate.">
+          Confirm current:
+        </span>
+        <button className="ghost" onClick={() => onConfirm({ category: true })}>
+          ✓ Category
+        </button>
+        <button className="ghost" onClick={() => onConfirm({ cost_center: true })}>
+          ✓ Cost center
+        </button>
+      </span>
       <button className="ghost" onClick={onClear}>
         Clear
       </button>

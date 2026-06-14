@@ -337,6 +337,55 @@ button:disabled {
 input.loc-state {
   text-transform: uppercase;
 }
+
+/* Settings → AI panel + Why-panel AI block (slice 1A.9). */
+.settings-block {
+  margin-top: 18px;
+  padding-top: 14px;
+  border-top: 1px solid var(--border);
+}
+.settings-block input[type="password"],
+.settings-block select {
+  font: inherit;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: #0c0e13;
+  color: var(--text);
+}
+.bulk-confirm-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding-left: 10px;
+  margin-left: 2px;
+  border-left: 1px solid var(--border);
+}
+.bulk-confirm-label {
+  color: var(--muted);
+  font-size: 12px;
+}
+.why-ai {
+  margin-top: 16px;
+}
+.why-ai-payload {
+  margin-top: 8px;
+}
+.why-ai-payload summary {
+  cursor: pointer;
+  color: var(--muted);
+  font-size: 12px;
+}
+.why-ai-payload pre {
+  background: #0c0e13;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 8px;
+  font-size: 11px;
+  overflow-x: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
 .ghost {
   background: transparent;
   border: 1px solid var(--border);
