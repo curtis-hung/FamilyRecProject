@@ -151,14 +151,16 @@ export function TransactionsGrid({ active = true }: { active?: boolean }) {
   );
 
   const loadRows = useCallback(async () => {
-    const [list, fc, dk] = await Promise.all([
+    // Rows + counts are the critical grid payload. The dock is secondary, so it
+    // gets its own request with its own catch — a dock error (e.g. an older
+    // backend without /api/dock) must never blank the grid.
+    const [list, fc] = await Promise.all([
       api.listTransactions({ flag: view, limit: 1000, ...filters }),
       api.flagCounts(filters),
-      api.getDock(),
     ]);
     setRows(list.rows);
     setCounts(fc);
-    setDock(dk);
+    api.getDock().then(setDock).catch(() => setDock(null));
   }, [view, filters]);
 
   // Load + refresh whenever the grid is the active tab. The grid stays mounted
