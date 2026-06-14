@@ -15,6 +15,7 @@ import {
   api,
   centsToDollars,
   dollarsToCents,
+  formatCents,
   type Account,
   type Category,
   type CostCenter,
@@ -24,6 +25,7 @@ import {
   type Rule,
   type RuleInput,
   type RuleKind,
+  type RulePreview,
   type VendorMode,
 } from "../api";
 
@@ -500,10 +502,33 @@ function RuleForm({
   );
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  const [preview, setPreview] = useState<RulePreview | null>(null);
 
   // At least one axis must be set; name + vendor pattern are always required.
   const valid = Boolean(name.trim() && vendorPattern.trim() && (categoryId || costCenterId));
   const selectedCc = costCenters.find((c) => c.id === Number(costCenterId));
+
+  // Live "test against the last 50 transactions" (§5.2): debounced so typing
+  // doesn't spam the backend. Shows how many recent rows the pattern would catch.
+  useEffect(() => {
+    if (!vendorPattern.trim()) {
+      setPreview(null);
+      return;
+    }
+    const handle = setTimeout(() => {
+      api
+        .previewRule({
+          vendor_mode: vendorMode,
+          vendor_pattern: vendorPattern.trim(),
+          amount_min_cents: amountMin ? dollarsToCents(amountMin) : null,
+          amount_max_cents: amountMax ? dollarsToCents(amountMax) : null,
+          account_ids: accountIds,
+        })
+        .then(setPreview)
+        .catch(() => setPreview(null));
+    }, 400);
+    return () => clearTimeout(handle);
+  }, [vendorMode, vendorPattern, amountMin, amountMax, accountIds]);
 
   function toggleAccount(id: number) {
     setAccountIds((ids) => (ids.includes(id) ? ids.filter((x) => x !== id) : [...ids, id]));
@@ -643,6 +668,31 @@ function RuleForm({
                   </label>
                 ))}
               </div>
+            </div>
+          )}
+          {vendorPattern.trim() !== "" && (
+            <div className="rule-preview">
+              {preview == null ? (
+                <span className="muted">Testing against recent transactions…</span>
+              ) : preview.error ? (
+                <span className="rule-preview-err">{preview.error}</span>
+              ) : (
+                <>
+                  <span className={preview.matched > 0 ? "rule-preview-hit" : "muted"}>
+                    Matches <strong>{preview.matched}</strong> of the last {preview.checked} transactions
+                  </span>
+                  {preview.samples.length > 0 && (
+                    <ul className="rule-preview-samples">
+                      {preview.samples.map((smp) => (
+                        <li key={smp.id}>
+                          <span className="muted">{smp.posted_date}</span> {smp.merchant ?? "—"}{" "}
+                          <span className="muted">{formatCents(smp.amount_cents)}</span>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </>
+              )}
             </div>
           )}
         </fieldset>

@@ -222,6 +222,12 @@ def _matches(rule: CategorizationObject, facts: TxnFacts) -> bool:
     )
 
 
+def matches(rule: CategorizationObject, facts: TxnFacts) -> bool:
+    """Public alias for the rule-match predicate — used by the rule-preview API
+    ("test against the last 50 transactions", §5.2)."""
+    return _matches(rule, facts)
+
+
 def _amount_span(rule: CategorizationObject) -> float:
     """Narrowness of the amount window; a rule with no range is the widest."""
     if rule.amount_min_cents is None and rule.amount_max_cents is None:

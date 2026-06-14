@@ -4,7 +4,7 @@ Updated at the end of every working session.
 
 ## Phase
 
-Phase 1A — slices **1A.1–1A.9 committed** (1A.9 = `3ae44c7`). 89/89 pytest green, `tsc` + `vite build` clean. **The categorization cascade is now complete for Phase 1A:** category axis = recurring → one-off → learned map → **Claude API** → sentinel; entity axis = recurring → one-off → geography → card default → **Claude API** → sentinel. Remaining Phase 1A slices: **1A.10** (flag dock + snooze + stale-rule queue) and **1A.11** (per-entity dashboards).
+Phase 1A — slices **1A.1–1A.9 committed** (1A.9 = `3ae44c7`); **slice 1A.10 (flag dock build-out) built this session, not yet committed.** 101/101 pytest green, `tsc` + `vite build` clean. The categorization cascade is complete (recurring → one-off → learned/geography → card default → Claude API → sentinel on both axes). **One Phase 1A slice remains: 1A.11 (per-entity dashboards).**
 
 ## What's done
 
@@ -130,16 +130,25 @@ Phase 1A — slices **1A.1–1A.9 committed** (1A.9 = `3ae44c7`). 89/89 pytest g
 - **Packaging fix for `make setup`**: newer setuptools refused the flat backend layout ("Multiple top-level packages discovered: app + migrations"). Added `[tool.setuptools.packages.find] include = ["app*"]` to `backend/pyproject.toml` so only `app` (and subpackages) is the importable package — `migrations/` is Alembic's path-loaded script dir, never imported. `make setup` now builds the editable install cleanly and installs `anthropic` (0.109.1 verified; `messages.parse` present).
 - **Bulk "Ask AI"** (2026-06-14, trainer-requested after live AI tested working): the grid's selection toolbar gained a **🤖 Ask AI** button → `POST /api/transactions/classify-bulk {ids}`. Classifies the selected rows with `force=false`, so only rows still missing a category or cost center are sent (already-categorized and manual rows are skipped, never re-billed); the classifier is built once and the cached system prompt is reused across the batch. Result toast: "AI categorized X; Y already done; Z failed." Workflow for "run AI on everything that needs it": filter to red → select-all (filtered) → Ask AI. The per-row Why-panel "Ask AI" (force=true, re-asks one row) stays. 91/91 pytest (added bulk-classify: only-touches-unresolved, 400-without-key).
 
+### Slice 1A.10 — Flag dock build-out (built, not yet committed)
+- **Coverage-aware overdue detection** (`app/dock.py`): a recurring bill is flagged overdue only when it has appeared before, one period past its last sighting is covered by imported data, and no matching charge landed in that window — so un-imported months never false-alarm. Cadence from `frequency` (custom skipped), projected via `add_months`; "matching charge" = a transaction tagged by that rule. `today` injectable for tests.
+- **Snooze** (`dock_snoozes` table, migration 0008): per dock entry (`recurring:<rule_id>`), 1wk/1mo, auto-reactivates on expiry.
+- **Expandable dock** (`FlagDock` in `TransactionsGrid.tsx`): count chips + Review/All presets (kept) + an "⚠️ N overdue" toggle revealing overdue bills (snooze/unsnooze) and a per-entity red/yellow breakdown; clicking an entity filters the grid to that cost center (new `cost_center_id` on the list + flag-counts endpoints) with a clearable chip. 60s refresh timer.
+- **Dock API** (`/api/dock`, `dock_api.py`): GET dock, snooze, unsnooze. Registered in `main.py`.
+- **Rule "test against last 50"** (`POST /api/rules/preview`): dry-runs the match grammar (reuses `categorizer.matches`) against recent transactions → matched count + samples; the rule form shows it live (debounced).
+- **Stale-categorization queue dropped** (decision logged): kept the current one-click auto-apply on rule save (preserves manual edits already), skipped §3.6's queue. **Supersedes** §3.6 for Phase 1A.
+- **Verified**: 101/101 pytest (added `test_dock.py`: coverage-aware overdue, snooze + expiry, expected-card coverage, custom-skipped, never-seen, entity grouping, rule preview match + invalid-regex), `tsc` + `vite build` clean. **Not yet** clicked through in a browser.
+
 ## What's in progress
 
-Nothing uncommitted — 1A.9 is committed (`3ae44c7`). **Still to exercise by hand:** the AI fallback hasn't been run against a live key yet. To do the DoD click-through: `make dev` (both servers), unlock, Settings → AI → paste a real Anthropic key, then a novel-merchant transaction → `claude_api` (or click "Ask AI"), with the Why panel showing the scrubbed payload.
+Slice 1A.10 is **built but not committed**. Next: commit, then click through the dock in a browser. (Also still pending from 1A.9: the AI fallback hasn't been exercised against a live key — Settings → AI → key → Ask AI.)
 
 ## What's next
 
-**Slice 1A.10 — Flag dock fully populated + snooze + re-categorize-on-rule-edit queue.** Per `docs/architecture.md` §9A / §3.6 / §7:
-- Flag dock gains recurring-expectation entries (overdue detection) + snooze per entry.
-- Re-categorize-on-rule-edit "stale categorization" review queue wired into the dock.
-- "Test against last 50 transactions" preview in the rule editor.
+**Commit 1A.10**, then **Slice 1A.11 — Per-entity dashboards** (the last Phase 1A slice). Per `docs/architecture.md` §5.4:
+- Per-entity dashboard view for personal + business cost centers.
+- Personal: stacked-bar spend by category (30/90/365 days).
+- Business: running negative tally since `reconciliation_start_date` + 90-day cumulative sparkline.
 
 ### Deferred (carry forward)
 - **Server-side AG Grid row model** for >5k rows — the list endpoint already paginates; the grid loads up to 1000 client-side. Swap in the infinite/server row model when real volume warrants.
@@ -164,7 +173,7 @@ These are non-blocking and live in `docs/architecture.md` §14:
 ## Notes for next session
 
 - The migration runner runs on every `/unlock`. If a future migration needs irreversible behavior, gate it explicitly — the current Alembic config has no protection against multiple unlocks running migrations in sequence (it's a no-op once applied).
-- **Migrations run to 0007**: `0003` accounts.sort_order, `0004` categorization_objects (rules), `0005` rule axes nullable, `0006` learned_vendor_map, `0007` secrets. A fresh DB applies 0001→0007 on first unlock. (1A.8 added no migration — `geography_rules` was already in `0001` with matching columns; it only started populating `transactions.location_city`/`location_state`.)
+- **Migrations run to 0008**: `0003` accounts.sort_order, `0004` categorization_objects (rules), `0005` rule axes nullable, `0006` learned_vendor_map, `0007` secrets, `0008` dock_snoozes. A fresh DB applies 0001→0008 on first unlock. (1A.8 added no migration — `geography_rules` was already in `0001` with matching columns; it only started populating `transactions.location_city`/`location_state`.)
 - **`make setup` must be re-run for 1A.9** — `anthropic` is now a backend dependency. The app boots without it (lazy import → AI disabled), but live AI needs the SDK installed.
 - **Cascade ordering (as built through 1A.9)**: category axis = recurring → one-off → learned vendor map → **Claude API** → sentinel. Entity axis = recurring → one-off → **geography** → **card default** → **Claude API** → sentinel. The rules/learned/geography/card-default part is `categorizer.categorize(facts, rules, learned_map, sentinels, geo_rules)` (pure, no network); the Claude layer is a **separate post-step** (`claude_classify.ClaudeClassifier.classify_txn`) that only fills axes still on a sentinel, so the pure cascade stays network-free and `_recategorize_one` ("Re-run rules") never calls the API. Claude fires at ingest only behind the `claude_auto_classify` toggle, and per-row via `POST /api/transactions/{id}/classify`.
 - **Confirming a category teaches + propagates**: `transactions_api._learn_vendor_category` upserts the map (keyed by `categorizer.merchant_key`, lowercased/collapsed); `_propagate_learning` then re-applies the cascade to other non-manual rows with the same merchant (matched via `lower(transactions.merchant)`). Same-merchant matching assumes `merchant` is already whitespace-collapsed (it is, from `best_effort_merchant`).

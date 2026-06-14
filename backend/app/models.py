@@ -406,6 +406,22 @@ class Secret(Base):
     )
 
 
+# ─── Flag-dock snoozes (slice 1A.10) ───────────────────────────────────────────
+
+
+class DockSnooze(Base):
+    """A snoozed flag-dock entry, hidden until `snoozed_until`. Keyed by a stable
+    entry key (e.g. `recurring:<rule_id>`)."""
+
+    __tablename__ = "dock_snoozes"
+
+    entry_key: Mapped[str] = mapped_column(String, primary_key=True)
+    snoozed_until: Mapped[date] = mapped_column(Date, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime, nullable=False, server_default=func.current_timestamp()
+    )
+
+
 # Secret keys + the model setting key (slice 1A.9).
 SECRET_ANTHROPIC_API_KEY = "anthropic_api_key"
 SETTING_CLAUDE_MODEL = "claude_model"

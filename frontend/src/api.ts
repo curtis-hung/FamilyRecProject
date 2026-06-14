@@ -312,6 +312,45 @@ export interface SetupStatus {
   reconciliation_start_date: string | null; // ISO date
 }
 
+// Flag dock (slice 1A.10).
+export interface OverdueItem {
+  rule_id: number;
+  name: string;
+  frequency: string;
+  expected_date: string;
+  last_seen: string;
+  days_overdue: number;
+  entry_key: string;
+  is_snoozed: boolean;
+  snoozed_until: string | null;
+}
+export interface DockEntityGroup {
+  cost_center_id: number;
+  name: string;
+  kind: "personal" | "business";
+  red: number;
+  yellow: number;
+}
+export interface DockData {
+  overdue: OverdueItem[];
+  overdue_active: number;
+  entity_groups: DockEntityGroup[];
+}
+
+export interface RulePreviewInput {
+  vendor_mode: VendorMode;
+  vendor_pattern: string;
+  amount_min_cents?: number | null;
+  amount_max_cents?: number | null;
+  account_ids?: number[];
+}
+export interface RulePreview {
+  checked: number;
+  matched: number;
+  samples: { id: number; merchant: string | null; posted_date: string; amount_cents: number }[];
+  error: string | null;
+}
+
 // AI / Claude settings (slice 1A.9).
 export interface AiModelOption {
   id: string;
@@ -492,7 +531,9 @@ export const api = {
   getTransaction: (id: number) => getJson<TransactionDetail>(`/api/transactions/${id}`),
   confirmTransaction: (id: number, axes?: { category?: boolean; cost_center?: boolean }) =>
     sendJson<OverrideResult>("POST", `/api/transactions/${id}/confirm`, axes ?? {}),
-  flagCounts: (filters: { account_id?: number; date_from?: string; date_to?: string } = {}) => {
+  flagCounts: (
+    filters: { account_id?: number; cost_center_id?: number; date_from?: string; date_to?: string } = {},
+  ) => {
     const qs = new URLSearchParams();
     for (const [k, v] of Object.entries(filters)) {
       if (v !== undefined && v !== null && v !== "") qs.set(k, String(v));
@@ -543,6 +584,15 @@ export const api = {
   clearApiKey: () => sendJson<AiSettings>("DELETE", "/api/ai/key", {}),
   patchAiSettings: (patch: { model?: string; auto_classify?: boolean }) =>
     sendJson<AiSettings>("PUT", "/api/ai/settings", patch),
+
+  getDock: () => getJson<DockData>("/api/dock"),
+  snoozeDock: (entryKey: string, until: string) =>
+    sendJson<DockData>("POST", "/api/dock/snooze", { entry_key: entryKey, until }),
+  unsnoozeDock: (entryKey: string) =>
+    sendJson<DockData>("DELETE", `/api/dock/snooze/${encodeURIComponent(entryKey)}`, {}),
+
+  previewRule: (body: RulePreviewInput) =>
+    sendJson<RulePreview>("POST", "/api/rules/preview", body),
 
   listGeoRules: () => getJson<GeoRule[]>("/api/geography-rules"),
   createGeoRule: (body: GeoRuleInput) =>

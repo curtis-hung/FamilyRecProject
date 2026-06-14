@@ -208,6 +208,7 @@ class FlagCounts(BaseModel):
 @router.get("/flag-counts", response_model=FlagCounts)
 def flag_counts(
     account_id: Optional[int] = None,
+    cost_center_id: Optional[int] = None,
     date_from: Optional[date] = None,
     date_to: Optional[date] = None,
     s: Session = Depends(get_session),
@@ -215,6 +216,8 @@ def flag_counts(
     q = s.query(Transaction.category_flag, Transaction.entity_flag, func.count(Transaction.id))
     if account_id is not None:
         q = q.filter(Transaction.account_id == account_id)
+    if cost_center_id is not None:
+        q = q.filter(Transaction.cost_center_id == cost_center_id)
     if date_from is not None:
         q = q.filter(Transaction.posted_date >= date_from)
     if date_to is not None:

@@ -28,6 +28,7 @@ import {
   type Account,
   type Category,
   type CostCenter,
+  type DockData,
   type FlagColor,
   type FlagCounts,
   type FlagView,
@@ -120,6 +121,9 @@ export function TransactionsGrid({ active = true }: { active?: boolean }) {
   const [error, setError] = useState<string | null>(null);
   const [whyId, setWhyId] = useState<number | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const [dock, setDock] = useState<DockData | null>(null);
+  const [dockOpen, setDockOpen] = useState(false);
+  const [costCenterFilter, setCostCenterFilter] = useState<number | null>(null);
   const gridRef = useRef<AgGridReact<Transaction>>(null);
   const gridContext = useMemo(() => ({ onWhy: (id: number) => setWhyId(id) }), []);
 
@@ -139,19 +143,22 @@ export function TransactionsGrid({ active = true }: { active?: boolean }) {
   const filters = useMemo(
     () => ({
       account_id: accountFilter === "all" ? undefined : accountFilter,
+      cost_center_id: costCenterFilter ?? undefined,
       date_from: dateFrom || undefined,
       date_to: dateTo || undefined,
     }),
-    [accountFilter, dateFrom, dateTo],
+    [accountFilter, costCenterFilter, dateFrom, dateTo],
   );
 
   const loadRows = useCallback(async () => {
-    const [list, fc] = await Promise.all([
+    const [list, fc, dk] = await Promise.all([
       api.listTransactions({ flag: view, limit: 1000, ...filters }),
       api.flagCounts(filters),
+      api.getDock(),
     ]);
     setRows(list.rows);
     setCounts(fc);
+    setDock(dk);
   }, [view, filters]);
 
   // Load + refresh whenever the grid is the active tab. The grid stays mounted
@@ -176,6 +183,38 @@ export function TransactionsGrid({ active = true }: { active?: boolean }) {
   useEffect(() => {
     if (active) loadRows().catch((e: Error) => setError(e.message));
   }, [active, loadRows]);
+
+  // The dock refreshes on a 60s client-side timer (§7.3) — overdue bills and
+  // counts can change as time passes without a user action.
+  useEffect(() => {
+    if (!active) return;
+    const id = window.setInterval(() => {
+      api.getDock().then(setDock).catch(() => {});
+      api.flagCounts(filters).then(setCounts).catch(() => {});
+    }, 60_000);
+    return () => window.clearInterval(id);
+  }, [active, filters]);
+
+  async function snoozeDock(entryKey: string, days: number) {
+    const until = new Date(Date.now() + days * 86_400_000).toISOString().slice(0, 10);
+    try {
+      setDock(await api.snoozeDock(entryKey, until));
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    }
+  }
+  async function unsnoozeDock(entryKey: string) {
+    try {
+      setDock(await api.unsnoozeDock(entryKey));
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    }
+  }
+  function pickEntity(costCenterId: number) {
+    setCostCenterFilter(costCenterId);
+    if (view === "green") setView("review");
+    setDockOpen(false);
+  }
 
   function applyDatePreset(kind: "30d" | "mtd" | "ytd") {
     const today = new Date();
@@ -398,7 +437,21 @@ export function TransactionsGrid({ active = true }: { active?: boolean }) {
 
   return (
     <div className="grid-workspace">
-      <FlagDock counts={counts} view={view} onView={setView} />
+      <FlagDock
+        counts={counts}
+        view={view}
+        onView={setView}
+        dock={dock}
+        open={dockOpen}
+        onToggle={() => setDockOpen((o) => !o)}
+        onSnooze={snoozeDock}
+        onUnsnooze={unsnoozeDock}
+        onPickEntity={pickEntity}
+        activeEntityName={
+          costCenterFilter == null ? null : costCenters.find((c) => c.id === costCenterFilter)?.name ?? null
+        }
+        onClearEntity={() => setCostCenterFilter(null)}
+      />
 
       <div className="account-tabs">
         <button
@@ -554,40 +607,128 @@ function FlagDock({
   counts,
   view,
   onView,
+  dock,
+  open,
+  onToggle,
+  onSnooze,
+  onUnsnooze,
+  onPickEntity,
+  activeEntityName,
+  onClearEntity,
 }: {
   counts: FlagCounts | null;
   view: FlagView;
   onView: (v: FlagView) => void;
+  dock: DockData | null;
+  open: boolean;
+  onToggle: () => void;
+  onSnooze: (entryKey: string, days: number) => void;
+  onUnsnooze: (entryKey: string) => void;
+  onPickEntity: (costCenterId: number) => void;
+  activeEntityName: string | null;
+  onClearEntity: () => void;
 }) {
   const countFor = (k: "red" | "yellow" | "green") => (counts ? counts[k] : "–");
+  const overdueActive = dock?.overdue_active ?? 0;
+  const hasDetail = (dock?.overdue.length ?? 0) > 0 || (dock?.entity_groups.length ?? 0) > 0;
   return (
-    <div className="flag-dock">
-      <span className="flag-dock-label">Flags</span>
-      {(["red", "yellow", "green"] as const).map((k) => (
+    <div className="flag-dock-wrap">
+      <div className="flag-dock">
+        <span className="flag-dock-label">Flags</span>
+        {(["red", "yellow", "green"] as const).map((k) => (
+          <button
+            key={k}
+            className={`dock-count ${k}${view === k ? " active" : ""}`}
+            title={FLAG_TIP[k]}
+            onClick={() => onView(k)}
+          >
+            <span className={`flag-pill flag-${k}`} /> {countFor(k)} {k}
+          </button>
+        ))}
+        <span className="dock-divider" />
         <button
-          key={k}
-          className={`dock-count ${k}${view === k ? " active" : ""}`}
-          title={FLAG_TIP[k]}
-          onClick={() => onView(k)}
+          className={`preset${view === "review" ? " active" : ""}`}
+          title="Your daily queue: everything that's yellow or red."
+          onClick={() => onView("review")}
         >
-          <span className={`flag-pill flag-${k}`} /> {countFor(k)} {k}
+          Review
         </button>
-      ))}
-      <span className="dock-divider" />
-      <button
-        className={`preset${view === "review" ? " active" : ""}`}
-        title="Your daily queue: everything that's yellow or red."
-        onClick={() => onView("review")}
-      >
-        Review
-      </button>
-      <button
-        className={`preset${view === "all" ? " active" : ""}`}
-        title="Every transaction, regardless of flag."
-        onClick={() => onView("all")}
-      >
-        All
-      </button>
+        <button
+          className={`preset${view === "all" ? " active" : ""}`}
+          title="Every transaction, regardless of flag."
+          onClick={() => onView("all")}
+        >
+          All
+        </button>
+        <span className="dock-divider" />
+        <button
+          className={`dock-toggle${overdueActive > 0 ? " has-overdue" : ""}`}
+          onClick={onToggle}
+          title="Overdue recurring bills and per-entity flag groups"
+          disabled={!hasDetail}
+        >
+          {overdueActive > 0 ? `⚠️ ${overdueActive} overdue` : "Details"} {hasDetail ? (open ? "▴" : "▾") : ""}
+        </button>
+        {activeEntityName && (
+          <button className="dock-entity-chip" onClick={onClearEntity} title="Clear entity filter">
+            {activeEntityName} ✕
+          </button>
+        )}
+      </div>
+
+      {open && hasDetail && dock && (
+        <div className="flag-dock-panel">
+          {dock.overdue.length > 0 && (
+            <div className="dock-section">
+              <h4>Overdue recurring bills</h4>
+              {dock.overdue.map((o) => (
+                <div key={o.entry_key} className={`dock-overdue${o.is_snoozed ? " snoozed" : ""}`}>
+                  <span className="dock-overdue-name">⚠️ {o.name}</span>
+                  <span className="muted">
+                    expected ~{o.expected_date}, last seen {o.last_seen}
+                  </span>
+                  {o.is_snoozed ? (
+                    <span className="dock-snooze-actions">
+                      <span className="muted">snoozed until {o.snoozed_until}</span>
+                      <button className="ghost" onClick={() => onUnsnooze(o.entry_key)}>
+                        Unsnooze
+                      </button>
+                    </span>
+                  ) : (
+                    <span className="dock-snooze-actions">
+                      <button className="ghost" onClick={() => onSnooze(o.entry_key, 7)}>
+                        Snooze 1wk
+                      </button>
+                      <button className="ghost" onClick={() => onSnooze(o.entry_key, 30)}>
+                        1mo
+                      </button>
+                    </span>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
+          {dock.entity_groups.length > 0 && (
+            <div className="dock-section">
+              <h4>Needs attention by entity</h4>
+              <div className="dock-entity-grid">
+                {dock.entity_groups.map((g) => (
+                  <button
+                    key={g.cost_center_id}
+                    className="dock-entity"
+                    onClick={() => onPickEntity(g.cost_center_id)}
+                    title={`Filter the grid to ${g.name}`}
+                  >
+                    <span className="dock-entity-name">{g.name}</span>
+                    {g.red > 0 && <span className="dock-mini red">{g.red} red</span>}
+                    {g.yellow > 0 && <span className="dock-mini yellow">{g.yellow} yellow</span>}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+        </div>
+      )}
     </div>
   );
 }

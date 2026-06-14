@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import json
 import re
+from datetime import date
 from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Response
@@ -20,6 +21,7 @@ from pydantic import BaseModel, Field, model_validator
 from sqlalchemy import func
 from sqlalchemy.orm import Session
 
+from app import categorizer
 from app.db import get_session
 from app.models import Account, CategorizationObject, Category, CostCenter, Transaction
 
@@ -197,6 +199,86 @@ def list_rules(kind: Optional[str] = None, s: Session = Depends(get_session)) ->
     counts = _match_counts(s)
     rules = q.order_by(CategorizationObject.kind, CategorizationObject.name).all()
     return [_serialize(s, r, counts) for r in rules]
+
+
+# ─── Rule preview ("test against the last 50 transactions", §5.2) ──────────────
+
+
+class RulePreviewBody(BaseModel):
+    vendor_mode: str = Field(pattern="^(substring|regex|exact)$")
+    vendor_pattern: str = ""
+    amount_min_cents: Optional[int] = Field(default=None, ge=0)
+    amount_max_cents: Optional[int] = Field(default=None, ge=0)
+    account_ids: list[int] = Field(default_factory=list)
+    limit: int = Field(default=50, ge=1, le=200)
+
+
+class RulePreviewSample(BaseModel):
+    id: int
+    merchant: Optional[str] = None
+    posted_date: date
+    amount_cents: int
+
+
+class RulePreviewResult(BaseModel):
+    checked: int
+    matched: int
+    samples: list[RulePreviewSample] = Field(default_factory=list)
+    error: Optional[str] = None
+
+
+@router.post("/preview", response_model=RulePreviewResult)
+def preview_rule(body: RulePreviewBody, s: Session = Depends(get_session)) -> RulePreviewResult:
+    """Dry-run a rule's match grammar against the most recent transactions, so the
+    operator sees how many it would catch before saving. Matches nothing if the
+    pattern is empty or (in regex mode) doesn't compile."""
+    if not body.vendor_pattern.strip():
+        return RulePreviewResult(checked=0, matched=0, error="Enter a vendor pattern to test.")
+    if body.vendor_mode == "regex":
+        try:
+            re.compile(body.vendor_pattern)
+        except re.error as e:
+            return RulePreviewResult(checked=0, matched=0, error=f"Invalid regex: {e}")
+
+    transient = CategorizationObject(
+        kind="one_off_rule",
+        name="preview",
+        vendor_mode=body.vendor_mode,
+        vendor_pattern=body.vendor_pattern,
+        amount_min_cents=body.amount_min_cents,
+        amount_max_cents=body.amount_max_cents,
+        account_ids=json.dumps(body.account_ids) if body.account_ids else None,
+    )
+    recent = (
+        s.query(Transaction)
+        .order_by(Transaction.posted_date.desc(), Transaction.id.desc())
+        .limit(body.limit)
+        .all()
+    )
+    matched = [
+        t
+        for t in recent
+        if categorizer.matches(
+            transient,
+            categorizer.TxnFacts(
+                merchant=t.merchant,
+                description_raw=t.description_raw,
+                description_normalized=t.description_normalized,
+                amount_cents=t.amount_cents,
+                account_id=t.account_id,
+            ),
+        )
+    ]
+    return RulePreviewResult(
+        checked=len(recent),
+        matched=len(matched),
+        samples=[
+            RulePreviewSample(
+                id=t.id, merchant=t.merchant, posted_date=t.posted_date, amount_cents=t.amount_cents
+            )
+            for t in matched[:8]
+        ],
+    )
 
 
 @router.post("", response_model=RuleOut, status_code=201)

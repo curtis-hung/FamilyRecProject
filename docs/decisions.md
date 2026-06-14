@@ -4,6 +4,24 @@ Running log of meaningful decisions and their reasoning. Newest entries at the t
 
 ---
 
+## 2026-06-14 — Slice 1A.10: flag dock (overdue bills + snooze + rule preview); stale-queue dropped
+
+**Decisions (two scoping calls made with the trainer up front):**
+
+- **Overdue detection is coverage-aware, anchored on the bill's own history.** A recurring expectation is flagged overdue only when: (1) it has appeared before (a never-seen expectation can't be late), (2) one period past its last sighting is *covered by imported data* (so a month you simply haven't uploaded never raises a false alarm — the trainer's explicit choice), and (3) no matching charge landed in that window. Cadence comes from `frequency` (monthly/quarterly/annual; `custom` is skipped — no defined cadence), projected from the last match via `add_months`. Coverage = `max(source_files.coverage_end)` for the expectation's expected card (or all cards if none pinned). "Matching charge" = a transaction tagged by that rule (`categorizer_ref_id`/`entity_ref_id`), which is free since the cascade already stamps the ref. (Internal coverage gaps aren't checked in v1 — only that data reaches through the window; precise gap-awareness is a later refinement.) Lives in `app/dock.py`, `today` injectable for tests.
+
+- **Stale-categorization queue (§3.6) was dropped; auto-apply stays.** §3.6 wanted rule edits to stop applying automatically and instead pool affected rows in a "stale" review queue. We kept the current one-click behavior (rule create/edit immediately re-applies to non-manual rows; manual edits are never touched) and did **not** build the stale queue. Reasoning: the §3.6 queue exists to prevent silently overwriting *reviewed* data, but our re-apply already preserves every `manual_user` axis, so the data it would protect is exactly the data we already protect — the queue's value is largely already delivered, and it's the most complex, most workflow-disruptive part of the slice. We spent the slice on higher-value dock work instead. This **supersedes** §3.6's "do not auto-recategorize on edit" for Phase 1A. (If an audit trail of "which rule version tagged this" is wanted later, revisit.)
+
+- **Snooze is per dock entry, stored in a `dock_snoozes` table** (migration 0008), keyed by a stable `entry_key` (`recurring:<rule_id>`). Snoozed overdue entries are returned but marked `is_snoozed` (UI mutes them with an Unsnooze); an expired snooze auto-reactivates. Snooze offers 1 week / 1 month in the UI (open question #6's full "1d/1wk/1mo/pick-date" menu is deferred — these two cover the common cases).
+
+- **The dock became an expandable surface** (§7.2): the always-visible strip keeps the red/yellow/green count chips + Review/All presets and adds an "⚠️ N overdue" toggle; expanding shows overdue bills (with snooze) and a per-entity red/yellow breakdown. Clicking an entity filters the grid to that cost center (new `cost_center_id` param on the list **and** flag-counts endpoints) with a clearable chip. Refreshes on a 60s client-side timer (§7.3).
+
+- **Rule editor "test against the last 50"** (§5.2): `POST /api/rules/preview` dry-runs a rule's match grammar (reusing `categorizer.matches`) against the most recent N transactions and returns matched count + samples; the rule form shows it live (debounced). No persistence — pure preview.
+
+**Reasoning:** The headline value of this slice is catching a bill that *stopped showing up* — and doing it without crying wolf about data you haven't imported, which is why overdue detection is coverage-aware and history-anchored rather than calendar-vs-today. Dropping the stale queue is a deliberate, reasoned deviation: our manual-edit preservation already delivers its core guarantee, so building it would be high-cost, low-marginal-value churn that also disrupts the trainer's one-click apply.
+
+---
+
 ## 2026-06-13 — Slice 1A.9: Claude API fallback (both cascades)
 
 **Decisions (the slice was scoped "full" with the trainer; three setup choices made up front):**
