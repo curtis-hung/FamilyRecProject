@@ -4,7 +4,7 @@ Updated at the end of every working session.
 
 ## Phase
 
-Phase 1A — slices **1A.1–1A.8 committed** (1A.8 = `ed598a0`); **slice 1A.9 (Claude API fallback) built this session, not yet committed.** 88/88 pytest green, `tsc` + `vite build` clean. **The categorization cascade is now complete for Phase 1A:** category axis = recurring → one-off → learned map → **Claude API** → sentinel; entity axis = recurring → one-off → geography → card default → **Claude API** → sentinel.
+Phase 1A — slices **1A.1–1A.9 committed** (1A.9 = `3ae44c7`). 89/89 pytest green, `tsc` + `vite build` clean. **The categorization cascade is now complete for Phase 1A:** category axis = recurring → one-off → learned map → **Claude API** → sentinel; entity axis = recurring → one-off → geography → card default → **Claude API** → sentinel. Remaining Phase 1A slices: **1A.10** (flag dock + snooze + stale-rule queue) and **1A.11** (per-entity dashboards).
 
 ## What's done
 
@@ -114,7 +114,7 @@ Phase 1A — slices **1A.1–1A.8 committed** (1A.8 = `ed598a0`); **slice 1A.9 (
 - **Rules UI** (`RulesPanel.tsx`): the **Location-based** card is enabled and opens a new geography form (city + variants textarea + state + optional category condition + priority); a **"Location rules"** section lists them with edit/delete. The Why panel shows the parsed 📍 location.
 - **Verified**: 70/70 pytest (added `test_location.py` + `test_geography.py`: variant match, state guard, geography-beats-card-default, one-off-beats-geography, category-override, ingest DoD for BROOKLYN NY / NEW YORK NY → home person, backfill-on-recategorize, API normalize/validate/delete-detaches), `tsc` + `vite build` clean. **Not yet** clicked through in a browser — that's the trainer's DoD step.
 
-### Slice 1A.9 — Claude API fallback (built, not yet committed)
+### Slice 1A.9 — Claude API fallback (committed, `3ae44c7`)
 - **Secrets store**: `secrets` table (migration 0007) + `Secret` model; the Anthropic key lives encrypted-at-rest in the DB (decision logged; refines the architecture's separate-file wording). Key value never returned by the API.
 - **Scrubbing utility** (`app/scrub.py` + `test_scrub.py`): the single chokepoint enforcing the house-rules payload contract — strips card last4 masks, long digit runs, family-member names, and account identifiers; emits only the permitted fields. The entity payload never names a person (only `personal` + anonymized `Building-N`).
 - **Claude classifier** (`app/claude_classify.py`): the last layer of both cascades. Network isolated behind a `Transport` (`AnthropicTransport` = real `messages.parse` with a Pydantic schema + cached system prompt; tests inject a `FakeTransport`). SDK imported lazily; `build_classifier` returns None when no key / SDK missing; any call error abstains to sentinel. Flags by confidence. New categories → `is_active=false`, `proposed_by='claude_api'`. Logs scrubbed request+response to a `claude_api` `transaction_event`.
@@ -131,11 +131,11 @@ Phase 1A — slices **1A.1–1A.8 committed** (1A.8 = `ed598a0`); **slice 1A.9 (
 
 ## What's in progress
 
-Slice 1A.9 is **built but not committed**. Next session: commit, then `make setup` (installs `anthropic`), enter a real key in Settings, and click through the DoD (a novel-merchant transaction → `claude_api`, the Why panel showing the scrubbed payload).
+Nothing uncommitted — 1A.9 is committed (`3ae44c7`). **Still to exercise by hand:** the AI fallback hasn't been run against a live key yet. To do the DoD click-through: `make dev` (both servers), unlock, Settings → AI → paste a real Anthropic key, then a novel-merchant transaction → `claude_api` (or click "Ask AI"), with the Why panel showing the scrubbed payload.
 
 ## What's next
 
-**Commit 1A.9**, then **Slice 1A.10 — Flag dock fully populated + snooze + re-categorize-on-rule-edit queue.** Per `docs/architecture.md` §9A / §3.6 / §7:
+**Slice 1A.10 — Flag dock fully populated + snooze + re-categorize-on-rule-edit queue.** Per `docs/architecture.md` §9A / §3.6 / §7:
 - Flag dock gains recurring-expectation entries (overdue detection) + snooze per entry.
 - Re-categorize-on-rule-edit "stale categorization" review queue wired into the dock.
 - "Test against last 50 transactions" preview in the rule editor.
