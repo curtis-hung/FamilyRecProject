@@ -4,7 +4,7 @@ Updated at the end of every working session.
 
 ## Phase
 
-Phase 1A — slices **1A.1–1A.9 committed** (1A.9 = `3ae44c7`); **slice 1A.10 (flag dock build-out) built this session, not yet committed.** 101/101 pytest green, `tsc` + `vite build` clean. The categorization cascade is complete (recurring → one-off → learned/geography → card default → Claude API → sentinel on both axes). **One Phase 1A slice remains: 1A.11 (per-entity dashboards).**
+Phase 1A — slices **1A.1–1A.10 committed** (1A.10 = `dad63ec`). 101/101 pytest green, `tsc` + `vite build` clean. The categorization cascade is complete (recurring → one-off → learned/geography → card default → Claude API → sentinel on both axes). **One Phase 1A slice remains: 1A.11 (per-entity dashboards).**
 
 ## What's done
 
@@ -130,7 +130,7 @@ Phase 1A — slices **1A.1–1A.9 committed** (1A.9 = `3ae44c7`); **slice 1A.10 
 - **Packaging fix for `make setup`**: newer setuptools refused the flat backend layout ("Multiple top-level packages discovered: app + migrations"). Added `[tool.setuptools.packages.find] include = ["app*"]` to `backend/pyproject.toml` so only `app` (and subpackages) is the importable package — `migrations/` is Alembic's path-loaded script dir, never imported. `make setup` now builds the editable install cleanly and installs `anthropic` (0.109.1 verified; `messages.parse` present).
 - **Bulk "Ask AI"** (2026-06-14, trainer-requested after live AI tested working): the grid's selection toolbar gained a **🤖 Ask AI** button → `POST /api/transactions/classify-bulk {ids}`. Classifies the selected rows with `force=false`, so only rows still missing a category or cost center are sent (already-categorized and manual rows are skipped, never re-billed); the classifier is built once and the cached system prompt is reused across the batch. Result toast: "AI categorized X; Y already done; Z failed." Workflow for "run AI on everything that needs it": filter to red → select-all (filtered) → Ask AI. The per-row Why-panel "Ask AI" (force=true, re-asks one row) stays. 91/91 pytest (added bulk-classify: only-touches-unresolved, 400-without-key).
 
-### Slice 1A.10 — Flag dock build-out (built, not yet committed)
+### Slice 1A.10 — Flag dock build-out (committed, `dad63ec`)
 - **Coverage-aware overdue detection** (`app/dock.py`): a recurring bill is flagged overdue only when it has appeared before, one period past its last sighting is covered by imported data, and no matching charge landed in that window — so un-imported months never false-alarm. Cadence from `frequency` (custom skipped), projected via `add_months`; "matching charge" = a transaction tagged by that rule. `today` injectable for tests.
 - **Snooze** (`dock_snoozes` table, migration 0008): per dock entry (`recurring:<rule_id>`), 1wk/1mo, auto-reactivates on expiry.
 - **Expandable dock** (`FlagDock` in `TransactionsGrid.tsx`): count chips + Review/All presets (kept) + an "⚠️ N overdue" toggle revealing overdue bills (snooze/unsnooze) and a per-entity red/yellow breakdown; clicking an entity filters the grid to that cost center (new `cost_center_id` on the list + flag-counts endpoints) with a clearable chip. 60s refresh timer.
@@ -141,11 +141,11 @@ Phase 1A — slices **1A.1–1A.9 committed** (1A.9 = `3ae44c7`); **slice 1A.10 
 
 ## What's in progress
 
-Slice 1A.10 is **built but not committed**. Next: commit, then click through the dock in a browser. (Also still pending from 1A.9: the AI fallback hasn't been exercised against a live key — Settings → AI → key → Ask AI.)
+Nothing uncommitted — 1A.10 is committed (`dad63ec`). **Still to exercise by hand:** click through the dock in a browser (overdue alerts need a recurring rule with real history + coverage), and the 1A.9 AI fallback against a live key (Settings → AI → key → Ask AI).
 
 ## What's next
 
-**Commit 1A.10**, then **Slice 1A.11 — Per-entity dashboards** (the last Phase 1A slice). Per `docs/architecture.md` §5.4:
+**Slice 1A.11 — Per-entity dashboards** (the last Phase 1A slice). Per `docs/architecture.md` §5.4:
 - Per-entity dashboard view for personal + business cost centers.
 - Personal: stacked-bar spend by category (30/90/365 days).
 - Business: running negative tally since `reconciliation_start_date` + 90-day cumulative sparkline.
