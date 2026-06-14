@@ -531,6 +531,12 @@ export const api = {
 
   classifyTransaction: (id: number) =>
     sendJson<TransactionDetail>("POST", `/api/transactions/${id}/classify`, {}),
+  classifyBulk: (ids: number[]) =>
+    sendJson<{ classified: number; skipped: number; errored: number }>(
+      "POST",
+      "/api/transactions/classify-bulk",
+      { ids },
+    ),
 
   getAiSettings: () => getJson<AiSettings>("/api/ai/settings"),
   setApiKey: (apiKey: string) => sendJson<AiSettings>("PUT", "/api/ai/key", { api_key: apiKey }),

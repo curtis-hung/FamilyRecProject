@@ -211,6 +211,49 @@ def test_payload_scrubs_cardholder_name(session):
     assert "curtis" not in blob
 
 
+def test_classify_bulk_only_touches_unresolved(session, monkeypatch):
+    import app.claude_classify as cc
+    from app.transactions_api import BulkClassifyBody, classify_bulk
+
+    t1 = _sentinel_txn(session, dedupe_key="b1")
+    t2 = _sentinel_txn(session, dedupe_key="b2")
+    # already resolved by hand → bulk AI must skip it (no re-billing)
+    t3 = _sentinel_txn(
+        session,
+        dedupe_key="b3",
+        categorizer_source="manual_user",
+        category_id=_cat(session, "groceries"),
+        category_flag="green",
+        entity_source="manual_user",
+        cost_center_id=_cc(session, "curtis"),
+        entity_flag="green",
+    )
+
+    clf = _classifier(
+        session,
+        category=CategoryDecision(category="Groceries", is_new_category=False, confidence=0.95, reasoning="x"),
+        entity=EntityDecision(cost_center="personal", confidence=0.8, reasoning="y"),
+    )
+    monkeypatch.setattr(cc, "get_api_key", lambda s: "sk-ant-test")
+    monkeypatch.setattr(cc, "build_classifier", lambda s: clf)
+
+    res = classify_bulk(BulkClassifyBody(ids=[t1.id, t2.id, t3.id]), session)
+    assert res.classified == 2  # the two sentinel rows
+    assert res.skipped == 1  # the manual row, untouched
+    assert res.errored == 0
+
+
+def test_classify_bulk_400_without_key(session):
+    from fastapi import HTTPException
+
+    from app.transactions_api import BulkClassifyBody, classify_bulk
+
+    t = _sentinel_txn(session)
+    with pytest.raises(HTTPException) as e:
+        classify_bulk(BulkClassifyBody(ids=[t.id]), session)
+    assert e.value.status_code == 400
+
+
 def test_build_classifier_none_without_key(session):
     assert build_classifier(session) is None
 

@@ -368,6 +368,34 @@ export function TransactionsGrid({ active = true }: { active?: boolean }) {
     }
   }
 
+  // Bulk "Ask AI": send the selected rows to Claude, but only the ones still
+  // missing a category or cost center (force=false server-side), so already-done
+  // and manual rows aren't re-billed.
+  async function askAiBulk() {
+    if (
+      !window.confirm(
+        `Ask the AI to categorize the selected ${selectedIds.length} transaction(s)?\n\n` +
+          "Only rows still missing a category or cost center are sent — already-categorized and " +
+          "manually-set rows are skipped. This makes paid Anthropic API calls and may take a moment.",
+      )
+    )
+      return;
+    setError(null);
+    setNotice("Asking the AI… this can take a moment for many rows.");
+    try {
+      const res = await api.classifyBulk(selectedIds);
+      gridRef.current?.api.deselectAll();
+      setSelectedIds([]);
+      await loadRows();
+      setNotice(
+        `AI categorized ${res.classified} row(s); ${res.skipped} already done; ${res.errored} failed.`,
+      );
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+      setNotice(null);
+    }
+  }
+
   return (
     <div className="grid-workspace">
       <FlagDock counts={counts} view={view} onView={setView} />
@@ -491,6 +519,7 @@ export function TransactionsGrid({ active = true }: { active?: boolean }) {
           costCenters={costCenters}
           onApply={applyBulk}
           onConfirm={confirmBulk}
+          onAskAi={askAiBulk}
           rulePattern={rulePattern}
           onClear={() => {
             gridRef.current?.api.deselectAll();
@@ -571,6 +600,7 @@ function BulkToolbar({
   costCenters,
   onApply,
   onConfirm,
+  onAskAi,
   rulePattern,
   onClear,
 }: {
@@ -579,6 +609,7 @@ function BulkToolbar({
   costCenters: CostCenter[];
   onApply: (patch: { category_id?: number; cost_center_id?: number }, saveAsRule: boolean) => void;
   onConfirm: (axes: { category?: boolean; cost_center?: boolean }) => void;
+  onAskAi: () => void;
   rulePattern: string | null;
   onClear: () => void;
 }) {
@@ -655,6 +686,13 @@ function BulkToolbar({
           ✓ Cost center
         </button>
       </span>
+      <button
+        className="ghost"
+        onClick={onAskAi}
+        title="Send the selected rows still missing a category or cost center to the AI. Already-done and manual rows are skipped."
+      >
+        🤖 Ask AI
+      </button>
       <button className="ghost" onClick={onClear}>
         Clear
       </button>

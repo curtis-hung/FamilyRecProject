@@ -675,6 +675,55 @@ def confirm_bulk(body: BulkConfirmBody, s: Session = Depends(get_session)) -> Bu
     return BulkResult(updated=updated)
 
 
+class BulkClassifyBody(BaseModel):
+    ids: list[int]
+
+    @model_validator(mode="after")
+    def _has_ids(self) -> "BulkClassifyBody":
+        if not self.ids:
+            raise ValueError("ids must be non-empty")
+        return self
+
+
+class BulkClassifyResult(BaseModel):
+    classified: int  # rows the AI filled an axis on
+    skipped: int  # rows already fully resolved (or manual) — no call needed
+    errored: int  # rows where an AI call was attempted but returned nothing
+
+
+@router.post("/classify-bulk", response_model=BulkClassifyResult)
+def classify_bulk(body: BulkClassifyBody, s: Session = Depends(get_session)) -> BulkClassifyResult:
+    """Run the AI fallback over many selected rows at once (the grid's bulk "Ask
+    AI"). Cost-smart: uses force=False, so it only calls the API for rows that
+    still have a sentinel category and/or cost center — rows already categorized
+    (or set manually) are skipped, not re-billed. The classifier (key, context,
+    cached system prompt) is built once and reused across the batch."""
+    from app import claude_classify
+
+    if claude_classify.get_api_key(s) is None:
+        raise HTTPException(
+            status_code=400, detail="Add an Anthropic API key in Settings → AI to use AI categorization."
+        )
+    classifier = claude_classify.build_classifier(s)
+    if classifier is None:
+        raise HTTPException(
+            status_code=400,
+            detail="Couldn't start the AI client. Install it with `make setup`, then restart the backend.",
+        )
+    txns = s.query(Transaction).filter(Transaction.id.in_(body.ids)).all()
+    classified = skipped = errored = 0
+    for t in txns:
+        outcome = classifier.classify_txn(s, t, force=False)
+        if outcome.changed:
+            classified += 1
+        elif outcome.errored:
+            errored += 1
+        else:
+            skipped += 1
+    s.flush()
+    return BulkClassifyResult(classified=classified, skipped=skipped, errored=errored)
+
+
 @router.post("/bulk", response_model=BulkResult)
 def bulk_override(body: BulkOverrideBody, s: Session = Depends(get_session)) -> BulkResult:
     _validate_targets(s, body.category_id, body.cost_center_id)
