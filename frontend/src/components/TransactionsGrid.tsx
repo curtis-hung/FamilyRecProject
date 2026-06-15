@@ -93,6 +93,26 @@ function commonMerchantPattern(merchants: string[]): string | null {
   return clean.length >= 3 ? clean : null;
 }
 
+// Collapse to one row per merchant (matching the backend's merchant key:
+// lowercased, whitespace-collapsed). Rows with no merchant can't be deduped, so
+// each is kept. Used by the "Unique merchants" view so you can Ask AI once per
+// merchant instead of once per transaction.
+function dedupeByMerchant(rows: Transaction[]): Transaction[] {
+  const seen = new Set<string>();
+  const out: Transaction[] = [];
+  for (const r of rows) {
+    const key = (r.merchant ?? "").trim().toLowerCase().replace(/\s+/g, " ");
+    if (!key) {
+      out.push(r);
+      continue;
+    }
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(r);
+  }
+  return out;
+}
+
 function WhyCell(params: ICellRendererParams<Transaction>) {
   const onWhy = (params.context as { onWhy?: (id: number) => void })?.onWhy;
   return (
@@ -118,6 +138,7 @@ export function TransactionsGrid({ active = true }: { active?: boolean }) {
   const [dateTo, setDateTo] = useState("");
   const [selectedIds, setSelectedIds] = useState<number[]>([]);
   const [search, setSearch] = useState("");
+  const [uniqueMerchants, setUniqueMerchants] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [whyId, setWhyId] = useState<number | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -126,6 +147,12 @@ export function TransactionsGrid({ active = true }: { active?: boolean }) {
   const [costCenterFilter, setCostCenterFilter] = useState<number | null>(null);
   const gridRef = useRef<AgGridReact<Transaction>>(null);
   const gridContext = useMemo(() => ({ onWhy: (id: number) => setWhyId(id) }), []);
+
+  // Rows actually shown in the grid — optionally collapsed to one per merchant.
+  const displayRows = useMemo(
+    () => (uniqueMerchants && rows ? dedupeByMerchant(rows) : rows ?? []),
+    [uniqueMerchants, rows],
+  );
 
   // The shared merchant pattern across the current selection (for "save as rule").
   const rulePattern = useMemo(() => {
@@ -512,8 +539,15 @@ export function TransactionsGrid({ active = true }: { active?: boolean }) {
           value={search}
           onChange={(e) => setSearch(e.target.value)}
         />
+        <button
+          className={uniqueMerchants ? "preset active" : "preset"}
+          onClick={() => setUniqueMerchants((u) => !u)}
+          title="Show one row per merchant. Handy for asking the AI once per merchant, then confirming the category to fill the duplicates."
+        >
+          Unique merchants
+        </button>
         <span className="muted">
-          {rows ? `${rows.length} shown` : "…"}
+          {rows ? `${displayRows.length} shown${uniqueMerchants ? " (unique)" : ""}` : "…"}
           {counts ? ` · ${counts.total} total` : ""}
         </span>
         <button className="ghost" onClick={() => loadRows().catch(() => {})}>
@@ -542,7 +576,7 @@ export function TransactionsGrid({ active = true }: { active?: boolean }) {
           <AgGridReact<Transaction>
             ref={gridRef}
             theme={gridTheme}
-            rowData={rows ?? []}
+            rowData={displayRows}
             columnDefs={columnDefs}
             defaultColDef={defaultColDef}
             getRowId={(p) => String(p.data.id)}
