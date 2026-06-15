@@ -410,14 +410,15 @@ export function TransactionsGrid({ active = true }: { active?: boolean }) {
   }
 
   // Bulk "Ask AI": send the selected rows to Claude, but only the ones still
-  // missing a category or cost center (force=false server-side), so already-done
-  // and manual rows aren't re-billed.
+  // selected rows (force=true server-side, like the per-row "Ask AI"): it
+  // re-classifies every non-manual axis, so yellow/inferred rows are included —
+  // only rows you set manually are left untouched.
   async function askAiBulk() {
     if (
       !window.confirm(
         `Ask the AI to categorize the selected ${selectedIds.length} transaction(s)?\n\n` +
-          "Only rows still missing a category or cost center are sent — already-categorized and " +
-          "manually-set rows are skipped. This makes paid Anthropic API calls and may take a moment.",
+          "It sends each selected row (except ones you've set manually) for a category and " +
+          "personal/business guess. This makes paid Anthropic API calls and may take a moment.",
       )
     )
       return;
@@ -429,7 +430,7 @@ export function TransactionsGrid({ active = true }: { active?: boolean }) {
       setSelectedIds([]);
       await loadRows();
       setNotice(
-        `AI categorized ${res.classified} row(s); ${res.skipped} already done; ${res.errored} failed.`,
+        `AI categorized ${res.classified} row(s); ${res.skipped} kept (manual); ${res.errored} failed.`,
       );
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -832,7 +833,7 @@ function BulkToolbar({
       <button
         className="ghost"
         onClick={onAskAi}
-        title="Send the selected rows still missing a category or cost center to the AI. Already-done and manual rows are skipped."
+        title="Send the selected rows to the AI for a category + personal/business guess. Re-classifies even already-tagged rows; only your manual edits are left untouched."
       >
         🤖 Ask AI
       </button>

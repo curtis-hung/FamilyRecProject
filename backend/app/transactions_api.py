@@ -689,18 +689,20 @@ class BulkClassifyBody(BaseModel):
 
 
 class BulkClassifyResult(BaseModel):
-    classified: int  # rows the AI filled an axis on
-    skipped: int  # rows already fully resolved (or manual) — no call needed
+    classified: int  # rows the AI filled/updated an axis on
+    skipped: int  # rows left untouched (every axis was a manual edit)
     errored: int  # rows where an AI call was attempted but returned nothing
 
 
 @router.post("/classify-bulk", response_model=BulkClassifyResult)
 def classify_bulk(body: BulkClassifyBody, s: Session = Depends(get_session)) -> BulkClassifyResult:
-    """Run the AI fallback over many selected rows at once (the grid's bulk "Ask
-    AI"). Cost-smart: uses force=False, so it only calls the API for rows that
-    still have a sentinel category and/or cost center — rows already categorized
-    (or set manually) are skipped, not re-billed. The classifier (key, context,
-    cached system prompt) is built once and reused across the batch."""
+    """Run the AI fallback over the selected rows (the grid's bulk "Ask AI").
+    Uses **force=True** — same as the per-row "Ask AI" — so it (re)classifies
+    every non-manual axis of the selected rows, not just sentinels. The operator
+    deliberately chose this selection, so we respect that intent rather than
+    silently skipping yellow/inferred rows; manual edits are still never touched.
+    Cost is bounded by the selection size (and the UI's confirm). The classifier
+    (key, context, cached system prompt) is built once and reused across the batch."""
     from app import claude_classify
 
     if claude_classify.get_api_key(s) is None:
@@ -716,7 +718,7 @@ def classify_bulk(body: BulkClassifyBody, s: Session = Depends(get_session)) -> 
     txns = s.query(Transaction).filter(Transaction.id.in_(body.ids)).all()
     classified = skipped = errored = 0
     for t in txns:
-        outcome = classifier.classify_txn(s, t, force=False)
+        outcome = classifier.classify_txn(s, t, force=True)
         if outcome.changed:
             classified += 1
         elif outcome.errored:

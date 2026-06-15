@@ -211,13 +211,24 @@ def test_payload_scrubs_cardholder_name(session):
     assert "curtis" not in blob
 
 
-def test_classify_bulk_only_touches_unresolved(session, monkeypatch):
+def test_classify_bulk_reclassifies_non_manual_skips_manual(session, monkeypatch):
     import app.claude_classify as cc
     from app.transactions_api import BulkClassifyBody, classify_bulk
 
-    t1 = _sentinel_txn(session, dedupe_key="b1")
-    t2 = _sentinel_txn(session, dedupe_key="b2")
-    # already resolved by hand → bulk AI must skip it (no re-billing)
+    t1 = _sentinel_txn(session, dedupe_key="b1")  # red sentinel
+    # a yellow/inferred row (non-manual, non-sentinel) — the operator selected it
+    # and asked AI, so force=True must re-classify it, not skip it.
+    t2 = _sentinel_txn(
+        session,
+        dedupe_key="b2",
+        categorizer_source="learned_vendor_map",
+        category_id=_cat(session, "groceries"),
+        category_flag="yellow",
+        entity_source="card_default",
+        cost_center_id=_cc(session, "curtis"),
+        entity_flag="yellow",
+    )
+    # set by hand → must be left untouched
     t3 = _sentinel_txn(
         session,
         dedupe_key="b3",
@@ -238,9 +249,10 @@ def test_classify_bulk_only_touches_unresolved(session, monkeypatch):
     monkeypatch.setattr(cc, "build_classifier", lambda s: clf)
 
     res = classify_bulk(BulkClassifyBody(ids=[t1.id, t2.id, t3.id]), session)
-    assert res.classified == 2  # the two sentinel rows
-    assert res.skipped == 1  # the manual row, untouched
+    assert res.classified == 2  # the sentinel row AND the yellow inferred row
+    assert res.skipped == 1  # the fully-manual row, untouched
     assert res.errored == 0
+    assert session.get(Transaction, t3.id).categorizer_source == "manual_user"  # preserved
 
 
 def test_classify_bulk_400_without_key(session):
