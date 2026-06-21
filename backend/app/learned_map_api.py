@@ -10,7 +10,7 @@ to that merchant's existing (non-manual) transactions immediately.
 from __future__ import annotations
 
 from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from sqlalchemy import func
 from sqlalchemy.orm import Session
 
@@ -61,12 +61,38 @@ def _serialize(m: LearnedVendorMap, cat_name: str, count: int) -> LearnedMapOut:
     )
 
 
+class ReorderBody(BaseModel):
+    ids: list[int] = Field(min_length=1)
+
+
 @router.get("", response_model=list[LearnedMapOut])
 def list_learned(s: Session = Depends(get_session)) -> list[LearnedMapOut]:
     counts = _tag_counts(s)
     cats = {c.id: c.name for c in s.query(Category).all()}
-    rows = s.query(LearnedVendorMap).order_by(LearnedVendorMap.merchant_normalized).all()
+    rows = (
+        s.query(LearnedVendorMap)
+        .order_by(LearnedVendorMap.sort_order, LearnedVendorMap.id)
+        .all()
+    )
     return [_serialize(m, cats.get(m.category_id, "?"), counts.get(m.id, 0)) for m in rows]
+
+
+@router.put("/reorder", response_model=list[LearnedMapOut])
+def reorder_learned(body: ReorderBody, s: Session = Depends(get_session)) -> list[LearnedMapOut]:
+    """Bulk-assign the display `sort_order` from the supplied ordered ids. Cosmetic
+    only — learned entries match by exact merchant, so order never affects tagging."""
+    entries = {
+        m.id: m for m in s.query(LearnedVendorMap).filter(LearnedVendorMap.id.in_(body.ids)).all()
+    }
+    missing = [i for i in body.ids if i not in entries]
+    if missing:
+        raise HTTPException(status_code=404, detail=f"Unknown learned ids: {missing}")
+    position = 10
+    for eid in body.ids:
+        entries[eid].sort_order = position
+        position += 10
+    s.flush()
+    return list_learned(s)
 
 
 @router.patch("/{entry_id}", response_model=LearnedMapOut)

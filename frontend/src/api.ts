@@ -555,6 +555,11 @@ export const api = {
   listRules: (kind?: RuleKind) =>
     getJson<Rule[]>(`/api/rules${kind ? `?kind=${kind}` : ""}`),
   createRule: (body: RuleInput) => sendJson<Rule>("POST", "/api/rules", body),
+  reorderRules: (ids: number[]) => sendJson<Rule[]>("PUT", "/api/rules/reorder", { ids }),
+  reorderGeoRules: (ids: number[]) =>
+    sendJson<GeoRule[]>("PUT", "/api/geography-rules/reorder", { ids }),
+  reorderLearnedMap: (ids: number[]) =>
+    sendJson<LearnedMapEntry[]>("PUT", "/api/learned-map/reorder", { ids }),
   patchRule: (id: number, patch: RuleInput) =>
     sendJson<Rule>("PATCH", `/api/rules/${id}`, patch),
   deleteRule: async (id: number) => {

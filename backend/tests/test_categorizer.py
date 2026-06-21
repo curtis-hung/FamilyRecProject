@@ -313,6 +313,20 @@ def test_confirming_one_propagates_to_other_same_merchant_rows(session):
     assert first.categorizer_source == "manual_user" and first.category_flag == "green"
 
 
+def test_reorder_rules_sets_display_order(session):
+    from app.rules_api import ReorderBody, list_rules, reorder_rules
+
+    a = add_rule(session, name="A", vendor_pattern="a", category_id=_cat(session, "groceries"))
+    b = add_rule(session, name="B", vendor_pattern="b", category_id=_cat(session, "groceries"))
+    c = add_rule(session, name="C", vendor_pattern="c", category_id=_cat(session, "groceries"))
+    # Default display order is by id (a, b, c). Reorder to c, a, b.
+    out = reorder_rules(ReorderBody(ids=[c.id, a.id, b.id]), session)
+    assert [r.id for r in out] == [c.id, a.id, b.id]
+    assert [r.id for r in list_rules(None, session)] == [c.id, a.id, b.id]
+    # Reordering is display-only — it must not touch matching precedence (priority).
+    assert all(s.priority == 0 for s in (session.get(type(a), a.id),))
+
+
 def test_bulk_confirm_category_only_is_independent_of_cost_center(session):
     # The Uber case: same category, but the cost center may differ per ride.
     # "Confirm category" across the batch must lock the category (and learn it)

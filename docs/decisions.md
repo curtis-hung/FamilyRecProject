@@ -4,6 +4,14 @@ Running log of meaningful decisions and their reasoning. Newest entries at the t
 
 ---
 
+## 2026-06-21 — Rules tab: search + reorder is cosmetic (display-only)
+
+**Decision (trainer's choice):** The Rules tab's three lists ("Your rules", "Location rules", "Learned from your confirmations") each get a **per-section search box** and **drag-to-reorder**. Reorder is **display-only** — it sets a new `sort_order` column (migration 0009) on `categorization_objects` / `geography_rules` / `learned_vendor_map` via `PUT …/reorder` endpoints, and the lists render in `(sort_order, id)` order. It does **not** affect matching: rule precedence is still specificity → priority (unchanged), and learned entries still match by exact merchant. Drag is **paused while a section's search filter is active**, because reordering a filtered subset can't express a stable order for the rows you can't see.
+
+**Reasoning:** The trainer wanted to organize and find entries as the lists grow, not change matching behavior. The alternative — mapping drag to the rule `priority` field — would have made the order *partly* functional (priority is only a low-precedence tiebreak after amount-range and account-specificity), which is more confusing than useful, and has no meaning at all for the learned map (matched by merchant key). A uniform cosmetic order across all three lists is simpler to reason about and lets the learned list be reordered too. The small cost is one additive migration. Reuses the existing `SortableList` primitive + the categories/accounts reorder pattern, so it's consistent with the rest of the app.
+
+---
+
 ## 2026-06-14 — Slice 1A.10: flag dock (overdue bills + snooze + rule preview); stale-queue dropped
 
 **Decisions (two scoping calls made with the trainer up front):**

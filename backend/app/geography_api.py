@@ -173,15 +173,33 @@ def _serialize(s: Session, r: GeographyRule, counts: dict[int, int]) -> GeoRuleO
 # ─── Endpoints ────────────────────────────────────────────────────────────────
 
 
+class ReorderBody(BaseModel):
+    ids: list[int] = Field(min_length=1)
+
+
 @router.get("", response_model=list[GeoRuleOut])
 def list_geography_rules(s: Session = Depends(get_session)) -> list[GeoRuleOut]:
     counts = _match_counts(s)
-    rules = (
-        s.query(GeographyRule)
-        .order_by(GeographyRule.priority.desc(), GeographyRule.id)
-        .all()
-    )
+    rules = s.query(GeographyRule).order_by(GeographyRule.sort_order, GeographyRule.id).all()
     return [_serialize(s, r, counts) for r in rules]
+
+
+@router.put("/reorder", response_model=list[GeoRuleOut])
+def reorder_geography_rules(body: ReorderBody, s: Session = Depends(get_session)) -> list[GeoRuleOut]:
+    """Bulk-assign the display `sort_order` from the supplied ordered ids. Cosmetic
+    only — geography precedence is still most-specific/priority, not list order."""
+    rules = {r.id: r for r in s.query(GeographyRule).filter(GeographyRule.id.in_(body.ids)).all()}
+    missing = [i for i in body.ids if i not in rules]
+    if missing:
+        raise HTTPException(status_code=404, detail=f"Unknown location-rule ids: {missing}")
+    position = 10
+    for rid in body.ids:
+        rules[rid].sort_order = position
+        position += 10
+    s.flush()
+    counts = _match_counts(s)
+    ordered = s.query(GeographyRule).order_by(GeographyRule.sort_order, GeographyRule.id).all()
+    return [_serialize(s, r, counts) for r in ordered]
 
 
 @router.post("", response_model=GeoRuleOut, status_code=201)

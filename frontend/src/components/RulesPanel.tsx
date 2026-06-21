@@ -10,7 +10,8 @@
 // Every edit goes through its API; "Re-run rules" re-applies the cascade to all
 // transactions (manual edits are preserved server-side).
 
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
+import { DragHandle, type DragProps, SortableList, SortableRow } from "./common/SortableList";
 import {
   api,
   centsToDollars,
@@ -51,6 +52,39 @@ export function RulesPanel({ active = true }: { active?: boolean }) {
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [rulesSearch, setRulesSearch] = useState("");
+  const [geoSearch, setGeoSearch] = useState("");
+  const [learnedSearch, setLearnedSearch] = useState("");
+
+  // Per-section client-side search. When a search is active, drag-reorder is
+  // paused for that section (reordering a filtered subset would scramble the
+  // saved order of the rows you can't see).
+  const rulesFiltered = useMemo(() => {
+    const q = rulesSearch.trim().toLowerCase();
+    const all = rules ?? [];
+    if (!q) return all;
+    return all.filter((r) =>
+      [r.name, KIND_LABEL[r.kind], r.category_name, r.cost_center_name, r.vendor_pattern].some(
+        (f) => (f ?? "").toLowerCase().includes(q),
+      ),
+    );
+  }, [rules, rulesSearch]);
+  const geoFiltered = useMemo(() => {
+    const q = geoSearch.trim().toLowerCase();
+    if (!q) return geoRules;
+    return geoRules.filter((g) =>
+      [g.name, g.match_city, g.match_state, g.match_category_name, g.cost_center_name, ...g.match_city_variants].some(
+        (f) => (f ?? "").toLowerCase().includes(q),
+      ),
+    );
+  }, [geoRules, geoSearch]);
+  const learnedFiltered = useMemo(() => {
+    const q = learnedSearch.trim().toLowerCase();
+    if (!q) return learned;
+    return learned.filter((l) =>
+      [l.merchant_normalized, l.category_name].some((f) => (f ?? "").toLowerCase().includes(q)),
+    );
+  }, [learned, learnedSearch]);
 
   async function reloadRules() {
     const [rs, gs, lm] = await Promise.all([
@@ -156,6 +190,126 @@ export function RulesPanel({ active = true }: { active?: boolean }) {
     }
   }
 
+  async function handleReorderRules(newIds: number[]) {
+    if (!rules) return;
+    const prev = rules;
+    const byId = new Map(rules.map((r) => [r.id, r]));
+    setRules(newIds.map((id) => byId.get(id)!));
+    try {
+      setRules(await api.reorderRules(newIds));
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+      setRules(prev);
+    }
+  }
+  async function handleReorderGeo(newIds: number[]) {
+    const prev = geoRules;
+    const byId = new Map(geoRules.map((g) => [g.id, g]));
+    setGeoRules(newIds.map((id) => byId.get(id)!));
+    try {
+      setGeoRules(await api.reorderGeoRules(newIds));
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+      setGeoRules(prev);
+    }
+  }
+  async function handleReorderLearned(newIds: number[]) {
+    const prev = learned;
+    const byId = new Map(learned.map((l) => [l.id, l]));
+    setLearned(newIds.map((id) => byId.get(id)!));
+    try {
+      setLearned(await api.reorderLearnedMap(newIds));
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+      setLearned(prev);
+    }
+  }
+
+  // Row renderers, shared by the drag and search branches of each section.
+  const dragCell = (drag?: DragProps) => (
+    <td className="drag-cell">
+      {drag ? (
+        <DragHandle {...drag.handleProps} />
+      ) : (
+        <span className="drag-ph" aria-hidden>
+          ⋮⋮
+        </span>
+      )}
+    </td>
+  );
+  const ruleTr = (r: Rule, drag?: DragProps) => (
+    <tr key={r.id} ref={drag?.setNodeRef} style={drag?.style} className={!r.is_active ? "inactive" : undefined}>
+      {dragCell(drag)}
+      <td>{r.name}</td>
+      <td>
+        <span className="badge">{KIND_LABEL[r.kind]}</span>
+      </td>
+      <td>{r.category_name ?? "—"}</td>
+      <td>{r.cost_center_name ?? "—"}</td>
+      <td className="muted">
+        {r.vendor_mode}: <code>{r.vendor_pattern}</code>
+      </td>
+      <td>{r.match_count}</td>
+      <td className="status">{r.is_active ? "Active" : "Inactive"}</td>
+      <td className="actions">
+        <button className="ghost" onClick={() => setScreen({ name: "form", kind: r.kind, rule: r })}>
+          Edit
+        </button>
+        <button className="ghost danger" onClick={() => remove(r)}>
+          Delete
+        </button>
+      </td>
+    </tr>
+  );
+  const geoTr = (g: GeoRule, drag?: DragProps) => (
+    <tr key={g.id} ref={drag?.setNodeRef} style={drag?.style} className={!g.is_active ? "inactive" : undefined}>
+      {dragCell(drag)}
+      <td>{g.name ?? "—"}</td>
+      <td className="muted">
+        {[g.match_city, g.match_state].filter(Boolean).join(", ") || "—"}
+        {g.match_city_variants.length > 0 && <span className="muted"> (+{g.match_city_variants.length})</span>}
+      </td>
+      <td>{g.match_category_name ?? "any"}</td>
+      <td>{g.cost_center_name ?? "—"}</td>
+      <td>{g.priority}</td>
+      <td>{g.match_count}</td>
+      <td className="status">{g.is_active ? "Active" : "Inactive"}</td>
+      <td className="actions">
+        <button className="ghost" onClick={() => setScreen({ name: "geoform", rule: g })}>
+          Edit
+        </button>
+        <button className="ghost danger" onClick={() => removeGeo(g)}>
+          Delete
+        </button>
+      </td>
+    </tr>
+  );
+  const learnedTr = (l: LearnedMapEntry, drag?: DragProps) => (
+    <tr key={l.id} ref={drag?.setNodeRef} style={drag?.style}>
+      {dragCell(drag)}
+      <td>{l.merchant_normalized}</td>
+      <td>
+        <select value={l.category_id} onChange={(e) => editLearned(l.id, Number(e.target.value))}>
+          {categories.map((c) => (
+            <option key={c.id} value={c.id}>
+              {c.name}
+            </option>
+          ))}
+        </select>
+      </td>
+      <td>
+        <span className={`flag-pill flag-${l.flag}`} /> {l.flag === "green" ? "Confident" : "Tentative"}
+      </td>
+      <td>{l.occurrence_count}×</td>
+      <td>{l.match_count}</td>
+      <td className="actions">
+        <button className="ghost danger" onClick={() => forgetLearned(l)}>
+          Forget
+        </button>
+      </td>
+    </tr>
+  );
+
   if (rules === null) {
     return (
       <div className="panel">
@@ -250,13 +404,26 @@ export function RulesPanel({ active = true }: { active?: boolean }) {
       )}
       {error && <div className="panel-error">{error}</div>}
 
-      <h3 className="rules-subhead">Your rules</h3>
+      <div className="rules-section-head">
+        <h3 className="rules-subhead">Your rules</h3>
+        {rules.length > 0 && (
+          <input
+            className="rules-search"
+            placeholder="Search rules…"
+            value={rulesSearch}
+            onChange={(e) => setRulesSearch(e.target.value)}
+          />
+        )}
+      </div>
       {rules.length === 0 ? (
         <p className="muted">No rules yet. Click “+ New rule” to create one.</p>
+      ) : rulesFiltered.length === 0 ? (
+        <p className="muted">No rules match “{rulesSearch}”.</p>
       ) : (
         <table className="ctable">
           <thead>
             <tr>
+              <th className="drag-col"></th>
               <th>Name</th>
               <th>Kind</th>
               <th>Category</th>
@@ -268,38 +435,33 @@ export function RulesPanel({ active = true }: { active?: boolean }) {
             </tr>
           </thead>
           <tbody>
-            {rules.map((r) => (
-              <tr key={r.id} className={!r.is_active ? "inactive" : undefined}>
-                <td>{r.name}</td>
-                <td>
-                  <span className="badge">{KIND_LABEL[r.kind]}</span>
-                </td>
-                <td>{r.category_name ?? "—"}</td>
-                <td>{r.cost_center_name ?? "—"}</td>
-                <td className="muted">
-                  {r.vendor_mode}: <code>{r.vendor_pattern}</code>
-                </td>
-                <td>{r.match_count}</td>
-                <td className="status">{r.is_active ? "Active" : "Inactive"}</td>
-                <td className="actions">
-                  <button
-                    className="ghost"
-                    onClick={() => setScreen({ name: "form", kind: r.kind, rule: r })}
-                  >
-                    Edit
-                  </button>
-                  <button className="ghost danger" onClick={() => remove(r)}>
-                    Delete
-                  </button>
-                </td>
-              </tr>
-            ))}
+            {rulesSearch.trim() ? (
+              rulesFiltered.map((r) => ruleTr(r))
+            ) : (
+              <SortableList ids={rulesFiltered.map((r) => r.id)} onReorder={handleReorderRules}>
+                {rulesFiltered.map((r) => (
+                  <SortableRow key={r.id} id={r.id}>
+                    {(drag) => ruleTr(r, drag)}
+                  </SortableRow>
+                ))}
+              </SortableList>
+            )}
           </tbody>
         </table>
       )}
 
       <div className="learned-section">
-        <h3 className="rules-subhead">Location rules</h3>
+        <div className="rules-section-head">
+          <h3 className="rules-subhead">Location rules</h3>
+          {geoRules.length > 0 && (
+            <input
+              className="rules-search"
+              placeholder="Search location rules…"
+              value={geoSearch}
+              onChange={(e) => setGeoSearch(e.target.value)}
+            />
+          )}
+        </div>
         <p className="panel-help">
           Attribute a charge by <strong>where it happened</strong> (parsed from the description).
           A location rule only sets the <strong>cost center</strong>, and its tag is always{" "}
@@ -310,10 +472,13 @@ export function RulesPanel({ active = true }: { active?: boolean }) {
           <p className="muted">
             No location rules yet. Click “+ New rule” → “Location-based rule”.
           </p>
+        ) : geoFiltered.length === 0 ? (
+          <p className="muted">No location rules match “{geoSearch}”.</p>
         ) : (
           <table className="ctable">
             <thead>
               <tr>
+                <th className="drag-col"></th>
                 <th>Name</th>
                 <th>Location</th>
                 <th>When category</th>
@@ -325,37 +490,34 @@ export function RulesPanel({ active = true }: { active?: boolean }) {
               </tr>
             </thead>
             <tbody>
-              {geoRules.map((g) => (
-                <tr key={g.id} className={!g.is_active ? "inactive" : undefined}>
-                  <td>{g.name ?? "—"}</td>
-                  <td className="muted">
-                    {[g.match_city, g.match_state].filter(Boolean).join(", ") || "—"}
-                    {g.match_city_variants.length > 0 && (
-                      <span className="muted"> (+{g.match_city_variants.length})</span>
-                    )}
-                  </td>
-                  <td>{g.match_category_name ?? "any"}</td>
-                  <td>{g.cost_center_name ?? "—"}</td>
-                  <td>{g.priority}</td>
-                  <td>{g.match_count}</td>
-                  <td className="status">{g.is_active ? "Active" : "Inactive"}</td>
-                  <td className="actions">
-                    <button className="ghost" onClick={() => setScreen({ name: "geoform", rule: g })}>
-                      Edit
-                    </button>
-                    <button className="ghost danger" onClick={() => removeGeo(g)}>
-                      Delete
-                    </button>
-                  </td>
-                </tr>
-              ))}
+              {geoSearch.trim() ? (
+                geoFiltered.map((g) => geoTr(g))
+              ) : (
+                <SortableList ids={geoFiltered.map((g) => g.id)} onReorder={handleReorderGeo}>
+                  {geoFiltered.map((g) => (
+                    <SortableRow key={g.id} id={g.id}>
+                      {(drag) => geoTr(g, drag)}
+                    </SortableRow>
+                  ))}
+                </SortableList>
+              )}
             </tbody>
           </table>
         )}
       </div>
 
       <div className="learned-section">
-        <h3 className="rules-subhead">Learned from your confirmations</h3>
+        <div className="rules-section-head">
+          <h3 className="rules-subhead">Learned from your confirmations</h3>
+          {learned.length > 0 && (
+            <input
+              className="rules-search"
+              placeholder="Search learned…"
+              value={learnedSearch}
+              onChange={(e) => setLearnedSearch(e.target.value)}
+            />
+          )}
+        </div>
         <p className="panel-help">
           Categories the system inferred from what you've confirmed (the <strong>category</strong>{" "}
           axis only — cost centers come from rules/card defaults). <strong>Tentative</strong> after
@@ -366,10 +528,13 @@ export function RulesPanel({ active = true }: { active?: boolean }) {
           <p className="muted">
             Nothing learned yet — confirm a few transactions and they'll appear here.
           </p>
+        ) : learnedFiltered.length === 0 ? (
+          <p className="muted">No learned merchants match “{learnedSearch}”.</p>
         ) : (
           <table className="ctable">
             <thead>
               <tr>
+                <th className="drag-col"></th>
                 <th>Merchant</th>
                 <th>Category</th>
                 <th>Status</th>
@@ -379,34 +544,17 @@ export function RulesPanel({ active = true }: { active?: boolean }) {
               </tr>
             </thead>
             <tbody>
-              {learned.map((l) => (
-                <tr key={l.id}>
-                  <td>{l.merchant_normalized}</td>
-                  <td>
-                    <select
-                      value={l.category_id}
-                      onChange={(e) => editLearned(l.id, Number(e.target.value))}
-                    >
-                      {categories.map((c) => (
-                        <option key={c.id} value={c.id}>
-                          {c.name}
-                        </option>
-                      ))}
-                    </select>
-                  </td>
-                  <td>
-                    <span className={`flag-pill flag-${l.flag}`} />{" "}
-                    {l.flag === "green" ? "Confident" : "Tentative"}
-                  </td>
-                  <td>{l.occurrence_count}×</td>
-                  <td>{l.match_count}</td>
-                  <td className="actions">
-                    <button className="ghost danger" onClick={() => forgetLearned(l)}>
-                      Forget
-                    </button>
-                  </td>
-                </tr>
-              ))}
+              {learnedSearch.trim() ? (
+                learnedFiltered.map((l) => learnedTr(l))
+              ) : (
+                <SortableList ids={learnedFiltered.map((l) => l.id)} onReorder={handleReorderLearned}>
+                  {learnedFiltered.map((l) => (
+                    <SortableRow key={l.id} id={l.id}>
+                      {(drag) => learnedTr(l, drag)}
+                    </SortableRow>
+                  ))}
+                </SortableList>
+              )}
             </tbody>
           </table>
         )}

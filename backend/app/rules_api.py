@@ -191,14 +191,40 @@ def _validate_accounts(s: Session, account_ids: list[int]) -> None:
 # ─── Endpoints ────────────────────────────────────────────────────────────────
 
 
+class ReorderBody(BaseModel):
+    ids: list[int] = Field(min_length=1)
+
+
 @router.get("", response_model=list[RuleOut])
 def list_rules(kind: Optional[str] = None, s: Session = Depends(get_session)) -> list[RuleOut]:
     q = s.query(CategorizationObject)
     if kind:
         q = q.filter(CategorizationObject.kind == kind)
     counts = _match_counts(s)
-    rules = q.order_by(CategorizationObject.kind, CategorizationObject.name).all()
+    rules = q.order_by(CategorizationObject.sort_order, CategorizationObject.id).all()
     return [_serialize(s, r, counts) for r in rules]
+
+
+@router.put("/reorder", response_model=list[RuleOut])
+def reorder_rules(body: ReorderBody, s: Session = Depends(get_session)) -> list[RuleOut]:
+    """Bulk-assign the display `sort_order` from the supplied ordered ids. Cosmetic
+    only — rule precedence is still decided by specificity/priority, not list order."""
+    rules = {
+        r.id: r for r in s.query(CategorizationObject).filter(CategorizationObject.id.in_(body.ids)).all()
+    }
+    missing = [i for i in body.ids if i not in rules]
+    if missing:
+        raise HTTPException(status_code=404, detail=f"Unknown rule ids: {missing}")
+    position = 10
+    for rid in body.ids:
+        rules[rid].sort_order = position
+        position += 10
+    s.flush()
+    counts = _match_counts(s)
+    ordered = (
+        s.query(CategorizationObject).order_by(CategorizationObject.sort_order, CategorizationObject.id).all()
+    )
+    return [_serialize(s, r, counts) for r in ordered]
 
 
 # ─── Rule preview ("test against the last 50 transactions", §5.2) ──────────────

@@ -1055,6 +1055,35 @@ input.loc-state {
   margin: 8px 0 4px;
   font-size: 14px;
 }
+.rules-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.rules-search {
+  font: inherit;
+  font-size: 13px;
+  padding: 6px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: #0c0e13;
+  color: var(--text);
+  min-width: 200px;
+}
+.ctable th.drag-col,
+.ctable td.drag-cell {
+  width: 28px;
+  text-align: center;
+  padding-left: 4px;
+  padding-right: 4px;
+}
+.drag-ph {
+  color: var(--border);
+  cursor: default;
+  user-select: none;
+}
 .learned-section {
   margin-top: 24px;
   border-top: 1px solid var(--border);
