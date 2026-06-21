@@ -1,0 +1,264 @@
+// Per-entity dashboards (slice 1A.11, §5.4).
+//
+// Left: a list of cost centers (People + Buildings). Right: the selected entity's
+// dashboard — for a building, the running tally (negative = the mgmt company owes
+// the family) + a 90-day cumulative sparkline; for a person, spend-by-category
+// over a window (30d / 90d / 1y / All) as a stacked bar; plus recent activity.
+// Charts are lightweight inline SVG/CSS — no charting dependency.
+
+import { useEffect, useMemo, useState } from "react";
+import {
+  api,
+  formatCents,
+  type CategorySpend,
+  type EntityDetail,
+  type EntitySummary,
+  type SparkPoint,
+} from "../api";
+
+const PALETTE = [
+  "#4f8cff", "#e0b341", "#4caf73", "#c77dff", "#ff6b6b",
+  "#3bc9db", "#ffa94d", "#9775fa", "#69db7c", "#ff8787",
+];
+
+export function DashboardsPanel({ active = true }: { active?: boolean }) {
+  const [summaries, setSummaries] = useState<EntitySummary[] | null>(null);
+  const [selectedId, setSelectedId] = useState<number | null>(null);
+  const [detail, setDetail] = useState<EntityDetail | null>(null);
+  const [windowDays, setWindowDays] = useState(90);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!active) return;
+    api
+      .listDashboards()
+      .then((rows) => {
+        setSummaries(rows);
+        setSelectedId((cur) => cur ?? rows[0]?.cost_center_id ?? null);
+      })
+      .catch((e: Error) => setError(e.message));
+  }, [active]);
+
+  useEffect(() => {
+    if (selectedId == null) {
+      setDetail(null);
+      return;
+    }
+    setDetail(null);
+    api.getDashboard(selectedId).then(setDetail).catch((e: Error) => setError(e.message));
+  }, [selectedId]);
+
+  const people = (summaries ?? []).filter((e) => e.kind === "personal");
+  const buildings = (summaries ?? []).filter((e) => e.kind === "business");
+
+  if (summaries === null) {
+    return (
+      <div className="panel">
+        <p className="muted">{error ?? "Loading…"}</p>
+      </div>
+    );
+  }
+
+  return (
+    <div className="panel dash-panel">
+      <aside className="dash-list">
+        {error && <div className="panel-error">{error}</div>}
+        <DashGroup title="People" items={people} selectedId={selectedId} onSelect={setSelectedId} />
+        <DashGroup title="Buildings" items={buildings} selectedId={selectedId} onSelect={setSelectedId} />
+        {summaries.length === 0 && <p className="muted">No cost centers yet.</p>}
+      </aside>
+      <section className="dash-detail">
+        {detail == null ? (
+          <p className="muted">{selectedId == null ? "Pick an entity on the left." : "Loading…"}</p>
+        ) : (
+          <DashDetail detail={detail} windowDays={windowDays} onWindow={setWindowDays} />
+        )}
+      </section>
+    </div>
+  );
+}
+
+function DashGroup({
+  title,
+  items,
+  selectedId,
+  onSelect,
+}: {
+  title: string;
+  items: EntitySummary[];
+  selectedId: number | null;
+  onSelect: (id: number) => void;
+}) {
+  if (items.length === 0) return null;
+  return (
+    <div className="dash-group">
+      <h4 className="dash-group-title">{title}</h4>
+      {items.map((e) => (
+        <button
+          key={e.cost_center_id}
+          className={`dash-item${selectedId === e.cost_center_id ? " active" : ""}`}
+          onClick={() => onSelect(e.cost_center_id)}
+        >
+          <span className="dash-item-name">{e.name}</span>
+          <span className={`dash-item-amt ${e.headline_cents < 0 ? "neg" : ""}`}>
+            {e.kind === "business" ? formatCents(e.headline_cents) : formatCents(e.headline_cents)}
+          </span>
+        </button>
+      ))}
+    </div>
+  );
+}
+
+function DashDetail({
+  detail,
+  windowDays,
+  onWindow,
+}: {
+  detail: EntityDetail;
+  windowDays: number;
+  onWindow: (d: number) => void;
+}) {
+  const win = useMemo(
+    () => detail.windows.find((w) => w.days === windowDays) ?? detail.windows[0],
+    [detail, windowDays],
+  );
+  const business = detail.kind === "business";
+  return (
+    <>
+      <header className="dash-head">
+        <div>
+          <h2>{detail.name}</h2>
+          <span className="badge">{business ? "Business" : "Personal"}</span>
+          {detail.last_activity && (
+            <span className="muted"> · last activity {detail.last_activity}</span>
+          )}
+          <span className="muted"> · {detail.txn_count} transactions</span>
+        </div>
+      </header>
+
+      {business ? (
+        <div className="dash-card">
+          <div className="dash-tally-row">
+            <div>
+              <div className="dash-tally-label">Running tally</div>
+              <div className={`dash-tally ${detail.tally_cents < 0 ? "neg" : detail.tally_cents > 0 ? "pos" : ""}`}>
+                {formatCents(detail.tally_cents)}
+              </div>
+              <div className="muted dash-tally-help">
+                {detail.tally_cents < 0
+                  ? "Owed to the family (outstanding charges)."
+                  : detail.tally_cents > 0
+                    ? "Overpaid — worth a look."
+                    : "Fully reimbursed."}
+                {detail.reconciliation_start_date && ` Since ${detail.reconciliation_start_date}.`}
+              </div>
+            </div>
+            <Sparkline points={detail.cumulative} negative={detail.tally_cents < 0} />
+          </div>
+        </div>
+      ) : (
+        <div className="dash-card">
+          <div className="dash-card-head">
+            <div className="dash-tally-label">Spend by category</div>
+            <div className="dash-windows">
+              {detail.windows.map((w) => (
+                <button
+                  key={w.days}
+                  className={`preset${w.days === (win?.days ?? -1) ? " active" : ""}`}
+                  onClick={() => onWindow(w.days)}
+                >
+                  {w.label}
+                </button>
+              ))}
+            </div>
+          </div>
+          <div className="dash-total muted">Total spend: {formatCents(win?.total_cents ?? 0)}</div>
+          <StackedBar cats={win?.by_category ?? []} total={win?.total_cents ?? 0} />
+        </div>
+      )}
+
+      <div className="dash-card">
+        <div className="dash-tally-label">Recent activity (30 days)</div>
+        {detail.recent.length === 0 ? (
+          <p className="muted">Nothing in the last 30 days.</p>
+        ) : (
+          <table className="ctable">
+            <thead>
+              <tr>
+                <th></th>
+                <th>Date</th>
+                <th>Merchant</th>
+                <th>Category</th>
+                <th className="num">Amount</th>
+              </tr>
+            </thead>
+            <tbody>
+              {detail.recent.map((r) => (
+                <tr key={r.id}>
+                  <td>
+                    <span className={`flag-pill flag-${r.flag}`} />
+                  </td>
+                  <td>{r.posted_date}</td>
+                  <td>{r.merchant ?? "—"}</td>
+                  <td>{r.category_name}</td>
+                  <td className={`num ${r.amount_cents < 0 ? "neg" : "pos"}`}>
+                    {formatCents(r.amount_cents)}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
+      </div>
+    </>
+  );
+}
+
+function Sparkline({ points, negative }: { points: SparkPoint[]; negative: boolean }) {
+  if (points.length < 2) return <span className="muted">Not enough history yet.</span>;
+  const w = 260;
+  const h = 56;
+  const pad = 6;
+  const ys = points.map((p) => p.cents);
+  const minY = Math.min(...ys, 0);
+  const maxY = Math.max(...ys, 0);
+  const range = maxY - minY || 1;
+  const x = (i: number) => pad + (i / (points.length - 1)) * (w - 2 * pad);
+  const y = (v: number) => h - pad - ((v - minY) / range) * (h - 2 * pad);
+  const d = points.map((p, i) => `${i === 0 ? "M" : "L"}${x(i).toFixed(1)},${y(p.cents).toFixed(1)}`).join(" ");
+  return (
+    <svg className="spark" viewBox={`0 0 ${w} ${h}`} width={w} height={h} role="img" aria-label="90-day trend">
+      <line className="spark-zero" x1={pad} x2={w - pad} y1={y(0)} y2={y(0)} />
+      <path className={`spark-line${negative ? " neg" : ""}`} d={d} fill="none" />
+    </svg>
+  );
+}
+
+function StackedBar({ cats, total }: { cats: CategorySpend[]; total: number }) {
+  if (total <= 0 || cats.length === 0) return <p className="muted">No spend in this window.</p>;
+  return (
+    <div className="stack">
+      <div className="stack-bar">
+        {cats.map((c, i) => (
+          <div
+            key={c.name}
+            className="stack-seg"
+            style={{ width: `${(c.spend_cents / total) * 100}%`, background: PALETTE[i % PALETTE.length] }}
+            title={`${c.name}: ${formatCents(c.spend_cents)}`}
+          />
+        ))}
+      </div>
+      <ul className="stack-legend">
+        {cats.map((c, i) => (
+          <li key={c.name}>
+            <span className="stack-dot" style={{ background: PALETTE[i % PALETTE.length] }} />
+            {c.name}{" "}
+            <span className="muted">
+              {formatCents(c.spend_cents)} ({Math.round((c.spend_cents / total) * 100)}%)
+            </span>
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}

@@ -365,6 +365,177 @@ input.loc-state {
   color: var(--muted);
   font-size: 12px;
 }
+/* Per-entity dashboards (slice 1A.11) */
+.dash-panel {
+  display: grid;
+  grid-template-columns: 240px 1fr;
+  gap: 16px;
+  align-items: start;
+}
+.dash-list {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.dash-group-title {
+  margin: 0 0 6px;
+  font-size: 12px;
+  text-transform: uppercase;
+  letter-spacing: 0.5px;
+  color: var(--muted);
+}
+.dash-item {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  text-align: left;
+  background: transparent;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  color: var(--text);
+  padding: 8px 10px;
+  margin-bottom: 6px;
+  font: inherit;
+  font-size: 13px;
+}
+.dash-item:hover {
+  background: rgba(255, 255, 255, 0.04);
+}
+.dash-item.active {
+  border-color: rgba(79, 140, 255, 0.5);
+  background: rgba(79, 140, 255, 0.12);
+}
+.dash-item-name {
+  font-weight: 600;
+}
+.dash-item-amt {
+  color: var(--muted);
+  white-space: nowrap;
+}
+.dash-item-amt.neg {
+  color: #ffb4a2;
+}
+.dash-detail {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  min-width: 0;
+}
+.dash-head h2 {
+  display: inline;
+  margin-right: 8px;
+}
+.dash-card {
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 14px;
+  background: var(--panel);
+}
+.dash-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.dash-tally-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+}
+.dash-tally-label {
+  font-size: 12px;
+  text-transform: uppercase;
+  letter-spacing: 0.5px;
+  color: var(--muted);
+}
+.dash-tally {
+  font-size: 28px;
+  font-weight: 700;
+  margin-top: 2px;
+}
+.dash-tally.neg {
+  color: #ffb4a2;
+}
+.dash-tally.pos {
+  color: #ff8787;
+}
+.dash-tally-help {
+  font-size: 12px;
+  margin-top: 2px;
+}
+.dash-windows {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.dash-total {
+  margin: 8px 0;
+  font-size: 13px;
+}
+.spark {
+  flex-shrink: 0;
+}
+.spark-zero {
+  stroke: var(--border);
+  stroke-width: 1;
+  stroke-dasharray: 3 3;
+}
+.spark-line {
+  stroke: #4caf73;
+  stroke-width: 2;
+}
+.spark-line.neg {
+  stroke: #ffb4a2;
+}
+.stack {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.stack-bar {
+  display: flex;
+  height: 22px;
+  width: 100%;
+  border-radius: 6px;
+  overflow: hidden;
+  background: #0c0e13;
+}
+.stack-seg {
+  height: 100%;
+}
+.stack-legend {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 16px;
+  font-size: 12px;
+}
+.stack-dot {
+  display: inline-block;
+  width: 10px;
+  height: 10px;
+  border-radius: 2px;
+  margin-right: 6px;
+  vertical-align: middle;
+}
+.ctable td.num,
+.ctable th.num {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+.ctable td.num.neg {
+  color: #ffb4a2;
+}
+.ctable td.num.pos {
+  color: #7fd49b;
+}
+
 /* Bulk AI progress bar (slice 1A.10 follow-up) */
 .ai-progress {
   display: flex;

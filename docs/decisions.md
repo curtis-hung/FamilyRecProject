@@ -4,6 +4,20 @@ Running log of meaningful decisions and their reasoning. Newest entries at the t
 
 ---
 
+## 2026-06-21 — Slice 1A.11: per-entity dashboards (last Phase 1A slice)
+
+**Decisions:**
+- **A dedicated "Dashboards" top-nav tab** (left entity list + right detail pane), rather than folding it into the Rules per-entity view (§5.1). Cleaner for a spend/tally view; the rules-attached-to-entity cards (§5.4) are deferred (see below).
+- **Lightweight inline SVG/CSS charts** — a polyline sparkline and a horizontal stacked bar — instead of adding a charting dependency. Keeps the bundle lean and matches "fewer dependencies".
+- **Business running tally = signed sum since `reconciliation_start_date`** (house-rules invariant; negative = owed, positive = overpaid), with a 90-day weekly cumulative sparkline. Pre-reconciliation transactions are excluded from the tally (§8.2). The Phase-2 "out of expected range" red banner is **not** built (it's Phase 2).
+- **Personal = spend-by-category over rolling windows 30d / 90d / 1y / All**, where "spend" is the magnitude of money-out (charges); credits aren't subtracted, so a bar reads as "what went out". Added an **All-time** window beyond the spec'd 30/90/365 so the view is useful even when the data isn't recent (windows are relative to *today*).
+- **Aggregation is a pure module** (`app/dashboards.py`, `today` injectable) behind `GET /api/dashboards` (+ `/{id}`); sentinels are excluded from the dashboard list.
+- **Deferred from §5.4** (not in this slice): the per-entity Recurring/One-off/Geography rule cards, the Notes editor, and deep-linking a recent-transaction row back to the grid. Recent activity is shown read-only. These are additive and can come later if wanted.
+
+**Reasoning:** The slice DoD is the two headline metrics (business tally, personal category breakdown); those are built and tested with injectable `today`. The rules/notes cards are organizational niceties that don't change the financial picture, so they were dropped to keep the last Phase-1A slice focused. Windows-relative-to-today follows the architecture, with All-time added as a cheap hedge for historical data.
+
+---
+
 ## 2026-06-21 — Rules tab: search + reorder is cosmetic (display-only)
 
 **Decision (trainer's choice):** The Rules tab's three lists ("Your rules", "Location rules", "Learned from your confirmations") each get a **per-section search box** and **drag-to-reorder**. Reorder is **display-only** — it sets a new `sort_order` column (migration 0009) on `categorization_objects` / `geography_rules` / `learned_vendor_map` via `PUT …/reorder` endpoints, and the lists render in `(sort_order, id)` order. It does **not** affect matching: rule precedence is still specificity → priority (unchanged), and learned entries still match by exact merchant. Drag is **paused while a section's search filter is active**, because reordering a filtered subset can't express a stable order for the rows you can't see.

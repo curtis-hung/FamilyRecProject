@@ -14,6 +14,7 @@ import { CategoriesPanel } from "./components/CategoriesPanel";
 import { AccountsPanel } from "./components/AccountsPanel";
 import { ImportPanel } from "./components/ImportPanel";
 import { RulesPanel } from "./components/RulesPanel";
+import { DashboardsPanel } from "./components/DashboardsPanel";
 import { SettingsPanel } from "./components/SettingsPanel";
 import { TransactionsGrid } from "./components/TransactionsGrid";
 import { api, type SetupStatus } from "./api";
@@ -48,7 +49,7 @@ function PostUnlockShell() {
   return <MainShell />;
 }
 
-type View = "workspace" | "import" | "accounts" | "rules" | "categories" | "settings";
+type View = "workspace" | "import" | "accounts" | "rules" | "dashboards" | "categories" | "settings";
 
 function MainShell() {
   const [view, setView] = useState<View>("workspace");
@@ -94,6 +95,12 @@ function MainShell() {
             Rules
           </button>
           <button
+            className={view === "dashboards" ? "navlink active" : "navlink"}
+            onClick={() => setView("dashboards")}
+          >
+            Dashboards
+          </button>
+          <button
             className={view === "categories" ? "navlink active" : "navlink"}
             onClick={() => setView("categories")}
           >
@@ -121,6 +128,7 @@ function MainShell() {
         {view === "import" && <ImportPanel />}
         {view === "accounts" && <AccountsPanel />}
         {view === "categories" && <CategoriesPanel />}
+        {view === "dashboards" && <DashboardsPanel active={view === "dashboards"} />}
         {view === "settings" && <SettingsPanel active={view === "settings"} />}
         <div style={{ display: view === "rules" ? undefined : "none" }}>
           <RulesPanel active={view === "rules"} />

@@ -312,6 +312,50 @@ export interface SetupStatus {
   reconciliation_start_date: string | null; // ISO date
 }
 
+// Per-entity dashboards (slice 1A.11).
+export interface EntitySummary {
+  cost_center_id: number;
+  name: string;
+  kind: "personal" | "business";
+  headline_cents: number;
+  txn_count: number;
+  last_activity: string | null;
+}
+export interface CategorySpend {
+  name: string;
+  spend_cents: number;
+}
+export interface WindowSpend {
+  days: number;
+  label: string;
+  total_cents: number;
+  by_category: CategorySpend[];
+}
+export interface SparkPoint {
+  date: string;
+  cents: number;
+}
+export interface DashboardRecentTxn {
+  id: number;
+  posted_date: string;
+  merchant: string | null;
+  amount_cents: number;
+  category_name: string;
+  flag: FlagColor;
+}
+export interface EntityDetail {
+  cost_center_id: number;
+  name: string;
+  kind: "personal" | "business";
+  last_activity: string | null;
+  txn_count: number;
+  reconciliation_start_date: string | null;
+  tally_cents: number;
+  cumulative: SparkPoint[];
+  windows: WindowSpend[];
+  recent: DashboardRecentTxn[];
+}
+
 // Flag dock (slice 1A.10).
 export interface OverdueItem {
   rule_id: number;
@@ -589,6 +633,9 @@ export const api = {
   clearApiKey: () => sendJson<AiSettings>("DELETE", "/api/ai/key", {}),
   patchAiSettings: (patch: { model?: string; auto_classify?: boolean }) =>
     sendJson<AiSettings>("PUT", "/api/ai/settings", patch),
+
+  listDashboards: () => getJson<EntitySummary[]>("/api/dashboards"),
+  getDashboard: (id: number) => getJson<EntityDetail>(`/api/dashboards/${id}`),
 
   getDock: () => getJson<DockData>("/api/dock"),
   snoozeDock: (entryKey: string, until: string) =>
