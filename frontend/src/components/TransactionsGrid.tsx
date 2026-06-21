@@ -145,6 +145,8 @@ export function TransactionsGrid({ active = true }: { active?: boolean }) {
   const [dock, setDock] = useState<DockData | null>(null);
   const [dockOpen, setDockOpen] = useState(false);
   const [costCenterFilter, setCostCenterFilter] = useState<number | null>(null);
+  const [aiProgress, setAiProgress] = useState<{ done: number; total: number } | null>(null);
+  const cancelAiRef = useRef(false);
   const gridRef = useRef<AgGridReact<Transaction>>(null);
   const gridContext = useMemo(() => ({ onWhy: (id: number) => setWhyId(id) }), []);
 
@@ -439,29 +441,48 @@ export function TransactionsGrid({ active = true }: { active?: boolean }) {
   // Bulk "Ask AI": send the selected rows to Claude, but only the ones still
   // selected rows (force=true server-side, like the per-row "Ask AI"): it
   // re-classifies every non-manual axis, so yellow/inferred rows are included —
-  // only rows you set manually are left untouched.
+  // only rows you set manually are left untouched. Sent in chunks so we can show
+  // a progress bar and allow cancel; each chunk is classified concurrently on the
+  // server, so this is much faster than one-at-a-time.
   async function askAiBulk() {
+    if (aiProgress) return; // already running
+    const ids = [...selectedIds];
     if (
       !window.confirm(
-        `Ask the AI to categorize the selected ${selectedIds.length} transaction(s)?\n\n` +
+        `Ask the AI to categorize the selected ${ids.length} transaction(s)?\n\n` +
           "It sends each selected row (except ones you've set manually) for a category and " +
-          "personal/business guess. This makes paid Anthropic API calls and may take a moment.",
+          "personal/business guess. This makes paid Anthropic API calls.",
       )
     )
       return;
+    cancelAiRef.current = false;
     setError(null);
-    setNotice("Asking the AI… this can take a moment for many rows.");
+    setNotice(null);
+    setAiProgress({ done: 0, total: ids.length });
+    const CHUNK = 12;
+    let classified = 0;
+    let skipped = 0;
+    let errored = 0;
     try {
-      const res = await api.classifyBulk(selectedIds);
+      for (let i = 0; i < ids.length; i += CHUNK) {
+        if (cancelAiRef.current) break;
+        const res = await api.classifyBulk(ids.slice(i, i + CHUNK));
+        classified += res.classified;
+        skipped += res.skipped;
+        errored += res.errored;
+        setAiProgress({ done: Math.min(i + CHUNK, ids.length), total: ids.length });
+      }
+      const stopped = cancelAiRef.current;
       gridRef.current?.api.deselectAll();
       setSelectedIds([]);
       await loadRows();
       setNotice(
-        `AI categorized ${res.classified} row(s); ${res.skipped} kept (manual); ${res.errored} failed.`,
+        `AI ${stopped ? "stopped — " : ""}categorized ${classified} row(s); ${skipped} kept (manual); ${errored} failed.`,
       );
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
-      setNotice(null);
+    } finally {
+      setAiProgress(null);
     }
   }
 
@@ -561,6 +582,22 @@ export function TransactionsGrid({ active = true }: { active?: boolean }) {
           {notice}
         </div>
       )}
+      {aiProgress && (
+        <div className="ai-progress">
+          <div className="ai-progress-track">
+            <div
+              className="ai-progress-fill"
+              style={{ width: `${(aiProgress.done / Math.max(1, aiProgress.total)) * 100}%` }}
+            />
+          </div>
+          <span className="muted">
+            Asking AI… {aiProgress.done}/{aiProgress.total}
+          </span>
+          <button className="ghost" onClick={() => (cancelAiRef.current = true)}>
+            Cancel
+          </button>
+        </div>
+      )}
 
       {rows && rows.length === 0 ? (
         <div className="grid-empty">
@@ -610,6 +647,7 @@ export function TransactionsGrid({ active = true }: { active?: boolean }) {
           onApply={applyBulk}
           onConfirm={confirmBulk}
           onAskAi={askAiBulk}
+          aiBusy={aiProgress != null}
           rulePattern={rulePattern}
           onClear={() => {
             gridRef.current?.api.deselectAll();
@@ -779,6 +817,7 @@ function BulkToolbar({
   onApply,
   onConfirm,
   onAskAi,
+  aiBusy,
   rulePattern,
   onClear,
 }: {
@@ -788,6 +827,7 @@ function BulkToolbar({
   onApply: (patch: { category_id?: number; cost_center_id?: number }, saveAsRule: boolean) => void;
   onConfirm: (axes: { category?: boolean; cost_center?: boolean }) => void;
   onAskAi: () => void;
+  aiBusy: boolean;
   rulePattern: string | null;
   onClear: () => void;
 }) {
@@ -867,9 +907,10 @@ function BulkToolbar({
       <button
         className="ghost"
         onClick={onAskAi}
+        disabled={aiBusy}
         title="Send the selected rows to the AI for a category + personal/business guess. Re-classifies even already-tagged rows; only your manual edits are left untouched."
       >
-        🤖 Ask AI
+        {aiBusy ? "🤖 Asking…" : "🤖 Ask AI"}
       </button>
       <button className="ghost" onClick={onClear}>
         Clear

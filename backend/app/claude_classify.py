@@ -27,6 +27,7 @@ from __future__ import annotations
 import json
 import logging
 import re
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from typing import Optional, Protocol, TypeVar
 
@@ -53,6 +54,10 @@ CLAUDE_SOURCE = "claude_api"
 _ENTITY_SENTINEL_SLUGS = ("unassigned-personal", "unassigned-business", "needs-review")
 _UNCATEGORIZED_SLUG = "uncategorized"
 _MAX_FEW_SHOT = 20
+# How many transactions' API calls run in flight at once for a bulk run. The slow
+# part is the network, so concurrency is the main lever; kept modest to stay well
+# under Anthropic rate limits (the SDK also auto-retries 429s with backoff).
+_BULK_CONCURRENCY = 6
 
 
 # ─── Structured-output schemas (validated by messages.parse) ───────────────────
@@ -81,6 +86,28 @@ class ClassifyOutcome:
 
     def __bool__(self) -> bool:  # back-compat: `if classify_txn(...)` still works
         return self.changed
+
+
+@dataclass
+class _Job:
+    """What to ask the AI for one transaction (planned from its current state +
+    force). Built serially (reads DB), then handed to the network step."""
+
+    do_category: bool
+    do_entity: bool
+    category_payload: dict
+    current_category_name: str  # used for the entity call when category isn't re-decided
+
+
+@dataclass
+class _Raw:
+    """The raw AI decisions for one job — produced by the network step (no DB),
+    then applied serially."""
+
+    job: _Job
+    category: Optional["CategoryDecision"]
+    entity: Optional["EntityDecision"]
+    entity_payload: Optional[dict]
 
 
 # ─── Transport (the only network seam) ─────────────────────────────────────────
@@ -241,60 +268,101 @@ class ClaudeClassifier:
             ctx=self._ctx.scrub,
         )
 
-    def classify_txn(self, s: Session, txn: Transaction, *, force: bool = False) -> ClassifyOutcome:
-        """Fill the category and/or entity axes via Claude. By default only fills an
-        axis that is still on a sentinel; `force=True` (the operator's explicit
-        "Ask AI") re-asks and overwrites any non-manual axis. Manual edits are never
-        touched. Returns a ClassifyOutcome: `changed` if any axis was filled,
-        `errored` if a call was attempted but the API returned nothing (so the
-        caller can distinguish "nothing to do" from "the request failed")."""
-        changed = False
-        errored = False
-
-        # ── Category axis ──
+    def _plan(self, s: Session, txn: Transaction, *, force: bool) -> _Job:
+        """Decide which axes to (re)ask the AI for, given the row's state + force.
+        Reads the DB; run serially. Manual axes are never touched; by default only
+        a sentinel axis is filled, while force=True re-asks any non-manual axis."""
         cat_is_sentinel = txn.category_id == self._ctx.uncategorized_id
-        if txn.categorizer_source != "manual_user" and (force or cat_is_sentinel):
-            payload = self._category_payload(txn)
-            dec = self._t.call(self._category_system(), payload, CategoryDecision)
-            if dec is None:
+        do_category = txn.categorizer_source != "manual_user" and (force or cat_is_sentinel)
+        ent_is_sentinel = txn.cost_center_id in self._ctx.entity_sentinel_ids
+        do_entity = txn.entity_source != "manual_user" and (force or ent_is_sentinel)
+        cat = s.get(Category, txn.category_id)
+        return _Job(
+            do_category=do_category,
+            do_entity=do_entity,
+            category_payload=self._category_payload(txn),
+            current_category_name=cat.name if cat else "Uncategorized",
+        )
+
+    def _decide(self, job: _Job) -> _Raw:
+        """Make the AI calls for one job. **Network only — no DB**, so this is safe
+        to run on a worker thread (the transport/client is thread-safe and the
+        context is read-only). The entity call reads the category just decided."""
+        category = None
+        if job.do_category:
+            category = self._t.call(self._category_system(), job.category_payload, CategoryDecision)
+        entity = None
+        entity_payload = None
+        if job.do_entity:
+            resolved = category.category if category else job.current_category_name
+            entity_payload = {
+                **job.category_payload,
+                "resolved_category": resolved,
+                "cost_center_options": ["personal", *[label for label, _ in self._ctx.business]],
+            }
+            entity = self._t.call(self._entity_system(), entity_payload, EntityDecision)
+        return _Raw(job=job, category=category, entity=entity, entity_payload=entity_payload)
+
+    def _apply(self, s: Session, txn: Transaction, raw: _Raw) -> ClassifyOutcome:
+        """Write one job's decisions to the DB (map names→ids, create proposals,
+        set fields, log the audit event). **DB only — run serially.**"""
+        job = raw.job
+        changed = errored = False
+        if job.do_category:
+            if raw.category is None:
                 errored = True
             else:
-                cat_id, is_proposal = self._resolve_category(s, dec)
+                cat_id, is_proposal = self._resolve_category(s, raw.category)
                 txn.category_id = cat_id
-                txn.category_flag = "yellow" if is_proposal else flag_for_confidence(dec.confidence)
+                txn.category_flag = (
+                    "yellow" if is_proposal else flag_for_confidence(raw.category.confidence)
+                )
                 txn.categorizer_source = CLAUDE_SOURCE
                 txn.categorizer_ref_id = None
-                txn.categorizer_confidence = dec.confidence
+                txn.categorizer_confidence = raw.category.confidence
                 txn.categorizer_explanation = (
-                    f"Proposed a new category '{dec.category}' — approve it in Categories. {dec.reasoning}"
+                    f"Proposed a new category '{raw.category.category}' — approve it in Categories. {raw.category.reasoning}"
                     if is_proposal
-                    else dec.reasoning
+                    else raw.category.reasoning
                 )
-                self._log(s, txn, "category", payload, dec)
+                self._log(s, txn, "category", job.category_payload, raw.category)
                 changed = True
-
-        # ── Entity axis (runs after category, can read the resolved category) ──
-        ent_is_sentinel = txn.cost_center_id in self._ctx.entity_sentinel_ids
-        if txn.entity_source != "manual_user" and (force or ent_is_sentinel):
-            cat = s.get(Category, txn.category_id)
-            payload = self._category_payload(txn)
-            payload["resolved_category"] = cat.name if cat else "Uncategorized"
-            payload["cost_center_options"] = ["personal", *[label for label, _ in self._ctx.business]]
-            dec = self._t.call(self._entity_system(), payload, EntityDecision)
-            if dec is None:
+        if job.do_entity:
+            if raw.entity is None:
                 errored = True
             else:
-                cc_id, flag, expl = self._resolve_entity(dec)
+                cc_id, flag, expl = self._resolve_entity(raw.entity)
                 txn.cost_center_id = cc_id
                 txn.entity_flag = flag
                 txn.entity_source = CLAUDE_SOURCE
                 txn.entity_ref_id = None
-                txn.entity_confidence = dec.confidence
+                txn.entity_confidence = raw.entity.confidence
                 txn.entity_explanation = expl
-                self._log(s, txn, "entity", payload, dec)
+                self._log(s, txn, "entity", raw.entity_payload or job.category_payload, raw.entity)
                 changed = True
-
         return ClassifyOutcome(changed=changed, errored=errored)
+
+    def classify_txn(self, s: Session, txn: Transaction, *, force: bool = False) -> ClassifyOutcome:
+        """Fill the category and/or entity axes via Claude for one row. By default
+        only fills an axis that is still on a sentinel; `force=True` (the operator's
+        explicit "Ask AI") re-asks any non-manual axis. Manual edits are never
+        touched. Returns a ClassifyOutcome: `changed` if any axis was filled,
+        `errored` if a call was attempted but the API returned nothing."""
+        job = self._plan(s, txn, force=force)
+        raw = self._decide(job)
+        return self._apply(s, txn, raw)
+
+    def classify_many(
+        self, s: Session, txns: list[Transaction], *, force: bool = False
+    ) -> dict[int, ClassifyOutcome]:
+        """Classify many rows, running the slow API calls **concurrently** while
+        keeping every DB touch serial (SQLCipher hands out a single connection, so
+        parallel DB writes aren't safe). Plan → decide-in-parallel → apply-in-order.
+        Returns {transaction_id: outcome}."""
+        jobs = [(t, self._plan(s, t, force=force)) for t in txns]
+        with ThreadPoolExecutor(max_workers=_BULK_CONCURRENCY) as ex:
+            raws = list(ex.map(lambda pair: self._decide(pair[1]), jobs))
+        return {t.id: self._apply(s, t, raw) for (t, _), raw in zip(jobs, raws)}
 
 
 # ─── Construction ──────────────────────────────────────────────────────────────

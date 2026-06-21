@@ -255,6 +255,23 @@ def test_classify_bulk_reclassifies_non_manual_skips_manual(session, monkeypatch
     assert session.get(Transaction, t3.id).categorizer_source == "manual_user"  # preserved
 
 
+def test_classify_many_handles_a_batch(session):
+    # The concurrent bulk path must classify every row in the batch (and preserve
+    # the per-row outcome), not drop any under parallelism.
+    txns = [_sentinel_txn(session, dedupe_key=f"m{i}") for i in range(10)]
+    clf = _classifier(
+        session,
+        category=CategoryDecision(category="Groceries", is_new_category=False, confidence=0.9, reasoning="x"),
+        entity=EntityDecision(cost_center="personal", confidence=0.8, reasoning="y"),
+    )
+    out = clf.classify_many(session, txns, force=True)
+    assert len(out) == 10
+    assert all(o.changed for o in out.values())
+    for t in txns:
+        assert t.categorizer_source == "claude_api"
+        assert t.category_id == _cat(session, "groceries")
+
+
 def test_classify_bulk_400_without_key(session):
     from fastapi import HTTPException
 

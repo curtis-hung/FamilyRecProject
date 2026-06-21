@@ -716,16 +716,12 @@ def classify_bulk(body: BulkClassifyBody, s: Session = Depends(get_session)) -> 
             detail="Couldn't start the AI client. Install it with `make setup`, then restart the backend.",
         )
     txns = s.query(Transaction).filter(Transaction.id.in_(body.ids)).all()
-    classified = skipped = errored = 0
-    for t in txns:
-        outcome = classifier.classify_txn(s, t, force=True)
-        if outcome.changed:
-            classified += 1
-        elif outcome.errored:
-            errored += 1
-        else:
-            skipped += 1
+    # Concurrent: the API calls run in parallel, the DB writes stay serial.
+    outcomes = classifier.classify_many(s, txns, force=True)
     s.flush()
+    classified = sum(1 for o in outcomes.values() if o.changed)
+    errored = sum(1 for o in outcomes.values() if o.errored and not o.changed)
+    skipped = sum(1 for o in outcomes.values() if not o.changed and not o.errored)
     return BulkClassifyResult(classified=classified, skipped=skipped, errored=errored)
 
 
