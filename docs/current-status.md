@@ -4,7 +4,7 @@ Updated at the end of every working session.
 
 ## Phase
 
-**Phase 1A is FEATURE-COMPLETE** — all 11 slices built. 1A.1–1A.10 committed (1A.10 = `dad63ec`); **slice 1A.11 (per-entity dashboards) built this session, not yet committed.** 108/108 pytest green, `tsc` + `vite build` clean. The categorization cascade is complete (recurring → one-off → learned/geography → card default → Claude API → sentinel on both axes). **Next per the plan: live in the app on real data for several weeks before any Phase 1B (packaging) work.**
+**Phase 1A is FEATURE-COMPLETE** — all 11 slices committed (1A.11 = `bea935e`). 108/108 pytest green, `tsc` + `vite build` clean. The categorization cascade is complete (recurring → one-off → learned/geography → card default → Claude API → sentinel on both axes). **Next per the plan: live in the app on real data for several weeks before any Phase 1B (packaging) work.**
 
 ## What's done
 
@@ -143,7 +143,7 @@ Updated at the end of every working session.
 - **Stale-categorization queue dropped** (decision logged): kept the current one-click auto-apply on rule save (preserves manual edits already), skipped §3.6's queue. **Supersedes** §3.6 for Phase 1A.
 - **Verified**: 101/101 pytest (added `test_dock.py`: coverage-aware overdue, snooze + expiry, expected-card coverage, custom-skipped, never-seen, entity grouping, rule preview match + invalid-regex), `tsc` + `vite build` clean. **Not yet** clicked through in a browser.
 
-### Slice 1A.11 — Per-entity dashboards (built, not yet committed)
+### Slice 1A.11 — Per-entity dashboards (committed, `bea935e`)
 - **Aggregation** (`app/dashboards.py`, `today` injectable): per cost center, business **running tally = signed sum since `reconciliation_start_date`** (negative = owed; pre-reconciliation excluded per §8.2) + a 90-day weekly cumulative series; personal **spend-by-category** over windows 30d/90d/1y/All (spend = money-out magnitude); plus a 30-day recent-activity list. Sentinels excluded.
 - **API** (`/api/dashboards`, `dashboards_api.py`): `GET ""` (entity summaries) + `GET /{id}` (detail). Registered in `main.py`.
 - **Frontend** (`DashboardsPanel.tsx`, new **Dashboards** tab): left list (People / Buildings), right detail — business shows the tally (colored: owed/overpaid/settled) + an inline SVG **sparkline**; personal shows a window toggle + a **stacked bar** by category with a legend; both show recent activity. Lightweight SVG/CSS charts, no new dependency.
@@ -152,11 +152,11 @@ Updated at the end of every working session.
 
 ## What's in progress
 
-Slice 1A.11 is **built but not committed** — once committed, **Phase 1A is feature-complete**. Per the plan, the next step is not more features but **living in the app on real CSV data for several weeks** to validate categorization correctness before any Phase 1B (packaging) work.
+Nothing uncommitted — **Phase 1A is feature-complete** (1A.11 = `bea935e`). Per the plan, the next step is not more features but **living in the app on real CSV data for several weeks** to validate categorization correctness before any Phase 1B (packaging) work.
 
 ## What's next
 
-**Commit 1A.11**, then **the Phase 1A "live-in-it" validation period** (real statements, daily loop, build up the learned map + rules). Hands-on items still worth a pass: the AI fallback against a live key, the dock's overdue alerts, and the new dashboards. **After validation → Phase 1B** (`docs/architecture.md` §9B): historical Excel importer (1B.1), Tauri + Windows MSI packaging (1B.2), smoke tests + handoff (1B.3).
+**The Phase 1A "live-in-it" validation period** (real statements, daily loop, build up the learned map + rules). Hands-on items still worth a pass: the AI fallback against a live key, the dock's overdue alerts, and the new dashboards. **After validation → Phase 1B** (`docs/architecture.md` §9B): historical Excel importer (1B.1), Tauri + Windows MSI packaging (1B.2), smoke tests + handoff (1B.3).
 
 ### Deferred (carry forward)
 - **Server-side AG Grid row model** for >5k rows — the list endpoint already paginates; the grid loads up to 1000 client-side. Swap in the infinite/server row model when real volume warrants.
