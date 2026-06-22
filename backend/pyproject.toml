@@ -12,6 +12,7 @@ dependencies = [
     "alembic>=1.13",
     "sqlalchemy>=2.0",
     "anthropic>=0.72",
+    "openpyxl>=3.1",
 ]
 
 [project.optional-dependencies]

@@ -2023,3 +2023,99 @@ input.loc-state {
   border: none;
   font-weight: 600;
 }
+
+/* Historical Excel import (slice 1B.1) — per-sheet mapping cards */
+.hist-sheet {
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 14px 16px;
+  margin-bottom: 14px;
+  background: rgba(255, 255, 255, 0.015);
+}
+.hist-sheet.skipped {
+  opacity: 0.6;
+}
+.hist-sheet-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.hist-warn {
+  color: var(--accent);
+}
+.hist-disposition {
+  display: flex;
+  gap: 14px;
+  font-size: 13px;
+  color: var(--text);
+}
+.hist-disposition label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+}
+.hist-sheet-body {
+  margin-top: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.hist-sheet-opts {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 20px;
+}
+.hist-flip {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  color: var(--text);
+}
+.hist-created {
+  margin-top: 16px;
+}
+.hist-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.hist-chip {
+  font-size: 12px;
+  padding: 3px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: #0c0e13;
+  color: var(--text);
+}
+
+.hist-review {
+  margin-top: 28px;
+  padding-top: 20px;
+  border-top: 1px solid var(--border);
+}
+.hist-review h3 {
+  margin: 0 0 8px;
+}
+
+.hist-export-grid {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 20px;
+  margin-top: 12px;
+}
+.hist-kv {
+  list-style: none;
+  margin: 6px 0 0;
+  padding: 0;
+  font-size: 13px;
+}
+.hist-kv li {
+  display: flex;
+  justify-content: space-between;
+  padding: 2px 0;
+  border-bottom: 1px solid var(--border);
+}

@@ -13,6 +13,7 @@ import { SetupWizard } from "./components/SetupWizard";
 import { CategoriesPanel } from "./components/CategoriesPanel";
 import { AccountsPanel } from "./components/AccountsPanel";
 import { ImportPanel } from "./components/ImportPanel";
+import { HistoricalPanel } from "./components/HistoricalPanel";
 import { RulesPanel } from "./components/RulesPanel";
 import { DashboardsPanel } from "./components/DashboardsPanel";
 import { SettingsPanel } from "./components/SettingsPanel";
@@ -49,7 +50,15 @@ function PostUnlockShell() {
   return <MainShell />;
 }
 
-type View = "workspace" | "import" | "accounts" | "rules" | "dashboards" | "categories" | "settings";
+type View =
+  | "workspace"
+  | "import"
+  | "historical"
+  | "accounts"
+  | "rules"
+  | "dashboards"
+  | "categories"
+  | "settings";
 
 function MainShell() {
   const [view, setView] = useState<View>("workspace");
@@ -83,6 +92,12 @@ function MainShell() {
             Import
           </button>
           <button
+            className={view === "historical" ? "navlink active" : "navlink"}
+            onClick={() => setView("historical")}
+          >
+            Historical
+          </button>
+          <button
             className={view === "accounts" ? "navlink active" : "navlink"}
             onClick={() => setView("accounts")}
           >
@@ -113,7 +128,7 @@ function MainShell() {
             Settings
           </button>
         </nav>
-        <span className="phase">slice 1A.9 — AI fallback</span>
+        <span className="phase">slice 1B.1 — historical import</span>
         <button onClick={handleLock} disabled={locking} className="lock-btn">
           {locking ? "..." : "Lock"}
         </button>
@@ -126,6 +141,7 @@ function MainShell() {
           <TransactionsGrid active={view === "workspace"} />
         </div>
         {view === "import" && <ImportPanel />}
+        {view === "historical" && <HistoricalPanel />}
         {view === "accounts" && <AccountsPanel />}
         {view === "categories" && <CategoriesPanel />}
         {view === "dashboards" && <DashboardsPanel active={view === "dashboards"} />}

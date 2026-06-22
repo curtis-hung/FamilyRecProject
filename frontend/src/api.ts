@@ -432,6 +432,127 @@ export interface SetupCommit {
   geography_overrides?: SetupOverride[];
 }
 
+// Historical Excel import (slice 1B.1, dev/training tool).
+// The suggested mapping comes from the backend as a plain object with these
+// fields; posted_date arrives as "" (not null) when unguessed.
+export interface HistoricalMapping {
+  transaction_date: string;
+  posted_date: string | null;
+  amount: string;
+  description: string[];
+  merchant: string | null;
+  category: string | null;
+  location: string | null;
+  reference: string | null;
+}
+export interface HistoricalSheetPreview {
+  name: string;
+  headers: string[];
+  sample_rows: Record<string, string>[];
+  row_count: number;
+  suggested_mapping: HistoricalMapping;
+}
+export interface HistoricalPreview {
+  sheets: HistoricalSheetPreview[];
+}
+export interface HistoricalSheetPlan {
+  sheet_name: string;
+  action: "import" | "skip";
+  account_id: number | null; // null → synthetic "Historical (consolidated)"
+  flip_sign: boolean;
+  mapping: HistoricalMapping | null;
+}
+export interface HistoricalSheetResult {
+  sheet_name: string;
+  status: string; // 'imported' | 'skipped'
+  account_display_name: string | null;
+  imported: number;
+  skipped: number;
+  errors: number;
+  error_samples: string[];
+}
+export interface HistoricalImportResult {
+  sheets: HistoricalSheetResult[];
+  imported: number;
+  skipped: number;
+  errors: number;
+  created_categories: string[];
+}
+
+// Part 2 — canonical category review (group historical category variants, merge).
+export interface HistoricalCategoryProposal {
+  id: number;
+  name: string;
+  txn_count: number;
+  suggested_action: "merge" | "activate";
+  suggested_target_id: number | null;
+  suggested_target_name: string | null;
+}
+export interface HistoricalReviewTarget {
+  id: number;
+  name: string;
+  is_active: boolean;
+}
+export interface HistoricalCategoryReview {
+  proposals: HistoricalCategoryProposal[];
+  targets: HistoricalReviewTarget[];
+}
+export interface HistoricalMergeDecision {
+  proposal_id: number;
+  action: "activate" | "merge" | "skip";
+  target_id?: number | null;
+}
+export interface HistoricalReviewApplyResult {
+  activated: number;
+  merged: number;
+  skipped: number;
+  reassigned_transactions: number;
+}
+
+// Part 3 — seed rule generation (merchant → category, mined from history).
+export interface HistoricalRuleSeed {
+  merchant: string;
+  sample_merchant: string;
+  category_id: number;
+  category_name: string;
+  count: number;
+  confidence: number;
+  distinct_categories: number;
+}
+export interface HistoricalRuleSeeds {
+  min_count: number;
+  seeds: HistoricalRuleSeed[];
+}
+export interface HistoricalRuleSeedSelection {
+  merchant: string;
+  category_id: number;
+}
+export interface HistoricalRuleSeedApplyResult {
+  created: number;
+  skipped: number;
+}
+
+// Part 4 — seal the shippable seed.db.
+export interface HistoricalSeedExportResult {
+  path: string;
+  deleted: Record<string, number>;
+  kept: Record<string, number>;
+}
+
+// Read a binary file (an .xlsx) as base64 text for the JSON upload payload.
+export function fileToBase64(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(reader.error ?? new Error("Could not read file"));
+    reader.onload = () => {
+      const result = String(reader.result);
+      const comma = result.indexOf(",");
+      resolve(comma >= 0 ? result.slice(comma + 1) : result);
+    };
+    reader.readAsDataURL(file);
+  });
+}
+
 async function getJson<T>(path: string): Promise<T> {
   const res = await fetch(path);
   if (!res.ok) throw new Error(`${res.status} ${res.statusText}`);
@@ -559,6 +680,29 @@ export const api = {
       force_keys?: string[];
     },
   ) => sendJson<ImportResult>("POST", `/api/accounts/${accountId}/imports`, body),
+  previewHistorical: (filename: string, contentB64: string) =>
+    sendJson<HistoricalPreview>("POST", "/api/historical/preview", {
+      filename,
+      content_b64: contentB64,
+    }),
+  importHistorical: (filename: string, contentB64: string, sheets: HistoricalSheetPlan[]) =>
+    sendJson<HistoricalImportResult>("POST", "/api/historical/import", {
+      filename,
+      content_b64: contentB64,
+      sheets,
+    }),
+  getCategoryReview: () => getJson<HistoricalCategoryReview>("/api/historical/category-review"),
+  applyCategoryReview: (decisions: HistoricalMergeDecision[]) =>
+    sendJson<HistoricalReviewApplyResult>("POST", "/api/historical/category-review/apply", {
+      decisions,
+    }),
+  getRuleSeeds: (minCount: number) =>
+    getJson<HistoricalRuleSeeds>(`/api/historical/rule-seeds?min_count=${minCount}`),
+  applyRuleSeeds: (selections: HistoricalRuleSeedSelection[]) =>
+    sendJson<HistoricalRuleSeedApplyResult>("POST", "/api/historical/rule-seeds/apply", {
+      selections,
+    }),
+  exportSeed: () => sendJson<HistoricalSeedExportResult>("POST", "/api/historical/export-seed", {}),
   listImports: () => getJson<ImportHistoryItem[]>("/api/imports"),
   coverage: () => getJson<CoverageResponse>("/api/imports/coverage"),
   deleteImport: (id: number) =>

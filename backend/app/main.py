@@ -31,6 +31,7 @@ from app.dashboards_api import router as dashboards_router
 from app.db import DatabaseLocked, db_state
 from app.dock_api import router as dock_router
 from app.geography_api import router as geography_router
+from app.historical_api import router as historical_router
 from app.ingest_api import history_router as imports_history_router
 from app.ingest_api import router as ingest_router
 from app.learned_map_api import router as learned_map_router
@@ -70,6 +71,7 @@ app.include_router(categories_router)
 app.include_router(accounts_router)
 app.include_router(ingest_router)
 app.include_router(imports_history_router)
+app.include_router(historical_router)
 app.include_router(transactions_router)
 app.include_router(rules_router)
 app.include_router(geography_router)

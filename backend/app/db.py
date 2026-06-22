@@ -66,10 +66,19 @@ class _DBState:
         self._SessionLocal: Optional[sessionmaker[Session]] = None
         self._lock = threading.RLock()
         self._db_path: Optional[Path] = None
+        # Held only in process memory while unlocked (same lifetime as the open
+        # engine). Needed to ATTACH/rekey an encrypted copy — the seed.db export
+        # (slice 1B.1) and the first-launch rekey (1B.2). Cleared on lock().
+        self._passphrase: Optional[str] = None
 
     def is_unlocked(self) -> bool:
         with self._lock:
             return self._engine is not None
+
+    def current_passphrase(self) -> Optional[str]:
+        """The passphrase the DB was unlocked with, or None when locked."""
+        with self._lock:
+            return self._passphrase
 
     def db_exists(self, path: Optional[Path] = None) -> bool:
         return (path or settings.db_path).exists()
@@ -120,6 +129,7 @@ class _DBState:
             self._SessionLocal = sessionmaker(
                 bind=engine, autocommit=False, autoflush=False, future=True
             )
+            self._passphrase = passphrase
             return not db_existed
 
     def lock(self) -> None:
@@ -128,6 +138,7 @@ class _DBState:
                 self._engine.dispose()
                 self._engine = None
                 self._SessionLocal = None
+            self._passphrase = None
 
     @property
     def engine(self) -> Engine:
