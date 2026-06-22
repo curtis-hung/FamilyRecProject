@@ -16,6 +16,7 @@ import { ImportPanel } from "./components/ImportPanel";
 import { HistoricalPanel } from "./components/HistoricalPanel";
 import { RulesPanel } from "./components/RulesPanel";
 import { DashboardsPanel } from "./components/DashboardsPanel";
+import { ReconcilePanel } from "./components/ReconcilePanel";
 import { SettingsPanel } from "./components/SettingsPanel";
 import { TransactionsGrid } from "./components/TransactionsGrid";
 import { api, type SetupStatus } from "./api";
@@ -57,6 +58,7 @@ type View =
   | "accounts"
   | "rules"
   | "dashboards"
+  | "reconcile"
   | "categories"
   | "settings";
 
@@ -116,6 +118,12 @@ function MainShell() {
             Dashboards
           </button>
           <button
+            className={view === "reconcile" ? "navlink active" : "navlink"}
+            onClick={() => setView("reconcile")}
+          >
+            Reconcile
+          </button>
+          <button
             className={view === "categories" ? "navlink active" : "navlink"}
             onClick={() => setView("categories")}
           >
@@ -128,7 +136,7 @@ function MainShell() {
             Settings
           </button>
         </nav>
-        <span className="phase">slice 1B.1 — historical import</span>
+        <span className="phase">phase 2 — reconciliation</span>
         <button onClick={handleLock} disabled={locking} className="lock-btn">
           {locking ? "..." : "Lock"}
         </button>
@@ -145,6 +153,7 @@ function MainShell() {
         {view === "accounts" && <AccountsPanel />}
         {view === "categories" && <CategoriesPanel />}
         {view === "dashboards" && <DashboardsPanel active={view === "dashboards"} />}
+        {view === "reconcile" && <ReconcilePanel />}
         {view === "settings" && <SettingsPanel active={view === "settings"} />}
         <div style={{ display: view === "rules" ? undefined : "none" }}>
           <RulesPanel active={view === "rules"} />

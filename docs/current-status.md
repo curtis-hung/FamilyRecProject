@@ -4,7 +4,9 @@ Updated at the end of every working session.
 
 ## Phase
 
-**Phase 1A is FEATURE-COMPLETE** (all 11 slices committed; 1A.11 = `bea935e`). **Slice 1B.1 (historical Excel import) is now FEATURE-COMPLETE — all four parts built (import, category review, seed-rule generation, `seed.db` export).** 137/137 pytest green, `tsc` + `vite build` clean, with four end-to-end smoke tests against a real encrypted DB (import→re-import dedupe; category-review group→merge; rule-seed mine→apply; **seal `seed.db`→reopen under dev passphrase, history stripped, secrets kept, wrong key rejected**).
+**Phase 1A is FEATURE-COMPLETE** (1A.11 = `bea935e`). **Slice 1B.1 (historical Excel import) is FEATURE-COMPLETE** (`208c277`, all 4 parts). **Phase 2 (reconciliation) has begun: chunk A — central account + deposit ingestion + entity attribution (slices 2.1–2.2) — built this session.** 145/145 pytest green, `tsc` + `vite build` clean, with an end-to-end HTTP smoke test (create central account → import statement → matched deposit → building, unmatched → Needs-Review, fee → sentinels → building dashboard tally reflects the reimbursement).
+
+**Why Phase 2 now (not 1B.2):** slice 1B.2 (packaging) can't be built on this Mac — no Rust/Tauri/PyInstaller, and the Windows MSI (Wix) needs a Windows VM — and it's premature until Phase 1A is validated on real data. Reconciliation is a feature the trainer asked for repeatedly and is fully doable here. Decision logged 2026-06-21.
 
 The categorization cascade is complete (recurring → one-off → learned/geography → card default → Claude API → sentinel on both axes). **Why 1B.1 now, before the "live-in" period finishes:** its first three parts (import history, derive categories, seed the learned map) *improve* the categorization quality the live-in period validates — they aren't packaging. Only part 4 (`seed.db` export) is distribution. See `docs/decisions.md` 2026-06-21.
 
@@ -181,17 +183,29 @@ Architecture §8 / §9B. A **dev/training tool**, not shipped. All four chunks b
 
 Overall 1B.1 (all 4 parts) — **Verified**: 137/137 pytest, `tsc` + `vite build` clean, four smoke tests green. **Not yet** clicked through in a browser by the trainer.
 
+### Phase 2 — Reconciliation, chunk A (central account + deposit attribution; slices 2.1–2.2)
+Architecture §10. The key leverage: the **per-entity running tally already built in the dashboards** (signed sum of charges + reimbursements since the reconciliation start, §8.2) *is* the reconciliation metric — so getting central-account deposits in and attributed to buildings immediately answers "what's outstanding per building."
+- **`run_ingest` refactored to inject classification** (`classify` callback + `source` + `post_classify`), default = the existing credit-card cascade (behavior unchanged; verified by the existing ingest/imports/transactions tests). Lets non-card sources reuse the parse/dedupe/source-file scaffolding.
+- **Generic adapter** (`adapters/generic.py`, `bank='generic'`): trusts the CSV's signs (deposits positive, debits negative — the bank-account convention), for accounts without a dedicated adapter. Registered alongside BofA.
+- **Central deposit attribution** (`app/ingest/central.py`): `run_central_ingest` injects a classifier that, for each **deposit** (amount > 0), matches a building's name/slug in the description → `Reimbursement` category + that building (green); no/ambiguous match → `Needs-Review` (red, §2.2). **Non-deposits** → sentinels (never skew a building tally). Rows get `source='csv_central'`, `*_source='central_deposit'`. The `Reimbursement` category is lazily get-or-created (active).
+- **At-most-one central account**: partial unique index `uq_one_central_account` (migration **0010** + declared on the model so the test harness enforces it too).
+- **API**: `GET/POST /api/accounts/central` (create the one central account; 409 if it exists); central imports route through `run_central_ingest` via the existing `POST /api/accounts/{id}/imports` (dispatch on `kind`). The credit-card list still excludes the central account.
+- **Frontend**: a new **Reconcile** tab (`ReconcilePanel.tsx`) — sets up the central account if missing, then imports its statement by **reusing `ImportPanel` pinned to that account** (`ImportPanel` gained an optional `account` prop: no dropdown, bank-statement copy). Points to Dashboards for the per-building outstanding balances.
+- **Verified**: 145/145 pytest (new `test_central.py`: generic-adapter signs, building matching incl. ambiguous, deposit attribution matched/unmatched, non-deposit→sentinels, Reimbursement-created-once, at-most-one central app-level 409 + DB-index). `tsc` + `vite build` clean. HTTP smoke test green (above). **Not yet** clicked through in a browser.
+
 ## What's in progress
 
-**Slice 1B.1 is feature-complete (all 4 parts) and committed this session.** Nothing uncommitted.
+**Phase 2 chunk A (reconciliation foundation) is built but not yet committed** (this session). Remaining Phase 2 chunks (architecture §10) are not started:
+- **Chunk B — formal reconciliation runs** (2.3, 2.5, 2.8): a `reconciliation_runs` table (window + lag buffer), per-entity period results (`reconciliation_entity_results`), and a report view (per-entity status, drill-down to settling deposits / settled charges).
+- **Chunk C — advanced workflow** (2.4, 2.6, 2.7, 2.9): CSV-coverage gating before a run, lump-sum deposit allocation across periods, carry-forward of outstanding balances, and the per-entity red-flag threshold on the dashboard tally.
 
 ## What's next
 
-**Slice 1B.2 — distribution: Tauri shell + PyInstaller sidecar + Windows MSI** (`docs/architecture.md` §9B). It reads `build/seed.db` (produced by 1B.1 part 4) as a pre-existing artifact, wraps the React frontend in Tauri, bundles the FastAPI backend as a sidecar, and builds the MSI (Wix). Includes the first-launch flow (detect no DB → copy seed → prompt passphrase → `PRAGMA rekey`) and the dev "Reset to seed" affordance. **Then 1B.3** — Windows smoke tests + handoff dry-run.
+**Commit Phase 2 chunk A, then build chunk B (reconciliation runs + report).** Then chunk C. Slice **1B.2 (packaging) is deferred** — it can't be built on this Mac (no Rust/Tauri/PyInstaller; Windows MSI needs a VM) and is premature until Phase 1A is validated on real data.
 
-In parallel, the **Phase 1A "live-in-it" validation** continues (real statements, daily loop, build up the learned map + rules) — and the trainer can now bulk-load historical data via the Historical tab to accelerate it, then `Export build/seed.db` when ready to package.
+In parallel, the **Phase 1A "live-in-it" validation** continues — and the trainer can now bulk-load history (Historical tab) and reconcile against the central account (Reconcile tab) to accelerate it.
 
-**Browser pass still owed for 1B.1**: the new Historical tab (4 steps) is verified by tests + smoke scripts but not yet clicked through in a browser — the trainer's DoD step (upload a real workbook → walk steps 1–4).
+**Browser pass still owed** for the new **Historical** tab (1B.1, 4 steps) and **Reconcile** tab (Phase 2 chunk A) — both are verified by tests + smoke scripts but not yet clicked through in a browser.
 
 ### Deferred (carry forward)
 - **Server-side AG Grid row model** for >5k rows — the list endpoint already paginates; the grid loads up to 1000 client-side. Swap in the infinite/server row model when real volume warrants.

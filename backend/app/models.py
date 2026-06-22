@@ -24,11 +24,13 @@ from sqlalchemy import (
     Date,
     DateTime,
     ForeignKey,
+    Index,
     Integer,
     String,
     Text,
     UniqueConstraint,
     func,
+    text,
 )
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 
@@ -94,6 +96,9 @@ class Account(Base):
 
     __table_args__ = (
         CheckConstraint("kind IN ('credit_card','central')", name="ck_accounts_kind"),
+        # At most one central (reimbursement) account — §1.2. Partial unique index;
+        # created for existing DBs by migration 0010, and here for fresh schemas.
+        Index("uq_one_central_account", "kind", unique=True, sqlite_where=text("kind = 'central'")),
     )
 
 

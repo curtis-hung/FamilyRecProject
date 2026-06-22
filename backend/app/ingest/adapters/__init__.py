@@ -11,9 +11,11 @@ from __future__ import annotations
 
 from app.ingest.adapters.base import IngestAdapter
 from app.ingest.adapters.bofa import BankOfAmericaAdapter
+from app.ingest.adapters.generic import GenericAdapter
 
 _ADAPTERS: list[IngestAdapter] = [
     BankOfAmericaAdapter(),
+    GenericAdapter(),
 ]
 
 

@@ -56,6 +56,13 @@ class AccountCreate(BaseModel):
     notes: Optional[str] = None
 
 
+class CentralCreate(BaseModel):
+    display_name: str = Field(min_length=1, max_length=80)
+    bank: str = Field(default="generic", min_length=1, max_length=40)
+    last4: Optional[str] = Field(default=None, pattern=r"^\d{4}$")
+    notes: Optional[str] = None
+
+
 class AccountPatch(BaseModel):
     display_name: Optional[str] = Field(default=None, min_length=1, max_length=80)
     bank: Optional[str] = Field(default=None, min_length=1, max_length=40)
@@ -128,6 +135,38 @@ def _serialize(a: Account, count: int) -> AccountOut:
         notes=a.notes,
         transaction_count=count,
     )
+
+
+@router.get("/central", response_model=Optional[AccountOut])
+def get_central(s: Session = Depends(get_session)) -> Optional[AccountOut]:
+    """The single central (reimbursement) account, or null if not set up yet."""
+    acct = s.query(Account).filter(Account.kind == "central").first()
+    if acct is None:
+        return None
+    count = s.query(func.count(Transaction.id)).filter_by(account_id=acct.id).scalar() or 0
+    return _serialize(acct, count)
+
+
+@router.post("/central", response_model=AccountOut, status_code=201)
+def create_central(body: CentralCreate, s: Session = Depends(get_session)) -> AccountOut:
+    """Create the one central reimbursement account (Phase 2). 409 if one exists."""
+    _validate_bank(body.bank)
+    if s.query(Account).filter(Account.kind == "central").first():
+        raise HTTPException(status_code=409, detail="A central account already exists.")
+    if s.query(Account).filter_by(display_name=body.display_name).first():
+        raise HTTPException(status_code=409, detail=f"Account already exists: {body.display_name}")
+    acct = Account(
+        kind="central",
+        display_name=body.display_name,
+        bank=body.bank,
+        last4=body.last4,
+        default_cost_center_id=None,
+        sort_order=0,
+        notes=body.notes,
+    )
+    s.add(acct)
+    s.flush()
+    return _serialize(acct, 0)
 
 
 @router.post("", response_model=AccountOut, status_code=201)

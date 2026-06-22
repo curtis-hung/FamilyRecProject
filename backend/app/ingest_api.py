@@ -120,8 +120,8 @@ def _get_card(s: Session, account_id: int) -> Account:
     acct = s.get(Account, account_id)
     if acct is None:
         raise HTTPException(status_code=404, detail="Account not found")
-    if acct.kind != "credit_card":
-        raise HTTPException(status_code=400, detail="Imports are only supported for credit cards")
+    if acct.kind not in ("credit_card", "central"):
+        raise HTTPException(status_code=400, detail="Imports are only supported for accounts")
     return acct
 
 
@@ -174,8 +174,16 @@ def run_import(
     account_id: int, body: ImportBody, s: Session = Depends(get_session)
 ) -> ImportResultOut:
     acct = _get_card(s, account_id)
+    # The central reimbursement account runs deposit attribution instead of the
+    # credit-card cascade (Phase 2); both share run_ingest's parse/dedupe path.
+    if acct.kind == "central":
+        from app.ingest.central import run_central_ingest
+
+        ingest = run_central_ingest
+    else:
+        ingest = run_ingest
     try:
-        result = run_ingest(
+        result = ingest(
             s,
             acct,
             body.filename,

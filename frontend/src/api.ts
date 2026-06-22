@@ -629,6 +629,9 @@ export const api = {
     ),
 
   listBanks: () => getJson<Bank[]>("/api/accounts/banks"),
+  getCentralAccount: () => getJson<Account | null>("/api/accounts/central"),
+  createCentralAccount: (body: { display_name: string; bank: string; last4?: string | null }) =>
+    sendJson<Account>("POST", "/api/accounts/central", body),
   listAccounts: (opts: { only_active?: boolean } = {}) => {
     const qs = opts.only_active ? "?only_active=true" : "";
     return getJson<Account[]>(`/api/accounts${qs}`);

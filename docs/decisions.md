@@ -4,6 +4,30 @@ Running log of meaningful decisions and their reasoning. Newest entries at the t
 
 ---
 
+## 2026-06-21 — Phase 2 pulled ahead of slice 1B.2; reconciliation chunk A (central account + deposit attribution)
+
+**Context:** After 1B.1, the plan's next item was slice 1B.2 (Tauri + PyInstaller + Windows MSI packaging). The trainer chose, instead, to build **Phase 2 reconciliation** (the bank-vs-credit-card comparison they'd asked for twice).
+
+**Decisions:**
+
+- **1B.2 is deferred; Phase 2 is pulled forward.** Two concrete reasons beyond the trainer's preference: (1) **1B.2 can't be built or verified on this Mac** — no Rust/Cargo/Tauri CLI/PyInstaller installed, and the Windows MSI (Wix) only builds on Windows; the slice's own DoD requires a Windows VM. (2) It's **pure packaging, premature** until Phase 1A categorization is validated on real data (the plan gates 1B behind the live-in period). Reconciliation, by contrast, is a feature the operator needs and is fully buildable on Mac. When packaging is wanted, 1B.2 needs a Windows environment.
+
+- **Reconciliation reuses the existing per-entity running tally instead of new math.** The dashboards (1A.11) already compute each building's tally = signed sum of charges (negative) + reimbursements (positive) since `reconciliation_start_date` (§8.2). So chunk A's whole job is to **get reimbursement deposits in and attributed to buildings** — then the existing tally *is* "what's outstanding." No duplicate reconciliation arithmetic; the formal run/report objects (chunk B) will read the same transactions.
+
+- **`run_ingest` was refactored to inject the per-row classifier + source + post-step**, defaulting to the exact existing credit-card cascade (verified unchanged by the existing ingest/imports/transactions tests). The central account injects deposit attribution and `source='csv_central'`. Chosen over a separate copy of the ingest loop so there's **one** dedupe/source-file implementation (the fiddly part) — duplicating it risked subtle dedupe drift between the two paths.
+
+- **A generic adapter** (`bank='generic'`, `flip_sign=False` — trust the CSV's signs) covers the central bank account and any other bank without a dedicated adapter. Bank statements use money-in-positive / money-out-negative, which already matches our internal convention.
+
+- **Deposit attribution (§2.2):** a deposit (amount > 0) whose description contains exactly one building's name/slug → `Reimbursement` category + that building (green); zero or ambiguous matches → `Needs-Review` (red). Non-deposit central rows → sentinels, so a stray bank fee never skews a building's tally. New source value `central_deposit` (extends the §2 enum, like `historical_seed`). The `Reimbursement` category is lazily created (active) on first central import rather than seeded globally, keeping it scoped to reconciliation users.
+
+- **At-most-one central account** is enforced by a partial unique index (`uq_one_central_account`, migration 0010 + declared on the model so the in-memory test harness enforces it too), with an app-level 409 as the friendly guard. "Exactly one" can't be a pure constraint, so the row is created on demand via `POST /api/accounts/central`.
+
+- **No new reconciliation tab for the import itself — `ImportPanel` is reused, pinned to the central account** (new optional `account` prop: no card dropdown, bank-statement copy). The new **Reconcile** tab handles central-account setup + hosts that pinned import; it's where chunk B's run/report UI will live. Avoids duplicating the proven preview→mapping→dedupe→result UI.
+
+**Reasoning:** Chunk A delivers the trainer's actual ask (compare deposits against charges, see per-building outstanding) with the least new surface by leaning on what's already built and tested — the dashboard tally and the ingest pipeline. The formal reconciliation-run objects, coverage gating, lump-sum allocation, and carry-forward (§10 2.3–2.9) are the follow-on chunks B and C.
+
+---
+
 ## 2026-06-21 — Slice 1B.1 (foundation): historical Excel import
 
 **Context:** First chunk of slice 1B.1 (architecture §8 / §9B). 1B.1 is the historical-Excel import — a dev/training tool, not shipped. The slice has four parts: (1) import historical rows, (2) derive canonical categories from the historical category column with a variant-merge review, (3) seed the learned vendor map from frequent (merchant, category) pairs, (4) export the slimmed `seed.db`. This session built **part 1 (the foundation)**; parts 2–4 are the follow-on chunks.

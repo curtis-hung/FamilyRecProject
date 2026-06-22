@@ -34,9 +34,12 @@ type Phase =
   | { kind: "importing" }
   | { kind: "result"; result: ImportResult };
 
-export function ImportPanel() {
-  const [accounts, setAccounts] = useState<Account[] | null>(null);
-  const [accountId, setAccountId] = useState<number | null>(null);
+export function ImportPanel({ account }: { account?: Account } = {}) {
+  // When `account` is provided (e.g. the central reimbursement account from the
+  // Reconcile tab), the panel is pinned to it: no card dropdown, no fetch.
+  const pinned = account ?? null;
+  const [accounts, setAccounts] = useState<Account[] | null>(pinned ? [pinned] : null);
+  const [accountId, setAccountId] = useState<number | null>(pinned ? pinned.id : null);
   const [error, setError] = useState<string | null>(null);
   const [phase, setPhase] = useState<Phase>({ kind: "idle" });
   const [dragging, setDragging] = useState(false);
@@ -49,6 +52,7 @@ export function ImportPanel() {
   const importMappingRef = useRef<ColumnMapping | null>(null);
 
   useEffect(() => {
+    if (pinned) return; // pinned to a specific account — nothing to fetch
     api
       .listAccounts({ only_active: true })
       .then((a) => {
@@ -56,7 +60,7 @@ export function ImportPanel() {
         if (a[0]) setAccountId(a[0].id);
       })
       .catch((e: Error) => setError(e.message));
-  }, []);
+  }, [pinned]);
 
   function reset() {
     fileRef.current = null;
@@ -153,11 +157,21 @@ export function ImportPanel() {
   // the mapping is whatever we last imported with, captured below.
   return (
     <div className="panel import-panel">
-      <h2>Import statements</h2>
+      <h2>{pinned ? "Import bank statement" : "Import statements"}</h2>
       <p className="panel-help">
-        Drop a credit-card CSV to bring its transactions in. The first time you upload a new
-        statement layout, you'll map its columns once; we remember it for that card after that.
-        Everything lands flagged red for review — categorizing comes next.
+        {pinned ? (
+          <>
+            Drop the reimbursement account's CSV. Deposits are matched to a building by their
+            description and tagged as reimbursements; outstanding balances show in{" "}
+            <strong>Dashboards</strong>. The first time you upload a layout, map its columns once.
+          </>
+        ) : (
+          <>
+            Drop a credit-card CSV to bring its transactions in. The first time you upload a new
+            statement layout, you'll map its columns once; we remember it for that card after that.
+            Everything lands flagged red for review — categorizing comes next.
+          </>
+        )}
       </p>
 
       {accounts.length === 0 ? (
@@ -166,21 +180,31 @@ export function ImportPanel() {
         </p>
       ) : (
         <>
-          <label className="import-account">
-            <span>Card</span>
-            <select
-              value={accountId ?? ""}
-              onChange={(e) => setAccountId(Number(e.target.value))}
-              disabled={phase.kind === "previewing" || phase.kind === "importing"}
-            >
-              {accounts.map((a) => (
-                <option key={a.id} value={a.id}>
-                  {a.display_name} ({a.bank}
-                  {a.last4 ? ` ••${a.last4}` : ""})
-                </option>
-              ))}
-            </select>
-          </label>
+          {pinned ? (
+            <div className="import-account">
+              <span>Account</span>
+              <strong>
+                {pinned.display_name}
+                {pinned.bank ? ` (${pinned.bank}${pinned.last4 ? ` ••${pinned.last4}` : ""})` : ""}
+              </strong>
+            </div>
+          ) : (
+            <label className="import-account">
+              <span>Card</span>
+              <select
+                value={accountId ?? ""}
+                onChange={(e) => setAccountId(Number(e.target.value))}
+                disabled={phase.kind === "previewing" || phase.kind === "importing"}
+              >
+                {accounts.map((a) => (
+                  <option key={a.id} value={a.id}>
+                    {a.display_name} ({a.bank}
+                    {a.last4 ? ` ••${a.last4}` : ""})
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
 
           {error && <div className="panel-error">{error}</div>}
 

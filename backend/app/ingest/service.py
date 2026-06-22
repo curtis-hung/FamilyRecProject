@@ -26,6 +26,7 @@ import io
 from collections import defaultdict
 from dataclasses import dataclass, field
 from datetime import date
+from typing import Callable
 
 from sqlalchemy.orm import Session
 
@@ -48,6 +49,11 @@ from app.models import (
     Transaction,
     TransactionEvent,
 )
+
+# Injectable per-row classification (run_ingest). The default is the credit-card
+# cascade; Phase 2's central account injects deposit attribution instead.
+RowClassifier = Callable[["NormalizedRow"], "categorizer.CategorizationResult"]
+PostClassifier = Callable[["Session", "Transaction"], None]
 
 
 # ─── Parsed/normalized intermediate shapes ─────────────────────────────────────
@@ -242,6 +248,9 @@ def run_ingest(
     *,
     save_mapping: bool = False,
     force_keys: list[str] | None = None,
+    classify: "RowClassifier | None" = None,
+    source: str = "csv_credit_card",
+    post_classify: "PostClassifier | None" = None,
 ) -> ImportResult:
     import json
 
@@ -251,24 +260,49 @@ def run_ingest(
     sig = header_signature(headers)
     force = set(force_keys or [])
 
-    # The categorizer (rules cascade + learned vendor map) runs on every fresh
-    # row, falling back to the sentinels when nothing matches. Loaded once.
-    rules = categorizer.load_rules(s)
-    learned_map = categorizer.load_learned_map(s)
-    geo_rules = categorizer.load_geography_rules(s)
-    sentinels = categorizer.load_sentinels(s)
-
-    # Claude fallback (slice 1A.9) only runs at ingest when the operator has both
-    # set a key and turned on "auto-classify with AI" — it's a paid network call,
-    # so it's opt-in. Built once per batch; None when off or no key.
-    from app.models import SETTING_CLAUDE_AUTO_CLASSIFY, Setting
-
+    # Row classification is injectable so non-credit-card sources (Phase 2's
+    # central reimbursement account) can run their own attribution while reusing
+    # this parse / dedupe / source-file scaffolding. The default is the existing
+    # credit-card cascade + the opt-in Claude fallback — behavior unchanged.
     classifier = None
-    auto = s.get(Setting, SETTING_CLAUDE_AUTO_CLASSIFY)
-    if auto is not None and auto.value == "true":
-        from app import claude_classify
+    if classify is None:
+        rules = categorizer.load_rules(s)
+        learned_map = categorizer.load_learned_map(s)
+        geo_rules = categorizer.load_geography_rules(s)
+        sentinels = categorizer.load_sentinels(s)
 
-        classifier = claude_classify.build_classifier(s)
+        def classify(nr: NormalizedRow) -> categorizer.CategorizationResult:
+            return categorizer.categorize(
+                categorizer.TxnFacts(
+                    merchant=nr.merchant,
+                    description_raw=nr.description_raw,
+                    description_normalized=nr.description_normalized,
+                    amount_cents=nr.amount_cents,
+                    account_id=account.id,
+                    default_cost_center_id=account.default_cost_center_id,
+                    location_city=nr.location_city,
+                    location_state=nr.location_state,
+                ),
+                rules,
+                learned_map,
+                sentinels,
+                geo_rules,
+            )
+
+        # Claude fallback (slice 1A.9) only runs at ingest when the operator has
+        # both set a key and turned on "auto-classify with AI" — a paid network
+        # call, so it's opt-in. Built once per batch; None when off or no key.
+        from app.models import SETTING_CLAUDE_AUTO_CLASSIFY, Setting
+
+        auto = s.get(Setting, SETTING_CLAUDE_AUTO_CLASSIFY)
+        if post_classify is None and auto is not None and auto.value == "true":
+            from app import claude_classify
+
+            classifier = claude_classify.build_classifier(s)
+            if classifier is not None:
+
+                def post_classify(session: Session, txn: Transaction) -> None:
+                    classifier.classify_txn(session, txn)
 
     # Pre-load existing dedupe keys for this account in one query.
     existing_keys: set[str] = {
@@ -343,22 +377,7 @@ def run_ingest(
         if is_dup:
             key = f"{nr.dedupe_key}:forced:{source_file.id}:{idx}"
 
-        result = categorizer.categorize(
-            categorizer.TxnFacts(
-                merchant=nr.merchant,
-                description_raw=nr.description_raw,
-                description_normalized=nr.description_normalized,
-                amount_cents=nr.amount_cents,
-                account_id=account.id,
-                default_cost_center_id=account.default_cost_center_id,
-                location_city=nr.location_city,
-                location_state=nr.location_state,
-            ),
-            rules,
-            learned_map,
-            sentinels,
-            geo_rules,
-        )
+        result = classify(nr)
         txn = Transaction(
             account_id=account.id,
             posted_date=nr.posted_date,
@@ -382,7 +401,7 @@ def run_ingest(
             entity_ref_id=result.entity_ref_id,
             entity_confidence=result.entity_confidence,
             entity_explanation=result.entity_explanation,
-            source="csv_credit_card",
+            source=source,
             source_file_id=source_file.id,
             dedupe_key=key,
         )
@@ -396,8 +415,8 @@ def run_ingest(
                     )
                 )
         # AI fallback: only for rows that fell through to a sentinel (opt-in).
-        if classifier is not None:
-            classifier.classify_txn(s, txn)
+        if post_classify is not None:
+            post_classify(s, txn)
         seen.add(key)
         imported += 1
         if len(imported_preview) < 100:
