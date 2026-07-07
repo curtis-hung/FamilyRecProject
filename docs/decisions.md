@@ -4,6 +4,24 @@ Running log of meaningful decisions and their reasoning. Newest entries at the t
 
 ---
 
+## 2026-07-07 — Reconciliation chunk B (formal runs + report) + mid-session-lock fix
+
+**Decisions:**
+
+- **A run persists per-building results but computes them from the same signed amounts the dashboard already uses.** `outstanding = charges − reimbursements` where charges = money-out magnitude and reimbursements = money-in magnitude for the building's transactions in `[window_start, window_end]`. This is the dashboard tally (§8.2) decomposed into its two halves, so a run over "all time since reconciliation start" agrees with the dashboard tally by construction — no second source of truth for "what's owed". The `reconciliation_entity_results` rows are a **snapshot** (for history / carry-forward / lump-sum in chunk C), not a competing computation.
+
+- **Reconciliation is per-building (business cost centers), sentinels and personal entities excluded.** The reimbursement flow is management-company→family-per-building; people aren't reconciled against a counterparty, and `Needs-Review`/`Unassigned-*` are holding pens, not real entities. Idle buildings (no window activity) are omitted from a run's report to keep it focused (carry-forward in chunk C will re-introduce buildings with prior balances).
+
+- **A run is computed synchronously on create (status `completed`); `lag_buffer_days` + a draft/blocked lifecycle are stored but inert until chunk C** adds CSV-coverage gating (a run should refuse/flag when an account lacks imported data covering the window + lag). Storing the columns now avoids a migration later.
+
+- **The report drills down by recomputing from the window, not by persisting transaction links.** `entity_transactions(run, cost_center)` just re-queries the window — cheaper than a join table and always consistent with edits. (If lump-sum allocation in chunk C needs to *pin* which deposit settled which charge, that gets its own table then.)
+
+- **Mid-session DB lock (423) now re-prompts for the passphrase.** Editing backend files with `make dev` running restarts uvicorn (`--reload`), dropping the in-memory passphrase → the DB locks → the still-open frontend surfaced raw 423s (the trainer saw this on the Historical tab). Fix: `api.ts` dispatches a `recon:db-locked` window event on any 423; `PassphraseGate` listens and re-checks auth status, re-showing the unlock gate. Chosen over auto-reloading the page (which would lose in-progress form state) — the gate remounts children only after a successful re-unlock. This is the general fix for the long-standing "DatabaseLocked can fire mid-session" note.
+
+**Reasoning:** Chunk B turns the running tally into an auditable, savable artifact (a run you can revisit and drill into) without inventing new financial math — it reads the same transactions the dashboards do. The lock fix removes a real papercut that will recur throughout the live-in period whenever the backend restarts.
+
+---
+
 ## 2026-06-21 — Phase 2 pulled ahead of slice 1B.2; reconciliation chunk A (central account + deposit attribution)
 
 **Context:** After 1B.1, the plan's next item was slice 1B.2 (Tauri + PyInstaller + Windows MSI packaging). The trainer chose, instead, to build **Phase 2 reconciliation** (the bank-vs-credit-card comparison they'd asked for twice).

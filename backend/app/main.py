@@ -35,6 +35,7 @@ from app.historical_api import router as historical_router
 from app.ingest_api import history_router as imports_history_router
 from app.ingest_api import router as ingest_router
 from app.learned_map_api import router as learned_map_router
+from app.reconcile_api import router as reconcile_router
 from app.rules_api import router as rules_router
 from app.settings_api import router as settings_router
 from app.transactions_api import router as transactions_router
@@ -78,6 +79,7 @@ app.include_router(geography_router)
 app.include_router(dock_router)
 app.include_router(dashboards_router)
 app.include_router(learned_map_router)
+app.include_router(reconcile_router)
 app.include_router(ai_router)
 app.include_router(settings_router)
 

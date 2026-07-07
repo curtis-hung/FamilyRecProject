@@ -6,8 +6,25 @@
 // settled. Formal reconciliation runs + a report view arrive in the next chunk.
 
 import { useEffect, useState } from "react";
-import { api, type Account, type Bank } from "../api";
+import {
+  api,
+  formatCents,
+  type Account,
+  type Bank,
+  type ReconDrillTxn,
+  type ReconRunDetail,
+  type ReconRunSummary,
+} from "../api";
 import { ImportPanel } from "./ImportPanel";
+
+function isoToday(): string {
+  return new Date().toISOString().slice(0, 10);
+}
+function isoDaysAgo(days: number): string {
+  const d = new Date();
+  d.setDate(d.getDate() - days);
+  return d.toISOString().slice(0, 10);
+}
 
 export function ReconcilePanel() {
   const [central, setCentral] = useState<Account | null | undefined>(undefined); // undefined = loading
@@ -52,6 +69,233 @@ export function ReconcilePanel() {
         </p>
       </div>
       <ImportPanel account={central} />
+      <ReconciliationRuns />
+    </>
+  );
+}
+
+// ─── Reconciliation runs + report (chunk B) ────────────────────────────────────
+
+function statusLabel(e: { status: string; outstanding_cents: number }): string {
+  if (e.status === "settled") return "settled";
+  if (e.status === "overpaid") return `overpaid ${formatCents(-e.outstanding_cents)}`;
+  return `${formatCents(e.outstanding_cents)} owed`;
+}
+
+function ReconciliationRuns() {
+  const [runs, setRuns] = useState<ReconRunSummary[] | null>(null);
+  const [start, setStart] = useState(isoDaysAgo(90));
+  const [end, setEnd] = useState(isoToday());
+  const [detail, setDetail] = useState<ReconRunDetail | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  function loadRuns() {
+    api.listReconRuns().then(setRuns).catch((e: Error) => setError(e.message));
+  }
+  useEffect(loadRuns, []);
+
+  async function run() {
+    setBusy(true);
+    setError(null);
+    try {
+      const d = await api.createReconRun({ window_start: start, window_end: end });
+      setDetail(d);
+      loadRuns();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function view(id: number) {
+    setError(null);
+    try {
+      setDetail(await api.getReconRun(id));
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    }
+  }
+
+  async function remove(id: number) {
+    if (!window.confirm("Delete this reconciliation run?")) return;
+    await api.deleteReconRun(id);
+    if (detail?.id === id) setDetail(null);
+    loadRuns();
+  }
+
+  return (
+    <div className="panel">
+      <h2>Reconciliation runs</h2>
+      <p className="panel-help">
+        Pick a window and reconcile: for each building, we total the charges you've imported against
+        the reimbursements deposited, and show what's still <strong>outstanding</strong> (owed to the
+        family). Runs are saved so you can revisit them.
+      </p>
+
+      {error && <div className="panel-error">{error}</div>}
+
+      <div className="recon-runform">
+        <label className="mapping-field">
+          <span>From</span>
+          <input type="date" value={start} onChange={(e) => setStart(e.target.value)} />
+        </label>
+        <label className="mapping-field">
+          <span>To</span>
+          <input type="date" value={end} onChange={(e) => setEnd(e.target.value)} />
+        </label>
+        <button onClick={run} disabled={busy || !start || !end}>
+          {busy ? "Running…" : "Run reconciliation"}
+        </button>
+      </div>
+
+      {runs && runs.length > 0 && (
+        <table className="ctable recon-runs">
+          <thead>
+            <tr>
+              <th>Window</th>
+              <th className="num">Buildings</th>
+              <th className="num">Outstanding</th>
+              <th></th>
+            </tr>
+          </thead>
+          <tbody>
+            {runs.map((r) => (
+              <tr key={r.id} className={detail?.id === r.id ? "active" : ""}>
+                <td>
+                  {r.window_start} → {r.window_end}
+                </td>
+                <td className="num">{r.entity_count}</td>
+                <td className="num">{formatCents(r.total_outstanding_cents)}</td>
+                <td className="actions">
+                  <button className="ghost" onClick={() => view(r.id)}>
+                    View
+                  </button>
+                  <button className="ghost" onClick={() => remove(r.id)}>
+                    Delete
+                  </button>
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+
+      {detail && <RunReport detail={detail} />}
+    </div>
+  );
+}
+
+function RunReport({ detail }: { detail: ReconRunDetail }) {
+  return (
+    <div className="recon-report">
+      <h3>
+        {detail.window_start} → {detail.window_end}
+        <span className="muted">
+          {" "}
+          · total outstanding {formatCents(detail.total_outstanding_cents)}
+        </span>
+      </h3>
+      {detail.entities.length === 0 ? (
+        <p className="muted">No building activity in this window.</p>
+      ) : (
+        <table className="ctable">
+          <thead>
+            <tr>
+              <th></th>
+              <th>Building</th>
+              <th className="num">Charges</th>
+              <th className="num">Reimbursed</th>
+              <th className="num">Outstanding</th>
+              <th>Status</th>
+            </tr>
+          </thead>
+          <tbody>
+            {detail.entities.map((e) => (
+              <EntityRow key={e.cost_center_id} runId={detail.id} entity={e} />
+            ))}
+          </tbody>
+        </table>
+      )}
+    </div>
+  );
+}
+
+function EntityRow({
+  runId,
+  entity,
+}: {
+  runId: number;
+  entity: ReconRunDetail["entities"][number];
+}) {
+  const [open, setOpen] = useState(false);
+  const [txns, setTxns] = useState<ReconDrillTxn[] | null>(null);
+
+  async function toggle() {
+    const next = !open;
+    setOpen(next);
+    if (next && txns === null) {
+      try {
+        setTxns(await api.reconEntityTransactions(runId, entity.cost_center_id));
+      } catch {
+        setTxns([]);
+      }
+    }
+  }
+
+  return (
+    <>
+      <tr className={`recon-entity status-${entity.status}`}>
+        <td>
+          <button className="ghost recon-expand" onClick={toggle} aria-label="Toggle details">
+            {open ? "▾" : "▸"}
+          </button>
+        </td>
+        <td>{entity.name}</td>
+        <td className="num">{formatCents(entity.charges_cents)}</td>
+        <td className="num">{formatCents(entity.reimbursements_cents)}</td>
+        <td className="num">{formatCents(entity.outstanding_cents)}</td>
+        <td>
+          <span className={`recon-badge recon-${entity.status}`}>{statusLabel(entity)}</span>
+        </td>
+      </tr>
+      {open && (
+        <tr>
+          <td colSpan={6} className="recon-drill">
+            {txns === null ? (
+              <span className="muted">Loading…</span>
+            ) : txns.length === 0 ? (
+              <span className="muted">No transactions.</span>
+            ) : (
+              <table className="ctable">
+                <thead>
+                  <tr>
+                    <th>Date</th>
+                    <th>Description</th>
+                    <th>Account</th>
+                    <th>Kind</th>
+                    <th className="num">Amount</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {txns.map((t) => (
+                    <tr key={t.id}>
+                      <td>{t.posted_date}</td>
+                      <td>{t.merchant ?? t.description_raw}</td>
+                      <td>{t.account_display_name}</td>
+                      <td>{t.kind}</td>
+                      <td className={`num ${t.amount_cents < 0 ? "neg" : "pos"}`}>
+                        {formatCents(t.amount_cents)}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            )}
+          </td>
+        </tr>
+      )}
     </>
   );
 }

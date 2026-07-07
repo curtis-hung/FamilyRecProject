@@ -430,6 +430,59 @@ class DockSnooze(Base):
     )
 
 
+# ─── Reconciliation runs (Phase 2, §10 slices 2.3 / 2.5) ───────────────────────
+
+
+class ReconciliationRun(Base):
+    """One reconciliation over a date window (docs/architecture.md §10 2.3).
+
+    A run sums each building's charges and reimbursements within
+    ``[window_start, window_end]`` and persists the per-entity results. Computed
+    synchronously on create (status ``'completed'``); the ``lag_buffer_days`` and
+    a draft/blocked lifecycle become meaningful with coverage gating (chunk C).
+    """
+
+    __tablename__ = "reconciliation_runs"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    window_start: Mapped[date] = mapped_column(Date, nullable=False)
+    window_end: Mapped[date] = mapped_column(Date, nullable=False)
+    lag_buffer_days: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    status: Mapped[str] = mapped_column(String, nullable=False, default="completed")
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime, nullable=False, server_default=func.current_timestamp()
+    )
+    completed_at: Mapped[Optional[datetime]] = mapped_column(DateTime)
+
+
+class ReconciliationEntityResult(Base):
+    """Per-building result for a run (docs/architecture.md §10 2.5).
+
+    ``charges_cents`` / ``reimbursements_cents`` are positive magnitudes;
+    ``outstanding_cents = charges - reimbursements`` (positive = still owed to the
+    family, negative = overpaid, zero = settled)."""
+
+    __tablename__ = "reconciliation_entity_results"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    reconciliation_run_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("reconciliation_runs.id"), nullable=False
+    )
+    cost_center_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("cost_centers.id"), nullable=False
+    )
+    charges_cents: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    reimbursements_cents: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    outstanding_cents: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    charge_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    reimbursement_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    status: Mapped[str] = mapped_column(String, nullable=False, default="settled")
+
+    __table_args__ = (
+        UniqueConstraint("reconciliation_run_id", "cost_center_id", name="uq_recon_entity"),
+    )
+
+
 # Secret keys + the model setting key (slice 1A.9).
 SECRET_ANTHROPIC_API_KEY = "anthropic_api_key"
 SETTING_CLAUDE_MODEL = "claude_model"

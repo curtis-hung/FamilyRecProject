@@ -28,6 +28,17 @@ export function PassphraseGate({ children }: Props) {
       );
   }, []);
 
+  // If any request reports the DB locked mid-session (backend restarted / dev
+  // --reload dropped the in-memory passphrase), re-check status so this gate
+  // re-prompts for the passphrase instead of leaving a raw 423 in some panel.
+  useEffect(() => {
+    function onLocked() {
+      api.authStatus().then(setStatus).catch(() => {});
+    }
+    window.addEventListener("recon:db-locked", onLocked);
+    return () => window.removeEventListener("recon:db-locked", onLocked);
+  }, []);
+
   if (error && !status) {
     return <ErrorScreen message={error} />;
   }

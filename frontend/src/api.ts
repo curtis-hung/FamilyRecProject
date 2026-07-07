@@ -553,9 +553,55 @@ export function fileToBase64(file: File): Promise<string> {
   });
 }
 
+// A 423 means the DB was locked mid-session — almost always a backend restart
+// (dev `--reload`, or the machine slept), which drops the in-memory passphrase.
+// Broadcast it so the PassphraseGate can re-prompt instead of leaving raw errors
+// scattered across whichever panel happened to fire the request.
+function notifyIfLocked(res: Response): void {
+  if (res.status === 423) window.dispatchEvent(new Event("recon:db-locked"));
+}
+
+// Reconciliation runs (Phase 2, §10 chunk B).
+export interface ReconEntityResult {
+  cost_center_id: number;
+  name: string;
+  charges_cents: number;
+  reimbursements_cents: number;
+  outstanding_cents: number; // charges − reimbursements (positive = owed to family)
+  charge_count: number;
+  reimbursement_count: number;
+  status: "settled" | "outstanding" | "overpaid" | string;
+}
+export interface ReconRunSummary {
+  id: number;
+  window_start: string;
+  window_end: string;
+  lag_buffer_days: number;
+  status: string;
+  created_at: string;
+  total_outstanding_cents: number;
+  entity_count: number;
+}
+export interface ReconRunDetail extends ReconRunSummary {
+  entities: ReconEntityResult[];
+}
+export interface ReconDrillTxn {
+  id: number;
+  posted_date: string;
+  merchant: string | null;
+  description_raw: string;
+  amount_cents: number;
+  account_display_name: string;
+  kind: "charge" | "reimbursement" | string;
+  source: string;
+}
+
 async function getJson<T>(path: string): Promise<T> {
   const res = await fetch(path);
-  if (!res.ok) throw new Error(`${res.status} ${res.statusText}`);
+  if (!res.ok) {
+    notifyIfLocked(res);
+    throw new Error(`${res.status} ${res.statusText}`);
+  }
   return res.json() as Promise<T>;
 }
 
@@ -566,6 +612,7 @@ async function sendJson<T>(method: string, path: string, body: unknown): Promise
     body: JSON.stringify(body),
   });
   if (!res.ok) {
+    notifyIfLocked(res);
     const detail = await res
       .json()
       .then((j: { detail?: string }) => j.detail ?? res.statusText)
@@ -611,6 +658,7 @@ export const api = {
     const qs = opts?.cascade ? "?cascade=true" : "";
     const res = await fetch(`/api/categories/${id}${qs}`, { method: "DELETE" });
     if (res.status === 204) return;
+    notifyIfLocked(res);
     const detail = await res
       .json()
       .then((j: { detail?: string }) => j.detail ?? res.statusText)
@@ -632,6 +680,25 @@ export const api = {
   getCentralAccount: () => getJson<Account | null>("/api/accounts/central"),
   createCentralAccount: (body: { display_name: string; bank: string; last4?: string | null }) =>
     sendJson<Account>("POST", "/api/accounts/central", body),
+
+  createReconRun: (body: { window_start: string; window_end: string; lag_buffer_days?: number }) =>
+    sendJson<ReconRunDetail>("POST", "/api/reconciliation/runs", body),
+  listReconRuns: () => getJson<ReconRunSummary[]>("/api/reconciliation/runs"),
+  getReconRun: (id: number) => getJson<ReconRunDetail>(`/api/reconciliation/runs/${id}`),
+  reconEntityTransactions: (runId: number, costCenterId: number) =>
+    getJson<ReconDrillTxn[]>(
+      `/api/reconciliation/runs/${runId}/entities/${costCenterId}/transactions`,
+    ),
+  deleteReconRun: async (id: number) => {
+    const res = await fetch(`/api/reconciliation/runs/${id}`, { method: "DELETE" });
+    if (res.status === 204) return;
+    notifyIfLocked(res);
+    const detail = await res
+      .json()
+      .then((j: { detail?: string }) => j.detail ?? res.statusText)
+      .catch(() => res.statusText);
+    throw new Error(detail);
+  },
   listAccounts: (opts: { only_active?: boolean } = {}) => {
     const qs = opts.only_active ? "?only_active=true" : "";
     return getJson<Account[]>(`/api/accounts${qs}`);
@@ -659,6 +726,7 @@ export const api = {
     const qs = opts?.cascade ? "?cascade=true" : "";
     const res = await fetch(`/api/accounts/${id}${qs}`, { method: "DELETE" });
     if (res.status === 204) return;
+    notifyIfLocked(res);
     const detail = await res
       .json()
       .then((j: { detail?: string }) => j.detail ?? res.statusText)
@@ -756,6 +824,7 @@ export const api = {
   deleteRule: async (id: number) => {
     const res = await fetch(`/api/rules/${id}`, { method: "DELETE" });
     if (res.status === 204) return;
+    notifyIfLocked(res);
     const detail = await res
       .json()
       .then((j: { detail?: string }) => j.detail ?? res.statusText)
@@ -801,6 +870,7 @@ export const api = {
   deleteGeoRule: async (id: number) => {
     const res = await fetch(`/api/geography-rules/${id}`, { method: "DELETE" });
     if (res.status === 204) return;
+    notifyIfLocked(res);
     const detail = await res
       .json()
       .then((j: { detail?: string }) => j.detail ?? res.statusText)
