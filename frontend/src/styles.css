@@ -2044,12 +2044,15 @@ input.loc-state {
   left: 50%;
   transform: translateX(-50%);
   display: flex;
+  flex-wrap: wrap; /* wrap its controls instead of overflowing on a narrow window */
+  justify-content: center;
   align-items: center;
   gap: 12px;
   padding: 10px 16px;
+  max-width: calc(100vw - 32px); /* never extend past the viewport edges */
   background: var(--panel);
-  border: 1px solid rgba(79, 140, 255, 0.4);
-  border-radius: 10px;
+  border: 1px solid var(--accent-strong);
+  border-radius: var(--r-lg);
   box-shadow: 0 8px 28px rgba(0, 0, 0, 0.5);
   z-index: 20;
 }
