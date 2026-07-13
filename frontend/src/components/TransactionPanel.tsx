@@ -5,7 +5,7 @@
 // confidence; an override control (reuses the manual-override path, which also
 // teaches the learned vendor map); and the change history.
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   api,
   formatCents,
@@ -84,6 +84,7 @@ export function TransactionPanel({
   const [confirming, setConfirming] = useState(false);
   const [asking, setAsking] = useState(false);
   const [ruleMsg, setRuleMsg] = useState<string | null>(null);
+  const closeRef = useRef<HTMLButtonElement>(null);
 
   const load = useCallback(async () => {
     const detail = await api.getTransaction(txnId);
@@ -104,6 +105,11 @@ export function TransactionPanel({
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [onClose]);
+
+  // Move focus into the dialog on open so keyboard/screen-reader users land here.
+  useEffect(() => {
+    closeRef.current?.focus();
+  }, []);
 
   async function saveOverride() {
     if (!d) return;
@@ -190,10 +196,10 @@ export function TransactionPanel({
   const dirty = d ? Number(catId) !== d.category_id || Number(ccId) !== d.cost_center_id : false;
 
   return (
-    <aside className="why-panel">
+    <aside className="why-panel" role="dialog" aria-modal="true" aria-label="Transaction details">
       <div className="why-head">
         <strong>Why?</strong>
-        <button className="ghost" onClick={onClose} title="Close (Esc)">
+        <button className="ghost" ref={closeRef} onClick={onClose} title="Close (Esc)" aria-label="Close">
           ✕
         </button>
       </div>

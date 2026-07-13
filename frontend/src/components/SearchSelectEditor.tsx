@@ -67,16 +67,24 @@ export function SearchSelectEditor(props: Props) {
         className="cell-combo-input"
         value={text}
         placeholder="Type to filter…"
+        role="combobox"
+        aria-expanded
+        aria-controls="cell-combo-list"
+        aria-autocomplete="list"
+        aria-activedescendant={filtered[highlight] ? `cell-combo-opt-${highlight}` : undefined}
         onChange={(e) => {
           setText(e.target.value);
           setHighlight(0);
         }}
         onKeyDown={onKeyDown}
       />
-      <ul className="cell-combo-list" ref={listRef}>
+      <ul className="cell-combo-list" id="cell-combo-list" role="listbox" ref={listRef}>
         {filtered.map((v, i) => (
           <li
             key={v}
+            id={`cell-combo-opt-${i}`}
+            role="option"
+            aria-selected={i === highlight}
             className={i === highlight ? "active" : undefined}
             // onMouseDown (not onClick) so we commit before the input's blur fires.
             onMouseDown={(e) => {
