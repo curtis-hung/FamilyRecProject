@@ -65,7 +65,7 @@ export function ReconcilePanel() {
   }
 
   return (
-    <>
+    <div className="reconcile-tab">
       <div className="panel">
         <h2>Reconciliation</h2>
         <p className="panel-help">
@@ -78,7 +78,7 @@ export function ReconcilePanel() {
       </div>
       <ImportPanel account={central} />
       <ReconciliationRuns />
-    </>
+    </div>
   );
 }
 

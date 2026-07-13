@@ -111,11 +111,13 @@ def test_summary_headlines_by_kind(session):
     assert summaries["Curtis"].headline_cents == 1000  # total spend (out), positive magnitude
 
 
-def test_recent_transactions_last_30_days(session):
-    _txn(session, "curtis", -1000, date(2026, 6, 10))  # recent
-    _txn(session, "curtis", -2000, date(2026, 1, 1))  # old → not in recent
+def test_recent_transactions_all_time_newest_first(session):
+    # Recent activity now returns every transaction (newest first, capped at 200);
+    # the dashboard's window selector filters it client-side, so both rows appear.
+    _txn(session, "curtis", -1000, date(2026, 6, 10))
+    _txn(session, "curtis", -2000, date(2026, 1, 1))
     d = dashboards.entity_detail(session, _cc(session, "curtis"), today=TODAY)
-    assert [r.posted_date for r in d.recent] == [date(2026, 6, 10)]
+    assert [r.posted_date for r in d.recent] == [date(2026, 6, 10), date(2026, 1, 1)]
 
 
 def test_detail_none_for_sentinel(session):

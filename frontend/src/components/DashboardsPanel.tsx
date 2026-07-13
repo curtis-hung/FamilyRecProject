@@ -21,6 +21,23 @@ const PALETTE = [
   "#3bc9db", "#ffa94d", "#9775fa", "#69db7c", "#ff8787",
 ];
 
+// The window presets that drive BOTH spend-by-category and recent activity.
+// days = 0 means all-time. Defined here (not from detail.windows) so the
+// selector also shows for business entities, which don't compute spend windows.
+const WINDOW_OPTIONS: { days: number; label: string }[] = [
+  { days: 30, label: "30d" },
+  { days: 90, label: "90d" },
+  { days: 365, label: "1y" },
+  { days: 0, label: "All" },
+];
+
+function windowCutoffIso(windowDays: number): string | null {
+  if (windowDays === 0) return null; // all-time
+  const d = new Date();
+  d.setDate(d.getDate() - windowDays);
+  return d.toISOString().slice(0, 10);
+}
+
 export function DashboardsPanel({ active = true }: { active?: boolean }) {
   const [summaries, setSummaries] = useState<EntitySummary[] | null>(null);
   const [selectedId, setSelectedId] = useState<number | null>(null);
@@ -123,6 +140,14 @@ function DashDetail({
     [detail, windowDays],
   );
   const business = detail.kind === "business";
+  const winLabel = WINDOW_OPTIONS.find((w) => w.days === windowDays)?.label ?? "";
+
+  // Recent activity now follows the same window selector as spend-by-category.
+  const recentFiltered = useMemo(() => {
+    const cutoff = windowCutoffIso(windowDays);
+    return cutoff ? detail.recent.filter((r) => r.posted_date >= cutoff) : detail.recent;
+  }, [detail.recent, windowDays]);
+
   return (
     <>
       <header className="dash-head">
@@ -133,6 +158,19 @@ function DashDetail({
             <span className="muted"> · last activity {detail.last_activity}</span>
           )}
           <span className="muted"> · {detail.txn_count} transactions</span>
+        </div>
+        {/* One window selector drives spend-by-category (personal) AND recent
+            activity (both kinds). */}
+        <div className="dash-windows">
+          {WINDOW_OPTIONS.map((w) => (
+            <button
+              key={w.days}
+              className={`preset${w.days === windowDays ? " active" : ""}`}
+              onClick={() => onWindow(w.days)}
+            >
+              {w.label}
+            </button>
+          ))}
         </div>
       </header>
 
@@ -158,29 +196,16 @@ function DashDetail({
         </div>
       ) : (
         <div className="dash-card">
-          <div className="dash-card-head">
-            <div className="dash-tally-label">Spend by category</div>
-            <div className="dash-windows">
-              {detail.windows.map((w) => (
-                <button
-                  key={w.days}
-                  className={`preset${w.days === (win?.days ?? -1) ? " active" : ""}`}
-                  onClick={() => onWindow(w.days)}
-                >
-                  {w.label}
-                </button>
-              ))}
-            </div>
-          </div>
+          <div className="dash-tally-label">Spend by category · {winLabel}</div>
           <div className="dash-total muted">Total spend: {formatCents(win?.total_cents ?? 0)}</div>
           <StackedBar cats={win?.by_category ?? []} total={win?.total_cents ?? 0} />
         </div>
       )}
 
       <div className="dash-card">
-        <div className="dash-tally-label">Recent activity (30 days)</div>
-        {detail.recent.length === 0 ? (
-          <p className="muted">Nothing in the last 30 days.</p>
+        <div className="dash-tally-label">Recent activity · {winLabel}</div>
+        {recentFiltered.length === 0 ? (
+          <p className="muted">Nothing in this window.</p>
         ) : (
           <table className="ctable">
             <thead>
@@ -193,7 +218,7 @@ function DashDetail({
               </tr>
             </thead>
             <tbody>
-              {detail.recent.map((r) => (
+              {recentFiltered.map((r) => (
                 <tr key={r.id}>
                   <td>
                     <span className={`flag-pill flag-${r.flag}`} />

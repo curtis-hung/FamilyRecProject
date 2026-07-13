@@ -229,6 +229,10 @@ class Transaction(Base):
     )
     teller_category_raw: Mapped[Optional[str]] = mapped_column(String)  # Phase 3
 
+    # Free-text notes the operator types in the grid (migration 0013). Not a
+    # categorization axis — editing it never re-runs the cascade or learns.
+    notes: Mapped[Optional[str]] = mapped_column(Text)
+
     dedupe_key: Mapped[str] = mapped_column(String, nullable=False, unique=True)
 
     created_at: Mapped[datetime] = mapped_column(

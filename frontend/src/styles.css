@@ -508,6 +508,13 @@ input.loc-state {
   gap: 16px;
   min-width: 0;
 }
+.dash-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
 .dash-head h2 {
   display: inline;
   margin-right: 8px;
@@ -2366,4 +2373,17 @@ input.loc-state {
   margin-top: 4px;
   border-top: none;
   padding-top: 0;
+}
+
+/* Reconcile tab: all panels share one width + consistent spacing (the reused
+   ImportPanel is .import-panel = 860px, wider than the default .panel = 720px). */
+.reconcile-tab {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 20px;
+}
+.reconcile-tab .panel {
+  max-width: 860px;
+  width: 100%;
 }

@@ -67,6 +67,7 @@ class TransactionOut(BaseModel):
     merchant: Optional[str] = None
     location_city: Optional[str] = None
     location_state: Optional[str] = None
+    notes: Optional[str] = None
 
     account_id: int
     account_display_name: str
@@ -105,6 +106,7 @@ def _serialize(t: Transaction, acct: Account, cat: Category, cc: CostCenter) -> 
         merchant=t.merchant,
         location_city=t.location_city,
         location_state=t.location_state,
+        notes=t.notes,
         account_id=acct.id,
         account_display_name=acct.display_name,
         account_bank=acct.bank,
@@ -584,6 +586,28 @@ def override_transaction(
     changed = _propagate_learning(s, {taught}) if taught else []
     also = [_serialize_full(s, x) for x in changed if x.id != t.id]
     return OverrideResult(transaction=_serialize_full(s, t), also_updated=also)
+
+
+class NotesBody(BaseModel):
+    notes: Optional[str] = None
+
+
+@router.patch("/{txn_id}/notes", response_model=TransactionOut)
+def update_notes(
+    txn_id: int, body: NotesBody, s: Session = Depends(get_session)
+) -> TransactionOut:
+    """Set the operator's free-text note on a transaction. Not a categorization
+    axis — no cascade, no flag change, no learning; just stores the text."""
+    t = s.get(Transaction, txn_id)
+    if t is None:
+        raise HTTPException(status_code=404, detail="Transaction not found")
+    note = (body.notes or "").strip()
+    t.notes = note or None
+    s.flush()
+    acct = s.get(Account, t.account_id)
+    cat = s.get(Category, t.category_id)
+    cc = s.get(CostCenter, t.cost_center_id)
+    return _serialize(t, acct, cat, cc)
 
 
 class BulkResult(BaseModel):

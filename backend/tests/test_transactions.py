@@ -12,11 +12,13 @@ from app.ingest.service import run_ingest
 from app.models import Account, Base, Category, CostCenter, Transaction, TransactionEvent
 from app.transactions_api import (
     BulkOverrideBody,
+    NotesBody,
     OverrideBody,
     bulk_override,
     flag_counts,
     list_transactions,
     override_transaction,
+    update_notes,
 )
 
 SAMPLE = """Posted Date,Reference Number,Payee,Address,Amount
@@ -144,6 +146,19 @@ def test_manual_assignment_to_sentinels_uses_their_flag_colors(session: Session)
     assert out3.entity_flag == "red"
     # all three keep it out of "green-only" and in the review queue
     assert t.id in {r.id for r in list_transactions(s=session).rows}
+
+
+def test_update_notes_sets_text_without_touching_flags(session: Session):
+    t = session.query(Transaction).order_by(Transaction.id).first()
+    before = (t.category_flag, t.entity_flag, t.categorizer_source, t.entity_source)
+    out = update_notes(t.id, NotesBody(notes="  check with Peggy  "), session)
+    assert out.notes == "check with Peggy"  # trimmed
+    session.refresh(t)
+    assert t.notes == "check with Peggy"
+    # notes is not a categorization axis — nothing about the cascade changes
+    assert (t.category_flag, t.entity_flag, t.categorizer_source, t.entity_source) == before
+    # blank clears it back to NULL
+    assert update_notes(t.id, NotesBody(notes="   "), session).notes is None
 
 
 def test_override_requires_at_least_one_axis():

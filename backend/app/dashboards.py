@@ -13,7 +13,8 @@ Two metrics, by cost-center kind:
   All-time). "Spend" = the magnitude of money-out (charges); credits aren't
   subtracted here so a category bar reads as "what went out".
 
-Both kinds also get a 30-day "recent transactions" list.
+Both kinds also get a "recent transactions" list — all-time, newest first,
+capped at 200; the dashboard's window selector filters it client-side.
 """
 
 from __future__ import annotations
@@ -215,12 +216,10 @@ def entity_detail(s: Session, cost_center_id: int, today: Optional[date] = None)
             )
             windows.append(WindowSpend(days, label, sum(c.spend_cents for c in cats), cats))
 
-    recent_start = today - timedelta(days=30)
-    recent = sorted(
-        (t for t in txns if t.posted_date >= recent_start),
-        key=lambda t: (t.posted_date, t.id),
-        reverse=True,
-    )[:50]
+    # Return the most-recent activity all-time (capped); the dashboard's window
+    # selector (30d / 90d / 1y / All) filters this client-side so "recent" tracks
+    # the same window as spend-by-category.
+    recent = sorted(txns, key=lambda t: (t.posted_date, t.id), reverse=True)[:200]
     recent_out = [
         RecentTxn(
             id=t.id,

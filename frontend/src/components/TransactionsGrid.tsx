@@ -273,6 +273,17 @@ export function TransactionsGrid({ active = true }: { active?: boolean }) {
     const field = e.colDef.field;
     setError(null);
     try {
+      // Notes is a plain text field, not a categorization axis — a separate
+      // endpoint that never re-runs the cascade or learns. Patch the row in place.
+      if (field === "notes") {
+        const next = (e.newValue ?? "") || null;
+        if (next !== (e.oldValue ?? null)) {
+          const updated = await api.updateNotes(e.data.id, next);
+          setRows((rs) => (rs ? rs.map((r) => (r.id === updated.id ? updated : r)) : rs));
+        }
+        return;
+      }
+
       let result: Awaited<ReturnType<typeof api.overrideTransaction>> | null = null;
       if (field === "category_name") {
         const id = catByName.get(e.newValue);
@@ -328,8 +339,14 @@ export function TransactionsGrid({ active = true }: { active?: boolean }) {
         tooltipValueGetter: (p) =>
           p.data && p.data.account_bank ? `${p.data.account_bank}` : "",
       },
-      { headerName: "Merchant", field: "merchant", width: 170 },
-      { headerName: "Description", field: "description_raw", flex: 1, minWidth: 200 },
+      { headerName: "Merchant", field: "merchant", width: 170, tooltipField: "merchant" },
+      {
+        headerName: "Description",
+        field: "description_raw",
+        flex: 1,
+        minWidth: 200,
+        tooltipField: "description_raw",
+      },
       {
         headerName: "Amount",
         field: "amount_cents",
@@ -370,6 +387,17 @@ export function TransactionsGrid({ active = true }: { active?: boolean }) {
         field: "cost_center_kind",
         width: 110,
         cellRenderer: KindCell,
+      },
+      {
+        headerName: "Notes",
+        field: "notes",
+        width: 160,
+        editable: true,
+        cellEditor: "agLargeTextCellEditor",
+        cellEditorPopup: true,
+        cellEditorParams: { maxLength: 2000, rows: 5, cols: 44 },
+        tooltipField: "notes",
+        cellClass: "editable-cell",
       },
       {
         headerName: "",
@@ -628,10 +656,17 @@ export function TransactionsGrid({ active = true }: { active?: boolean }) {
             quickFilterText={search}
             singleClickEdit
             stopEditingWhenCellsLoseFocus
+            tooltipShowDelay={600}
             rowSelection={{
               mode: "multiRow",
               checkboxes: true,
               headerCheckbox: true,
+              // Excel-style range selection lives on the checkboxes: click one
+              // checkbox, then shift-click another to select the whole range
+              // (ctrl/⌘-click toggles individual rows). We deliberately DON'T
+              // enable row-body click selection — with singleClickEdit, a plain
+              // click on any cell would clear the checkbox multi-selection, which
+              // breaks the "check several rows, then click a cell to edit" flow.
               enableClickSelection: false,
               // "Select all" picks only the rows passing the current search/filters,
               // so you can filter to one merchant, select all, and save a rule.

@@ -119,6 +119,7 @@ export interface Transaction {
   merchant: string | null;
   location_city: string | null;
   location_state: string | null;
+  notes: string | null;
   account_id: number;
   account_display_name: string;
   account_bank: string | null;
@@ -804,6 +805,8 @@ export const api = {
     id: number,
     patch: { category_id?: number; cost_center_id?: number },
   ) => sendJson<OverrideResult>("PATCH", `/api/transactions/${id}`, patch),
+  updateNotes: (id: number, notes: string | null) =>
+    sendJson<Transaction>("PATCH", `/api/transactions/${id}/notes`, { notes }),
   bulkOverride: (
     ids: number[],
     patch: { category_id?: number; cost_center_id?: number },

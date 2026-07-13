@@ -50,6 +50,10 @@ export function ImportPanel({ account }: { account?: Account } = {}) {
   const fileRef = useRef<{ filename: string; content: string } | null>(null);
   // The mapping last used to import, reused by the result view's force-import.
   const importMappingRef = useRef<ColumnMapping | null>(null);
+  // Every source_file created during this result session (the initial import
+  // plus any "force-import as new", which each create a NEW source_file). Undo
+  // must delete all of them, else forced rows are orphaned.
+  const importedFileIdsRef = useRef<Set<number>>(new Set());
 
   useEffect(() => {
     if (pinned) return; // pinned to a specific account — nothing to fetch
@@ -64,8 +68,29 @@ export function ImportPanel({ account }: { account?: Account } = {}) {
 
   function reset() {
     fileRef.current = null;
+    importedFileIdsRef.current = new Set();
     setPhase({ kind: "idle" });
     setError(null);
+  }
+
+  async function undoImport() {
+    const ids = [...importedFileIdsRef.current];
+    if (ids.length === 0) return;
+    if (
+      !window.confirm(
+        "Undo this import? It removes the rows that were just imported (e.g. if you " +
+          "picked the wrong account). You can re-import the file afterward.",
+      )
+    )
+      return;
+    try {
+      // Delete every source_file this session created (initial + any forced rows).
+      for (const id of ids) await api.deleteImport(id);
+      setHistoryKey((k) => k + 1);
+      reset();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    }
   }
 
   async function handleFile(file: File) {
@@ -103,6 +128,10 @@ export function ImportPanel({ account }: { account?: Account } = {}) {
         save_mapping: saveMapping,
         force_keys: forceKeys,
       });
+      // Fresh import → this is the session's first (and so far only) source_file.
+      importedFileIdsRef.current = new Set(
+        result.source_file_id != null ? [result.source_file_id] : [],
+      );
       setPhase({ kind: "result", result });
       setHistoryKey((k) => k + 1);
     } catch (e) {
@@ -129,6 +158,8 @@ export function ImportPanel({ account }: { account?: Account } = {}) {
         skipped: prior.skipped - res.imported,
         skipped_rows: prior.skipped_rows.filter((r) => r.dedupe_key !== key),
       };
+      // A force-import creates its OWN source_file — track it so Undo removes it too.
+      if (res.source_file_id != null) importedFileIdsRef.current.add(res.source_file_id);
       setPhase({ kind: "result", result: merged });
       setHistoryKey((k) => k + 1);
     } catch (e) {
@@ -229,6 +260,7 @@ export function ImportPanel({ account }: { account?: Account } = {}) {
               result={phase.result}
               mapping={importMappingRef.current}
               onForce={(mapping, key) => forceImport(mapping, key, phase.result)}
+              onUndo={undoImport}
               onDone={reset}
             />
           )}
@@ -381,11 +413,13 @@ function ResultView({
   result,
   mapping,
   onForce,
+  onUndo,
   onDone,
 }: {
   result: ImportResult;
   mapping: ColumnMapping;
   onForce: (mapping: ColumnMapping, key: string) => void;
+  onUndo: () => void;
   onDone: () => void;
 }) {
   const [showSkipped, setShowSkipped] = useState(false);
@@ -411,6 +445,11 @@ function ResultView({
         {result.skipped > 0 && (
           <button className="ghost" onClick={() => setShowSkipped((v) => !v)}>
             {showSkipped ? "Hide skipped" : `View skipped (${result.skipped})`}
+          </button>
+        )}
+        {result.source_file_id != null && result.imported > 0 && (
+          <button className="ghost danger" onClick={onUndo}>
+            Undo import
           </button>
         )}
         <button onClick={onDone}>Import another</button>
