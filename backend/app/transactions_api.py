@@ -13,9 +13,10 @@ Endpoints:
 - ``POST /api/transactions/bulk`` — apply the same override to many rows at once
   (the grid's bulk-apply toolbar).
 
-The effective flag colour is computed in Python here (max of the two sub-flags)
-rather than read from the generated ``flag_color_effective`` column, so the same
-logic works in unit tests against a plain SQLite schema.
+Flag filtering (``_apply_flag_filter``) and the dock counts query the indexed
+``flag_color_effective`` generated column directly. The per-row output still
+computes the effective colour in Python (``_serialize``) so an in-flight edit is
+reflected without a DB refresh; both agree by construction.
 """
 
 from __future__ import annotations
@@ -26,7 +27,7 @@ from typing import Annotated, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, model_validator
-from sqlalchemy import and_, func, or_
+from sqlalchemy import func, or_
 from sqlalchemy.orm import Session
 
 from app import categorizer
@@ -125,21 +126,23 @@ def _serialize(t: Transaction, acct: Account, cat: Category, cc: CostCenter) -> 
 
 
 def _apply_flag_filter(q, flag: str):
-    """`flag` ∈ {all, review, red, yellow, green}. 'review' (default) = the
-    operator's daily queue: anything not fully green."""
-    cat, ent = Transaction.category_flag, Transaction.entity_flag
-    not_green = or_(cat != "green", ent != "green")
-    is_red = or_(cat == "red", ent == "red")
+    """`flag` ∈ {all, review, red, yellow, green}. Filters on the indexed
+    `flag_color_effective` generated column (the more severe of the two
+    sub-flags), so the operator's default "review" view uses the index instead of
+    scanning. 'review' (default) = the daily queue: anything not fully green."""
+    eff = Transaction.flag_color_effective
     if flag == "all":
         return q
     if flag == "red":
-        return q.filter(is_red)
+        return q.filter(eff == "red")
     if flag == "green":
-        return q.filter(and_(cat == "green", ent == "green"))
+        return q.filter(eff == "green")
     if flag == "yellow":
-        return q.filter(and_(not_green, ~is_red))
-    # default: review = yellow + red
-    return q.filter(not_green)
+        return q.filter(eff == "yellow")
+    # default: review = yellow + red. Expressed as IN (not `!= 'green'`) because
+    # SQLite can use the index for IN but never for `!=` — and the column only
+    # ever holds these three values, so the two are equivalent.
+    return q.filter(eff.in_(["yellow", "red"]))
 
 
 @router.get("", response_model=TransactionList)
@@ -213,7 +216,7 @@ def flag_counts(
     date_to: Optional[date] = None,
     s: Session = Depends(get_session),
 ) -> FlagCounts:
-    q = s.query(Transaction.category_flag, Transaction.entity_flag, func.count(Transaction.id))
+    q = s.query(Transaction.flag_color_effective, func.count(Transaction.id))
     if account_id is not None:
         q = q.filter(Transaction.account_id == account_id)
     if cost_center_id is not None:
@@ -222,10 +225,10 @@ def flag_counts(
         q = q.filter(Transaction.posted_date >= date_from)
     if date_to is not None:
         q = q.filter(Transaction.posted_date <= date_to)
-    rows = q.group_by(Transaction.category_flag, Transaction.entity_flag).all()
+    rows = q.group_by(Transaction.flag_color_effective).all()
     counts = {"red": 0, "yellow": 0, "green": 0}
-    for cat_flag, ent_flag, n in rows:
-        counts[_effective(cat_flag, ent_flag)] += n
+    for color, n in rows:
+        counts[color] += n
     total = sum(counts.values())
     return FlagCounts(red=counts["red"], yellow=counts["yellow"], green=counts["green"], total=total)
 

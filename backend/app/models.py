@@ -21,6 +21,7 @@ from typing import Optional
 from sqlalchemy import (
     Boolean,
     CheckConstraint,
+    Computed,
     Date,
     DateTime,
     ForeignKey,
@@ -184,26 +185,48 @@ class Transaction(Base):
     location_state: Mapped[Optional[str]] = mapped_column(String)
 
     category_id: Mapped[int] = mapped_column(Integer, ForeignKey("categories.id"), nullable=False)
+    # Indexed (migration 0012): filtered constantly by the dashboards, reconcile,
+    # and flag-dock surfaces.
     cost_center_id: Mapped[int] = mapped_column(
-        Integer, ForeignKey("cost_centers.id"), nullable=False
+        Integer, ForeignKey("cost_centers.id"), nullable=False, index=True
     )
 
     category_flag: Mapped[str] = mapped_column(String, nullable=False)
     entity_flag: Mapped[str] = mapped_column(String, nullable=False)
-    # `flag_color_effective` is a generated column — defined in the migration.
+    # Displayed flag colour = the more severe of the two sub-flags. A STORED
+    # generated + indexed column (created by migration 0001). Declared here with
+    # `Computed` so the model-built test schema has it too, letting queries filter
+    # and group on this one indexed column instead of recomputing from the two raw
+    # flags. Read-only: the DB computes it, so it's excluded from INSERT/UPDATE.
+    flag_color_effective: Mapped[str] = mapped_column(
+        String,
+        Computed(
+            "CASE "
+            "WHEN category_flag = 'red' OR entity_flag = 'red' THEN 'red' "
+            "WHEN category_flag = 'yellow' OR entity_flag = 'yellow' THEN 'yellow' "
+            "ELSE 'green' END",
+            persisted=True,
+        ),
+    )
 
     categorizer_source: Mapped[str] = mapped_column(String, nullable=False)
-    categorizer_ref_id: Mapped[Optional[int]] = mapped_column(Integer)
+    # Indexed (migration 0012): the flag dock's overdue check filters on the two
+    # rule-ref columns to find a recurring rule's past matches.
+    categorizer_ref_id: Mapped[Optional[int]] = mapped_column(Integer, index=True)
     categorizer_explanation: Mapped[Optional[str]] = mapped_column(Text)
     categorizer_confidence: Mapped[Optional[float]]
 
     entity_source: Mapped[str] = mapped_column(String, nullable=False)
-    entity_ref_id: Mapped[Optional[int]] = mapped_column(Integer)
+    entity_ref_id: Mapped[Optional[int]] = mapped_column(Integer, index=True)
     entity_explanation: Mapped[Optional[str]] = mapped_column(Text)
     entity_confidence: Mapped[Optional[float]]
 
     source: Mapped[str] = mapped_column(String, nullable=False)
-    source_file_id: Mapped[Optional[int]] = mapped_column(Integer, ForeignKey("source_files.id"))
+    # Indexed (migration 0012): "delete an import" and import-history counts
+    # filter/group by this.
+    source_file_id: Mapped[Optional[int]] = mapped_column(
+        Integer, ForeignKey("source_files.id"), index=True
+    )
     teller_category_raw: Mapped[Optional[str]] = mapped_column(String)  # Phase 3
 
     dedupe_key: Mapped[str] = mapped_column(String, nullable=False, unique=True)
@@ -235,8 +258,10 @@ class TransactionEvent(Base):
     __tablename__ = "transaction_events"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    # Indexed (migration 0012): read per-transaction by the "Why?" panel and
+    # cascade-deleted with a transaction / import / account.
     transaction_id: Mapped[int] = mapped_column(
-        Integer, ForeignKey("transactions.id"), nullable=False
+        Integer, ForeignKey("transactions.id"), nullable=False, index=True
     )
     kind: Mapped[str] = mapped_column(String, nullable=False)
     payload_json: Mapped[Optional[str]] = mapped_column(Text)

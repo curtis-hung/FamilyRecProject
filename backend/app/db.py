@@ -114,16 +114,21 @@ class _DBState:
                     raise WrongPassphrase("Incorrect passphrase for existing database") from e
                 raise
 
-            # Apply recommended pragmas on every checkout.
+            # Apply recommended pragmas on every checkout. `busy_timeout` makes a
+            # momentarily-locked DB wait and retry (up to 5s) instead of raising
+            # "database is locked" immediately — e.g. when the seed.db export's
+            # read connection or a WAL checkpoint briefly contends with a write.
             @event.listens_for(engine, "connect")
             def _set_pragmas(dbapi_conn, _):
                 dbapi_conn.execute("PRAGMA foreign_keys = ON")
                 dbapi_conn.execute("PRAGMA journal_mode = WAL")
+                dbapi_conn.execute("PRAGMA busy_timeout = 5000")
 
             # Ensure pragmas apply to the single pooled connection too.
             with engine.connect() as conn:
                 conn.exec_driver_sql("PRAGMA foreign_keys = ON")
                 conn.exec_driver_sql("PRAGMA journal_mode = WAL")
+                conn.exec_driver_sql("PRAGMA busy_timeout = 5000")
 
             self._engine = engine
             self._SessionLocal = sessionmaker(

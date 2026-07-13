@@ -4,6 +4,26 @@ Running log of meaningful decisions and their reasoning. Newest entries at the t
 
 ---
 
+## 2026-07-08 — Backend performance audit: hot-path indexes + SQL-side aggregation
+
+**Context:** A backend audit for data bottlenecks. The API and ingest layers were already clean (single `GROUP BY … → dict` count lookups, one-time key/rule preloads — no N+1). Two classes of inefficiency remained, both of which worsen as the `transactions` table grows over the live-in period.
+
+**Decisions:**
+
+- **Added indexes on the transaction columns the reporting surfaces filter/join on** (migration `0012`, mirrored onto the models with `index=True`): `transactions.cost_center_id`, `transactions.source_file_id`, `transactions.categorizer_ref_id`, `transactions.entity_ref_id`, and `transaction_events.transaction_id`. Only `posted_date`, `account_id`, `flag_color_effective`, and `dedupe_key` were indexed before, so dashboards/reconcile/dock/Why-panel each scanned the whole table. `cost_center_id` is the highest-value one (filtered by dashboards, reconciliation, and the dock). Pure-additive DDL — no behaviour change, verified by `EXPLAIN QUERY PLAN` now showing `SEARCH … USING INDEX`.
+
+- **Rewrote three reporting functions to aggregate in SQL instead of looping in Python.** `dashboards.entity_summaries` and `reconcile.compute_and_persist_run` each ran one query *per* cost center / building and summed the rows in Python (an N+1 that also hauled every row into memory); both are now a single `GROUP BY cost_center_id` with conditional `SUM`/`COUNT`/`MAX`. `dock.overdue_recurring` ran ~2 queries per recurring rule (past matches + coverage); it now does one batched match-date query (bucketed per rule in Python) plus one grouped per-card coverage query. Outputs are byte-for-byte identical — the tricky semantics (exclude pre-reconciliation dates from the business tally, count only money-out for personal spend, skip idle buildings, coverage-aware overdue) are all expressed in SQL. Guarded by the existing 152 tests.
+
+- **Tier-3 polish, done in the same session:**
+  - **Wired up the previously-unused indexed `flag_color_effective` generated column.** It's now declared on the `Transaction` model via SQLAlchemy `Computed(..., persisted=True)` — so the model-built *test* schema has it too, not just the migration-built prod schema — and the grid flag filter, the dock flag-counts, and `dock.entity_groups` now filter/group on that one indexed column instead of recomputing the effective colour from the two raw (unindexed) sub-flags. The operator's default "review" view is expressed as `flag_color_effective IN ('yellow','red')` rather than `!= 'green'` because SQLite uses an index for `IN` but never for `!=` (the column only ever holds those three values, so they're equivalent). `EXPLAIN QUERY PLAN` confirms both the review view and selective flag filters now `SEARCH … USING INDEX`. `_serialize` still computes the effective colour in Python so an in-flight edit shows without a DB refresh. Chosen over *dropping* the index — the column + index already existed and are genuinely useful; the only thing missing was using them.
+  - **`entity_detail` now selects only the ~7 columns it aggregates** (not the full row incl. description text) and computes the business sparkline in a single moving-pointer pass instead of re-summing every transaction at all 13 weekly breakpoints.
+  - **Added `PRAGMA busy_timeout = 5000` in `db.py`** so a momentarily-locked DB waits and retries instead of raising "database is locked" immediately (e.g. the seed.db export's read connection or a WAL checkpoint briefly contending). The single-shared-connection `StaticPool` design is unchanged (still the right call for a single-user local app); this is just hardening.
+  - *Observed while verifying:* SQLite only uses these indexes for the selective cases once it has stats — a one-time `ANALYZE` (e.g. wired into unlock) would help the planner on real data. Left as a future nicety.
+
+**Reasoning:** The indexes are the cheapest large win — no logic risk, and they compound as data grows. The aggregation rewrites push summation into SQLite (which is what it's for) and remove the per-entity N+1, so a dashboard/reconcile load stops being O(entities × table scan). Both changes are internal — no API shape or behaviour change — so nothing downstream (frontend, tests) had to move.
+
+---
+
 ## 2026-07-07 — Reconciliation chunk B (formal runs + report) + mid-session-lock fix
 
 **Decisions:**

@@ -22,7 +22,7 @@ from dataclasses import dataclass, field
 from datetime import date, datetime
 from typing import Optional
 
-from sqlalchemy import func
+from sqlalchemy import case, func
 from sqlalchemy.orm import Session
 
 from app.models import (
@@ -119,21 +119,34 @@ def compute_and_persist_run(
     s.add(run)
     s.flush()  # need run.id for the result rows
 
-    for b in _buildings(s):
-        amounts = [
-            a
-            for (a,) in s.query(Transaction.amount_cents)
+    buildings = _buildings(s)
+    building_ids = [b.id for b in buildings]
+
+    # One grouped pass decomposes each building's window transactions into charges
+    # (money-out magnitude) and reimbursements (money-in), with counts, instead of
+    # a query per building. Zero-amount rows count toward neither (they can't).
+    agg: dict[int, tuple[int, int, int, int]] = {}
+    if building_ids:
+        agg = {
+            cc_id: (int(charges or 0), int(reimb or 0), int(ch_count or 0), int(re_count or 0))
+            for cc_id, charges, reimb, ch_count, re_count in s.query(
+                Transaction.cost_center_id,
+                func.sum(case((Transaction.amount_cents < 0, -Transaction.amount_cents), else_=0)),
+                func.sum(case((Transaction.amount_cents > 0, Transaction.amount_cents), else_=0)),
+                func.sum(case((Transaction.amount_cents < 0, 1), else_=0)),
+                func.sum(case((Transaction.amount_cents > 0, 1), else_=0)),
+            )
             .filter(
-                Transaction.cost_center_id == b.id,
+                Transaction.cost_center_id.in_(building_ids),
                 Transaction.posted_date >= window_start,
                 Transaction.posted_date <= window_end,
             )
+            .group_by(Transaction.cost_center_id)
             .all()
-        ]
-        charges = sum(-a for a in amounts if a < 0)
-        reimbursements = sum(a for a in amounts if a > 0)
-        charge_count = sum(1 for a in amounts if a < 0)
-        reimbursement_count = sum(1 for a in amounts if a > 0)
+        }
+
+    for b in buildings:
+        charges, reimbursements, charge_count, reimbursement_count = agg.get(b.id, (0, 0, 0, 0))
         if charge_count == 0 and reimbursement_count == 0:
             continue  # idle building this window
         outstanding = charges - reimbursements

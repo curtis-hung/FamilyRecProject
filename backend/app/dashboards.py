@@ -22,6 +22,7 @@ from dataclasses import dataclass, field
 from datetime import date, timedelta
 from typing import Optional
 
+from sqlalchemy import case, func
 from sqlalchemy.orm import Session
 
 from app.models import Category, CostCenter, Setting, Transaction
@@ -109,24 +110,46 @@ def _spend_out(amount_cents: int) -> int:
 def entity_summaries(s: Session, today: Optional[date] = None) -> list[EntitySummary]:
     today = today or date.today()
     recon = _recon_start(s)
+
+    # One grouped pass over all transactions instead of a query per cost center.
+    # We compute both headline candidates for every cost center and pick the one
+    # its kind needs below:
+    #   - business signed tally = sum of amounts since the reconciliation start
+    #     (all amounts if no recon date is set);
+    #   - personal spend = sum of money-out magnitudes (credits contribute 0).
+    if recon is None:
+        business_tally = func.sum(Transaction.amount_cents)
+    else:
+        business_tally = func.sum(
+            case((Transaction.posted_date >= recon, Transaction.amount_cents), else_=0)
+        )
+    personal_spend = func.sum(
+        case((Transaction.amount_cents < 0, -Transaction.amount_cents), else_=0)
+    )
+    agg = {
+        cc_id: (biz, personal, count, last)
+        for cc_id, biz, personal, count, last in s.query(
+            Transaction.cost_center_id,
+            business_tally,
+            personal_spend,
+            func.count(Transaction.id),
+            func.max(Transaction.posted_date),
+        )
+        .group_by(Transaction.cost_center_id)
+        .all()
+    }
+
     out: list[EntitySummary] = []
     for cc in s.query(CostCenter).filter_by(is_active=True).order_by(CostCenter.kind, CostCenter.name).all():
         if cc.is_sentinel:
             continue
-        rows = (
-            s.query(Transaction.amount_cents, Transaction.posted_date)
-            .filter(Transaction.cost_center_id == cc.id)
-            .all()
-        )
-        if not rows:
+        row = agg.get(cc.id)
+        if row is None:
             out.append(EntitySummary(cc.id, cc.name, cc.kind, 0, 0, None))
             continue
-        last = max(d for _, d in rows)
-        if cc.kind == "business":
-            headline = sum(a for a, d in rows if recon is None or d >= recon)
-        else:
-            headline = sum(_spend_out(a) for a, _ in rows)
-        out.append(EntitySummary(cc.id, cc.name, cc.kind, headline, len(rows), last))
+        biz, personal, count, last = row
+        headline = int(biz or 0) if cc.kind == "business" else int(personal or 0)
+        out.append(EntitySummary(cc.id, cc.name, cc.kind, headline, int(count or 0), last))
     return out
 
 
@@ -136,7 +159,21 @@ def entity_detail(s: Session, cost_center_id: int, today: Optional[date] = None)
     if cc is None or cc.is_sentinel:
         return None
     recon = _recon_start(s)
-    txns = s.query(Transaction).filter(Transaction.cost_center_id == cc.id).all()
+    # Only the columns the aggregations below touch — avoids hauling description
+    # text and the full categorizer/audit columns into memory for every row.
+    txns = (
+        s.query(
+            Transaction.id,
+            Transaction.posted_date,
+            Transaction.amount_cents,
+            Transaction.merchant,
+            Transaction.category_id,
+            Transaction.category_flag,
+            Transaction.entity_flag,
+        )
+        .filter(Transaction.cost_center_id == cc.id)
+        .all()
+    )
     cat_names = {c.id: c.name for c in s.query(Category).all()}
     last = max((t.posted_date for t in txns), default=None)
 
@@ -147,14 +184,22 @@ def entity_detail(s: Session, cost_center_id: int, today: Optional[date] = None)
 
     cumulative: list[SparkPoint] = []
     if cc.kind == "business":
+        # Cumulative signed total at each weekly breakpoint (oldest → newest).
+        # One walk with a moving pointer over the recon-filtered, date-sorted
+        # points, instead of re-summing every transaction at all 13 breakpoints.
+        pts = sorted(
+            (t.posted_date, t.amount_cents)
+            for t in txns
+            if recon is None or t.posted_date >= recon
+        )
+        running = 0
+        i = 0
         for w in range(_SPARK_WEEKS, -1, -1):
             d = today - timedelta(days=7 * w)
-            c = sum(
-                t.amount_cents
-                for t in txns
-                if t.posted_date <= d and (recon is None or t.posted_date >= recon)
-            )
-            cumulative.append(SparkPoint(d, c))
+            while i < len(pts) and pts[i][0] <= d:
+                running += pts[i][1]
+                i += 1
+            cumulative.append(SparkPoint(d, running))
 
     windows: list[WindowSpend] = []
     if cc.kind == "personal":
