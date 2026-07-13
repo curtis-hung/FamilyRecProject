@@ -27,6 +27,7 @@ import {
 } from "../api";
 import { ImportHistory } from "./ImportHistory";
 import { ColPicker } from "./common/ColPicker";
+import { FileDropzone } from "./common/FileDropzone";
 
 type Phase =
   | { kind: "idle" }
@@ -43,12 +44,10 @@ export function ImportPanel({ account }: { account?: Account } = {}) {
   const [accountId, setAccountId] = useState<number | null>(pinned ? pinned.id : null);
   const [error, setError] = useState<string | null>(null);
   const [phase, setPhase] = useState<Phase>({ kind: "idle" });
-  const [dragging, setDragging] = useState(false);
   const [historyKey, setHistoryKey] = useState(0);
 
   // Kept for the force-import re-submit.
   const fileRef = useRef<{ filename: string; content: string } | null>(null);
-  const fileInputRef = useRef<HTMLInputElement>(null);
   // The mapping last used to import, reused by the result view's force-import.
   const importMappingRef = useRef<ColumnMapping | null>(null);
 
@@ -67,7 +66,6 @@ export function ImportPanel({ account }: { account?: Account } = {}) {
     fileRef.current = null;
     setPhase({ kind: "idle" });
     setError(null);
-    if (fileInputRef.current) fileInputRef.current.value = "";
   }
 
   async function handleFile(file: File) {
@@ -138,13 +136,6 @@ export function ImportPanel({ account }: { account?: Account } = {}) {
     }
   }
 
-  function onDrop(e: React.DragEvent) {
-    e.preventDefault();
-    setDragging(false);
-    const file = e.dataTransfer.files[0];
-    if (file) handleFile(file);
-  }
-
   if (accounts === null) {
     return (
       <div className="panel">
@@ -212,40 +203,17 @@ export function ImportPanel({ account }: { account?: Account } = {}) {
           {(phase.kind === "idle" ||
             phase.kind === "previewing" ||
             phase.kind === "importing") && (
-            <div
-              className={dragging ? "dropzone dragging" : "dropzone"}
-              onDragOver={(e) => {
-                e.preventDefault();
-                setDragging(true);
-              }}
-              onDragLeave={() => setDragging(false)}
-              onDrop={onDrop}
-              onClick={() => fileInputRef.current?.click()}
-              onKeyDown={(e) => {
-                if (e.key === "Enter" || e.key === " ") {
-                  e.preventDefault();
-                  fileInputRef.current?.click();
-                }
-              }}
-              role="button"
-              tabIndex={0}
-            >
-              <input
-                ref={fileInputRef}
-                type="file"
-                accept=".csv,text/csv"
-                style={{ display: "none" }}
-                onChange={(e) => {
-                  const f = e.target.files?.[0];
-                  if (f) handleFile(f);
-                }}
-              />
-              {phase.kind === "previewing"
-                ? "Reading file…"
-                : phase.kind === "importing"
-                  ? "Importing…"
-                  : "Drop a CSV here, or click to browse"}
-            </div>
+            <FileDropzone
+              accept=".csv,text/csv"
+              onFile={handleFile}
+              label={
+                phase.kind === "previewing"
+                  ? "Reading file…"
+                  : phase.kind === "importing"
+                    ? "Importing…"
+                    : "Drop a CSV here, or click to browse"
+              }
+            />
           )}
 
           {phase.kind === "mapping" && (

@@ -10,7 +10,6 @@ import {
   api,
   formatCents,
   type Account,
-  type Bank,
   type ReconDrillTxn,
   type ReconRunDetail,
   type ReconRunSummary,
@@ -53,7 +52,16 @@ export function ReconcilePanel() {
   }
 
   if (central === null) {
-    return <CentralSetup onCreated={setCentral} />;
+    return (
+      <div className="panel">
+        <h2>Reconciliation</h2>
+        <p className="panel-help">
+          Reconciliation compares your imported credit-card charges against the reimbursements
+          deposited into your central bank account. Set that account up first in the{" "}
+          <strong>Accounts</strong> tab (under "Reimbursement account"), then come back here.
+        </p>
+      </div>
+    );
   }
 
   return (
@@ -302,77 +310,5 @@ function EntityRow({
         </tr>
       )}
     </>
-  );
-}
-
-function CentralSetup({ onCreated }: { onCreated: (a: Account) => void }) {
-  const [banks, setBanks] = useState<Bank[]>([]);
-  const [displayName, setDisplayName] = useState("Family Reimbursement");
-  const [bank, setBank] = useState("generic");
-  const [last4, setLast4] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-
-  useEffect(() => {
-    api.listBanks().then(setBanks).catch(() => setBanks([]));
-  }, []);
-
-  async function create() {
-    setBusy(true);
-    setError(null);
-    try {
-      const acct = await api.createCentralAccount({
-        display_name: displayName.trim(),
-        bank,
-        last4: last4.trim() || null,
-      });
-      onCreated(acct);
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  const hasGeneric = banks.some((b) => b.key === "generic");
-  return (
-    <div className="panel">
-      <h2>Set up the reimbursement account</h2>
-      <p className="panel-help">
-        Reconciliation compares the credit-card charges you've imported against the reimbursements
-        deposited into your central bank account. Create that account once, then import its statement.
-        Pick <strong>Generic / Other</strong> unless your bank has a dedicated adapter.
-      </p>
-
-      {error && <div className="panel-error">{error}</div>}
-
-      <div className="mapping-grid">
-        <label className="mapping-field">
-          <span>Account name <em className="req">*</em></span>
-          <input value={displayName} onChange={(e) => setDisplayName(e.target.value)} />
-        </label>
-        <label className="mapping-field">
-          <span>Bank</span>
-          <select value={bank} onChange={(e) => setBank(e.target.value)}>
-            {!hasGeneric && <option value="generic">Generic / Other</option>}
-            {banks.map((b) => (
-              <option key={b.key} value={b.key}>
-                {b.display}
-              </option>
-            ))}
-          </select>
-        </label>
-        <label className="mapping-field">
-          <span>Last 4 (optional)</span>
-          <input value={last4} onChange={(e) => setLast4(e.target.value)} maxLength={4} placeholder="1234" />
-        </label>
-      </div>
-
-      <div className="mapping-actions">
-        <button onClick={create} disabled={busy || !displayName.trim()}>
-          {busy ? "Creating…" : "Create reimbursement account"}
-        </button>
-      </div>
-    </div>
   );
 }

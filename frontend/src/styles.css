@@ -2256,3 +2256,35 @@ input.loc-state {
   color: #4f8cff;
   border-color: rgba(79, 140, 255, 0.4);
 }
+
+/* Reimbursement (central) account section in the Accounts tab */
+.account-central {
+  margin-top: 22px;
+  padding-top: 16px;
+  border-top: 1px solid var(--border);
+}
+.account-central h3 {
+  margin: 0 0 6px;
+}
+.central-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+  background: rgba(255, 255, 255, 0.015);
+}
+.central-form {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  align-items: center;
+}
+.central-form .field {
+  min-width: 180px;
+}
+.central-form .field.last4 {
+  min-width: 90px;
+  width: 90px;
+}

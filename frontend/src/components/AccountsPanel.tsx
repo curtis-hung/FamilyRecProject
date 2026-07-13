@@ -1,4 +1,5 @@
-// Accounts (credit cards) management — Settings → Accounts.
+// Accounts management (the Accounts tab) — the single home for every account:
+// credit cards (below) plus the one central reimbursement account.
 //
 // Add a card, edit its name / bank / last 4 / default cost center inline, drag
 // to reorder, activate/deactivate, and delete (cascade-aware when the card has
@@ -248,6 +249,8 @@ export function AccountsPanel() {
         </table>
       )}
 
+      <CentralAccountSection />
+
       {accounts.length > 0 && (
         <div className="accounts-coverage">
           <h3>Coverage &amp; imports</h3>
@@ -307,6 +310,98 @@ export function AccountsPanel() {
               </details>
             );
           })}
+        </div>
+      )}
+    </div>
+  );
+}
+
+// The one central reimbursement (bank) account. Lives here so Accounts is the
+// single home for "what accounts exist"; the Reconcile tab consumes it.
+function CentralAccountSection() {
+  const [central, setCentral] = useState<Account | null | undefined>(undefined);
+  const [banks, setBanks] = useState<Bank[]>([]);
+  const [name, setName] = useState("Family Reimbursement");
+  const [bank, setBank] = useState("generic");
+  const [last4, setLast4] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    api
+      .getCentralAccount()
+      .then(setCentral)
+      .catch(() => setCentral(null));
+    api
+      .listBanks()
+      .then(setBanks)
+      .catch(() => setBanks([]));
+  }, []);
+
+  async function create() {
+    setBusy(true);
+    setError(null);
+    try {
+      const acct = await api.createCentralAccount({
+        display_name: name.trim(),
+        bank,
+        last4: last4.trim() || null,
+      });
+      setCentral(acct);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const hasGeneric = banks.some((b) => b.key === "generic");
+  return (
+    <div className="account-central">
+      <h3>Reimbursement account</h3>
+      <p className="panel-help">
+        The one bank account the building management company deposits reimbursements into. The{" "}
+        <strong>Reconcile</strong> tab imports its statement and matches each deposit to a building.
+      </p>
+      {error && <div className="panel-error">{error}</div>}
+      {central === undefined ? (
+        <p className="muted">Loading…</p>
+      ) : central ? (
+        <div className="central-row">
+          <span className="flag-pill flag-green" />
+          <strong>{central.display_name}</strong>
+          <span className="muted">
+            {central.bank ? ` ${central.bank}` : ""}
+            {central.last4 ? ` ••${central.last4}` : ""}
+          </span>
+        </div>
+      ) : (
+        <div className="central-form">
+          <input
+            className="field"
+            placeholder="Account name (e.g. Family Reimbursement)"
+            value={name}
+            onChange={(e) => setName(e.target.value)}
+          />
+          <select className="field" value={bank} onChange={(e) => setBank(e.target.value)}>
+            {!hasGeneric && <option value="generic">Generic / Other</option>}
+            {banks.map((b) => (
+              <option key={b.key} value={b.key}>
+                {b.display}
+              </option>
+            ))}
+          </select>
+          <input
+            className="field last4"
+            placeholder="Last 4"
+            inputMode="numeric"
+            maxLength={4}
+            value={last4}
+            onChange={(e) => setLast4(e.target.value.replace(/\D/g, ""))}
+          />
+          <button className="btn btn-primary" onClick={create} disabled={busy || !name.trim()}>
+            {busy ? "Creating…" : "Create reimbursement account"}
+          </button>
         </div>
       )}
     </div>

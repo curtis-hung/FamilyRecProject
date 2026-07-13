@@ -30,6 +30,7 @@ import {
   type HistoricalSheetPreview,
 } from "../api";
 import { ColPicker } from "./common/ColPicker";
+import { FileDropzone } from "./common/FileDropzone";
 
 interface PlanState {
   action: "import" | "skip";
@@ -100,10 +101,8 @@ export function HistoricalPanel() {
   const [phase, setPhase] = useState<Phase>({ kind: "idle" });
   const [plans, setPlans] = useState<Record<string, PlanState>>({});
   const [error, setError] = useState<string | null>(null);
-  const [dragging, setDragging] = useState(false);
   const [reviewKey, setReviewKey] = useState(0); // bumped after an import to refresh the review
   const fileRef = useRef<{ filename: string; b64: string } | null>(null);
-  const fileInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     api.listAccounts({ only_active: true }).then(setAccounts).catch(() => setAccounts([]));
@@ -114,7 +113,6 @@ export function HistoricalPanel() {
     setPlans({});
     setError(null);
     setPhase({ kind: "idle" });
-    if (fileInputRef.current) fileInputRef.current.value = "";
   }
 
   async function handleFile(file: File) {
@@ -153,13 +151,6 @@ export function HistoricalPanel() {
     }
   }
 
-  function onDrop(e: React.DragEvent) {
-    e.preventDefault();
-    setDragging(false);
-    const file = e.dataTransfer.files[0];
-    if (file) handleFile(file);
-  }
-
   const importing = phase.kind === "importing";
   const anyImportInvalid =
     phase.kind === "mapping" &&
@@ -182,36 +173,15 @@ export function HistoricalPanel() {
       {error && <div className="panel-error">{error}</div>}
 
       {(phase.kind === "idle" || phase.kind === "previewing") && (
-        <div
-          className={dragging ? "dropzone dragging" : "dropzone"}
-          onDragOver={(e) => {
-            e.preventDefault();
-            setDragging(true);
-          }}
-          onDragLeave={() => setDragging(false)}
-          onDrop={onDrop}
-          onClick={() => fileInputRef.current?.click()}
-          onKeyDown={(e) => {
-            if (e.key === "Enter" || e.key === " ") {
-              e.preventDefault();
-              fileInputRef.current?.click();
-            }
-          }}
-          role="button"
-          tabIndex={0}
-        >
-          <input
-            ref={fileInputRef}
-            type="file"
-            accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
-            style={{ display: "none" }}
-            onChange={(e) => {
-              const f = e.target.files?.[0];
-              if (f) handleFile(f);
-            }}
-          />
-          {phase.kind === "previewing" ? "Reading workbook…" : "Drop a historical .xlsx here, or click to browse"}
-        </div>
+        <FileDropzone
+          accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+          onFile={handleFile}
+          label={
+            phase.kind === "previewing"
+              ? "Reading workbook…"
+              : "Drop a historical .xlsx here, or click to browse"
+          }
+        />
       )}
 
       {phase.kind === "mapping" && (
