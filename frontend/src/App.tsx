@@ -62,6 +62,44 @@ type View =
   | "categories"
   | "settings";
 
+// Two-level nav: the daily/frequent surfaces on the primary row; configuration
+// ("Set up") and the dev/training tool on a de-emphasized secondary row. Keeps
+// every tab one click away while giving the operator a clear hierarchy.
+const PRIMARY_TABS: { view: View; label: string }[] = [
+  { view: "workspace", label: "Workspace" },
+  { view: "import", label: "Import" },
+  { view: "dashboards", label: "Dashboards" },
+  { view: "reconcile", label: "Reconcile" },
+];
+const SETUP_TABS: { view: View; label: string }[] = [
+  { view: "accounts", label: "Accounts" },
+  { view: "categories", label: "Categories" },
+  { view: "rules", label: "Rules" },
+];
+const DEV_TABS: { view: View; label: string }[] = [{ view: "historical", label: "Historical" }];
+
+function NavButton({
+  view,
+  current,
+  onSelect,
+  children,
+}: {
+  view: View;
+  current: View;
+  onSelect: (v: View) => void;
+  children: string;
+}) {
+  return (
+    <button
+      className={current === view ? "navlink active" : "navlink"}
+      aria-current={current === view ? "page" : undefined}
+      onClick={() => onSelect(view)}
+    >
+      {children}
+    </button>
+  );
+}
+
 function MainShell() {
   const [view, setView] = useState<View>("workspace");
   const [locking, setLocking] = useState(false);
@@ -79,67 +117,43 @@ function MainShell() {
   return (
     <div className="shell">
       <header className="topnav">
-        <span className="brand">Reconciling Tool</span>
-        <nav className="navlinks">
-          <button
-            className={view === "workspace" ? "navlink active" : "navlink"}
-            onClick={() => setView("workspace")}
-          >
-            Workspace
-          </button>
-          <button
-            className={view === "import" ? "navlink active" : "navlink"}
-            onClick={() => setView("import")}
-          >
-            Import
-          </button>
-          <button
-            className={view === "historical" ? "navlink active" : "navlink"}
-            onClick={() => setView("historical")}
-          >
-            Historical
-          </button>
-          <button
-            className={view === "accounts" ? "navlink active" : "navlink"}
-            onClick={() => setView("accounts")}
-          >
-            Accounts
-          </button>
-          <button
-            className={view === "rules" ? "navlink active" : "navlink"}
-            onClick={() => setView("rules")}
-          >
-            Rules
-          </button>
-          <button
-            className={view === "dashboards" ? "navlink active" : "navlink"}
-            onClick={() => setView("dashboards")}
-          >
-            Dashboards
-          </button>
-          <button
-            className={view === "reconcile" ? "navlink active" : "navlink"}
-            onClick={() => setView("reconcile")}
-          >
-            Reconcile
-          </button>
-          <button
-            className={view === "categories" ? "navlink active" : "navlink"}
-            onClick={() => setView("categories")}
-          >
-            Categories
-          </button>
-          <button
-            className={view === "settings" ? "navlink active" : "navlink"}
-            onClick={() => setView("settings")}
-          >
+        <div className="topnav-row topnav-primary">
+          <span className="brand">Reconciling Tool</span>
+          <nav className="navlinks" aria-label="Primary">
+            {PRIMARY_TABS.map((t) => (
+              <NavButton key={t.view} view={t.view} current={view} onSelect={setView}>
+                {t.label}
+              </NavButton>
+            ))}
+          </nav>
+          <span className="topnav-spacer" />
+          <span className="phase">phase 2 — reconciliation</span>
+          <NavButton view="settings" current={view} onSelect={setView}>
             Settings
+          </NavButton>
+          <button onClick={handleLock} disabled={locking} className="lock-btn">
+            {locking ? "..." : "Lock"}
           </button>
-        </nav>
-        <span className="phase">phase 2 — reconciliation</span>
-        <button onClick={handleLock} disabled={locking} className="lock-btn">
-          {locking ? "..." : "Lock"}
-        </button>
+        </div>
+        <div className="topnav-row topnav-secondary">
+          <span className="navgroup-label">Set up</span>
+          <nav className="navlinks" aria-label="Setup">
+            {SETUP_TABS.map((t) => (
+              <NavButton key={t.view} view={t.view} current={view} onSelect={setView}>
+                {t.label}
+              </NavButton>
+            ))}
+          </nav>
+          <span className="navgroup-divider" aria-hidden="true" />
+          <span className="navgroup-label navgroup-label-dev">Dev / trainer</span>
+          <nav className="navlinks" aria-label="Developer tools">
+            {DEV_TABS.map((t) => (
+              <NavButton key={t.view} view={t.view} current={view} onSelect={setView}>
+                {t.label}
+              </NavButton>
+            ))}
+          </nav>
+        </div>
       </header>
       <main className={view === "workspace" ? "content content-grid" : "content"}>
         {/* Workspace + Rules stay mounted (hidden when inactive) so their

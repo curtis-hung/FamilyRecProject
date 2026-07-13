@@ -166,11 +166,24 @@ button:disabled {
 
 .topnav {
   display: flex;
-  align-items: center;
-  gap: 16px;
-  padding: 12px 20px;
+  flex-direction: column;
   border-bottom: 1px solid var(--border);
   background: var(--panel);
+}
+.topnav-row {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  padding: 10px 20px;
+}
+.topnav-secondary {
+  padding: 6px 20px;
+  gap: 12px;
+  border-top: 1px solid var(--border);
+  background: rgba(0, 0, 0, 0.18);
+}
+.topnav-spacer {
+  flex: 1;
 }
 .brand {
   font-weight: 700;
@@ -178,12 +191,12 @@ button:disabled {
 .navlinks {
   display: flex;
   gap: 4px;
-  flex: 1;
+  flex-wrap: wrap; /* stops clipping in narrow windows */
 }
 .navlink {
   background: transparent;
   border: 1px solid transparent;
-  border-radius: 6px;
+  border-radius: var(--r-sm);
   color: var(--muted);
   padding: 6px 12px;
   font-weight: 500;
@@ -194,8 +207,29 @@ button:disabled {
 }
 .navlink.active {
   color: var(--text);
-  background: rgba(79, 140, 255, 0.12);
-  border-color: rgba(79, 140, 255, 0.35);
+  background: var(--accent-soft);
+  border-color: var(--accent-strong);
+}
+/* Secondary row: de-emphasized configuration + dev tools. */
+.topnav-secondary .navlink {
+  padding: 4px 10px;
+  font-size: 13px;
+}
+.navgroup-label {
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--muted);
+  font-weight: 600;
+}
+.navgroup-label-dev {
+  opacity: 0.75;
+}
+.navgroup-divider {
+  width: 1px;
+  align-self: stretch;
+  background: var(--border);
+  margin: 2px 4px;
 }
 .phase {
   font-size: 12px;
@@ -204,7 +238,7 @@ button:disabled {
 }
 .lock-btn {
   padding: 6px 12px;
-  border-radius: 6px;
+  border-radius: var(--r-sm);
   border: 1px solid var(--border);
   background: transparent;
   color: var(--text);
@@ -1464,7 +1498,9 @@ input.loc-state {
   min-width: 0;
 }
 .grid-shell {
-  height: calc(100vh - 210px);
+  /* Accounts for the (now two-row) nav + the control strips above the grid.
+     Stage 5 replaces this magic number with a flex-filled height. */
+  height: calc(100vh - 244px);
   min-height: 320px;
   width: 100%;
 }
