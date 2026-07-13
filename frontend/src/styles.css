@@ -2041,15 +2041,24 @@ input.loc-state {
 .bulk-toolbar {
   position: fixed;
   bottom: 18px;
-  left: 50%;
-  transform: translateX(-50%);
+  /* Transform-free centering: left/right:0 + auto margins on a fit-content box.
+     Avoids the sub-pixel text blur that translateX(-50%) causes at some zoom
+     levels. */
+  left: 0;
+  right: 0;
+  margin-inline: auto;
+  width: fit-content;
+  max-width: calc(100vw - 32px); /* never extend past the viewport edges */
   display: flex;
   flex-wrap: wrap; /* wrap its controls instead of overflowing on a narrow window */
   justify-content: center;
   align-items: center;
   gap: 12px;
   padding: 10px 16px;
-  max-width: calc(100vw - 32px); /* never extend past the viewport edges */
+  /* One base font-size so every control matches — buttons and the save-rule
+     text used to inherit the 16px browser default while count/select were 13px
+     and labels 12px, which looked mismatched (and worse when zoomed). */
+  font-size: 13px;
   background: var(--panel);
   border: 1px solid var(--accent-strong);
   border-radius: var(--r-lg);
