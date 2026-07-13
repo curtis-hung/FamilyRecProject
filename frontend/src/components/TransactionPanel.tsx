@@ -317,7 +317,11 @@ export function TransactionPanel({
               {(d.merchant ?? d.description_raw).toLowerCase()}”) and applies it now. Edit or broaden
               it in the Rules tab.
             </p>
-            {ruleMsg && <div className="rules-notice">{ruleMsg}</div>}
+            {ruleMsg && (
+              <div className="rules-notice" onClick={() => setRuleMsg(null)}>
+                {ruleMsg}
+              </div>
+            )}
           </div>
 
           <div className="why-history">

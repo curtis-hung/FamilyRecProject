@@ -101,7 +101,7 @@ function DashGroup({
         >
           <span className="dash-item-name">{e.name}</span>
           <span className={`dash-item-amt ${e.headline_cents < 0 ? "neg" : ""}`}>
-            {e.kind === "business" ? formatCents(e.headline_cents) : formatCents(e.headline_cents)}
+            {formatCents(e.headline_cents)}
           </span>
         </button>
       ))}

@@ -120,9 +120,14 @@ function ReconciliationRuns() {
 
   async function remove(id: number) {
     if (!window.confirm("Delete this reconciliation run?")) return;
-    await api.deleteReconRun(id);
-    if (detail?.id === id) setDetail(null);
-    loadRuns();
+    setError(null);
+    try {
+      await api.deleteReconRun(id);
+      if (detail?.id === id) setDetail(null);
+      loadRuns();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    }
   }
 
   return (

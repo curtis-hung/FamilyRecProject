@@ -5,7 +5,7 @@
 // Home locations and overrides seed geography rules (slice 1A.8 / §3.3): each
 // person's home place attributes charges there to them (priority 1), and an
 // override like "NYC + Travel → Joint" wins for that category (priority 2).
-// The starter categories list is shown read-only; full CRUD lives in Settings.
+// The starter categories list is shown read-only; full CRUD lives in the Categories tab.
 
 import { useEffect, useState } from "react";
 import { api, type Category, type CostCenter } from "../api";
@@ -461,8 +461,8 @@ function CategoriesStep({ categories }: { categories: Category[] }) {
     <div className="step">
       <p className="step-help">
         These are your starter categories. They&rsquo;re already in the database — the upcoming
-        grid will use them on day one. You can rename / disable / add categories later from
-        Settings → Categories.
+        grid will use them on day one. You can rename / disable / add categories later in the
+        Categories tab.
       </p>
       <ul className="chiplist">
         {categories.map((c) => (

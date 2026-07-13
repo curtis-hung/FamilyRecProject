@@ -26,6 +26,7 @@ import {
   type ImportResult,
 } from "../api";
 import { ImportHistory } from "./ImportHistory";
+import { ColPicker } from "./common/ColPicker";
 
 type Phase =
   | { kind: "idle" }
@@ -220,6 +221,12 @@ export function ImportPanel({ account }: { account?: Account } = {}) {
               onDragLeave={() => setDragging(false)}
               onDrop={onDrop}
               onClick={() => fileInputRef.current?.click()}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" || e.key === " ") {
+                  e.preventDefault();
+                  fileInputRef.current?.click();
+                }
+              }}
               role="button"
               tabIndex={0}
             >
@@ -368,39 +375,6 @@ function MappingForm({
         </button>
       </div>
     </div>
-  );
-}
-
-function ColPicker({
-  label,
-  value,
-  headers,
-  onChange,
-  required,
-  allowNone,
-}: {
-  label: string;
-  value: string;
-  headers: string[];
-  onChange: (v: string) => void;
-  required?: boolean;
-  allowNone?: boolean;
-}) {
-  return (
-    <label className="mapping-field">
-      <span>
-        {label} {required && <em className="req">*</em>}
-      </span>
-      <select value={value} onChange={(e) => onChange(e.target.value)}>
-        {(allowNone || !required) && <option value="">—</option>}
-        {required && !value && <option value="">Select a column…</option>}
-        {headers.map((h) => (
-          <option key={h} value={h}>
-            {h}
-          </option>
-        ))}
-      </select>
-    </label>
   );
 }
 

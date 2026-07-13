@@ -29,6 +29,7 @@ import {
   type HistoricalSheetPlan,
   type HistoricalSheetPreview,
 } from "../api";
+import { ColPicker } from "./common/ColPicker";
 
 interface PlanState {
   action: "import" | "skip";
@@ -190,6 +191,12 @@ export function HistoricalPanel() {
           onDragLeave={() => setDragging(false)}
           onDrop={onDrop}
           onClick={() => fileInputRef.current?.click()}
+          onKeyDown={(e) => {
+            if (e.key === "Enter" || e.key === " ") {
+              e.preventDefault();
+              fileInputRef.current?.click();
+            }
+          }}
           role="button"
           tabIndex={0}
         >
@@ -544,39 +551,6 @@ function SheetCard({
         </div>
       )}
     </div>
-  );
-}
-
-function ColPicker({
-  label,
-  value,
-  headers,
-  onChange,
-  required,
-  allowNone,
-}: {
-  label: string;
-  value: string;
-  headers: string[];
-  onChange: (v: string) => void;
-  required?: boolean;
-  allowNone?: boolean;
-}) {
-  return (
-    <label className="mapping-field">
-      <span>
-        {label} {required && <em className="req">*</em>}
-      </span>
-      <select value={value} onChange={(e) => onChange(e.target.value)}>
-        {(allowNone || !required) && <option value="">—</option>}
-        {required && !value && <option value="">Select a column…</option>}
-        {headers.map((h) => (
-          <option key={h} value={h}>
-            {h}
-          </option>
-        ))}
-      </select>
-    </label>
   );
 }
 

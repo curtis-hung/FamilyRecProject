@@ -42,15 +42,21 @@ function isoDate(d: Date): string {
   ).padStart(2, "0")}`;
 }
 
-const gridTheme = themeQuartz.withPart(colorSchemeDark).withParams({
-  accentColor: "#4f8cff",
-  backgroundColor: "#15181f",
-  foregroundColor: "#e6e9ef",
-  headerBackgroundColor: "#1a1e26",
-  borderColor: "#2a2f3a",
-  fontFamily: "inherit",
-  fontSize: 13,
-});
+// Build the grid theme from the CSS design tokens so it can't silently desync
+// from the rest of the app when :root changes (computed once per mount).
+function buildGridTheme() {
+  const css = getComputedStyle(document.documentElement);
+  const tok = (name: string, fallback: string) => css.getPropertyValue(name).trim() || fallback;
+  return themeQuartz.withPart(colorSchemeDark).withParams({
+    accentColor: tok("--accent", "#4f8cff"),
+    backgroundColor: tok("--bg", "#0f1115"),
+    foregroundColor: tok("--text", "#e6e9ef"),
+    headerBackgroundColor: tok("--panel", "#1a1e26"),
+    borderColor: tok("--border", "#2a2f3a"),
+    fontFamily: "inherit",
+    fontSize: 13,
+  });
+}
 
 function FlagCell(params: ICellRendererParams<Transaction, FlagColor>) {
   const v = params.value ?? "green";
@@ -127,6 +133,7 @@ function WhyCell(params: ICellRendererParams<Transaction>) {
 }
 
 export function TransactionsGrid({ active = true }: { active?: boolean }) {
+  const gridTheme = useMemo(() => buildGridTheme(), []);
   const [rows, setRows] = useState<Transaction[] | null>(null);
   const [counts, setCounts] = useState<FlagCounts | null>(null);
   const [view, setView] = useState<FlagView>("review");
