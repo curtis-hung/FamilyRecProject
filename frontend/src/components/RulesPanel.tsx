@@ -52,6 +52,7 @@ export function RulesPanel({ active = true }: { active?: boolean }) {
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [tab, setTab] = useState<"rules" | "location" | "learned">("rules");
   const [rulesSearch, setRulesSearch] = useState("");
   const [geoSearch, setGeoSearch] = useState("");
   const [learnedSearch, setLearnedSearch] = useState("");
@@ -404,6 +405,35 @@ export function RulesPanel({ active = true }: { active?: boolean }) {
       )}
       {error && <div className="panel-error">{error}</div>}
 
+      <div className="segmented" role="tablist">
+        <button
+          role="tab"
+          aria-selected={tab === "rules"}
+          className={tab === "rules" ? "active" : ""}
+          onClick={() => setTab("rules")}
+        >
+          Your rules{rules.length ? ` (${rules.length})` : ""}
+        </button>
+        <button
+          role="tab"
+          aria-selected={tab === "location"}
+          className={tab === "location" ? "active" : ""}
+          onClick={() => setTab("location")}
+        >
+          Location{geoRules.length ? ` (${geoRules.length})` : ""}
+        </button>
+        <button
+          role="tab"
+          aria-selected={tab === "learned"}
+          className={tab === "learned" ? "active" : ""}
+          onClick={() => setTab("learned")}
+        >
+          Learned{learned.length ? ` (${learned.length})` : ""}
+        </button>
+      </div>
+
+      {tab === "rules" && (
+      <>
       <div className="rules-section-head">
         <h3 className="rules-subhead">Your rules</h3>
         {rules.length > 0 && (
@@ -449,7 +479,10 @@ export function RulesPanel({ active = true }: { active?: boolean }) {
           </tbody>
         </table>
       )}
+      </>
+      )}
 
+      {tab === "location" && (
       <div className="learned-section">
         <div className="rules-section-head">
           <h3 className="rules-subhead">Location rules</h3>
@@ -505,7 +538,9 @@ export function RulesPanel({ active = true }: { active?: boolean }) {
           </table>
         )}
       </div>
+      )}
 
+      {tab === "learned" && (
       <div className="learned-section">
         <div className="rules-section-head">
           <h3 className="rules-subhead">Learned from your confirmations</h3>
@@ -559,6 +594,7 @@ export function RulesPanel({ active = true }: { active?: boolean }) {
           </table>
         )}
       </div>
+      )}
     </div>
   );
 }

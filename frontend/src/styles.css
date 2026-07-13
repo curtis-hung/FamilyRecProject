@@ -2288,3 +2288,67 @@ input.loc-state {
   min-width: 90px;
   width: 90px;
 }
+
+/* Stage 4: unify the primary (accent) buttons (previously 5 different paddings).
+   Append-only override so it wins the cascade without touching the scattered
+   per-panel rules. The compact bulk-toolbar keeps its own size on purpose. */
+.mapping-actions button:not(.ghost),
+.result-links button:not(.ghost),
+.rules-actions button:not(.ghost),
+.rf-actions button:not(.ghost),
+.why-override button:not(.ghost) {
+  padding: 8px 16px;
+  border-radius: var(--r-md);
+}
+
+/* Segmented control (Rules tab: switch between the three lists) */
+.segmented {
+  display: inline-flex;
+  gap: 2px;
+  padding: 3px;
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+  background: var(--field-bg);
+  margin-bottom: 16px;
+}
+.segmented button {
+  padding: 5px 14px;
+  border: none;
+  background: transparent;
+  color: var(--muted);
+  border-radius: var(--r-sm);
+  font-weight: 500;
+}
+.segmented button.active {
+  background: var(--accent-soft);
+  color: var(--text);
+}
+
+/* Collapsible steps (Historical dev tool: Steps 2–4) */
+.hist-step {
+  margin-top: 14px;
+  border-top: 1px solid var(--border);
+  padding-top: 6px;
+}
+.hist-step > summary {
+  cursor: pointer;
+  font-weight: 600;
+  padding: 6px 0;
+  list-style: none;
+}
+.hist-step > summary::-webkit-details-marker {
+  display: none;
+}
+.hist-step > summary::before {
+  content: "▸ ";
+  color: var(--muted);
+}
+.hist-step[open] > summary::before {
+  content: "▾ ";
+}
+/* Steps already sit inside a titled <details>, so drop the inner section chrome. */
+.hist-step .hist-review {
+  margin-top: 4px;
+  border-top: none;
+  padding-top: 0;
+}

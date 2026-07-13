@@ -220,9 +220,20 @@ export function HistoricalPanel() {
 
       {phase.kind === "result" && <ResultView result={phase.result} onDone={reset} />}
 
-      <CategoryReview refreshKey={reviewKey} onApplied={() => setReviewKey((k) => k + 1)} />
-      <RuleSeeds refreshKey={reviewKey} />
-      <SeedExport />
+      {/* Steps 2–4 are collapsible so a first-time user isn't faced with three
+          empty sections before importing. Step 2 auto-opens after an import. */}
+      <details className="hist-step" open={reviewKey > 0}>
+        <summary>Step 2 · Review historical categories</summary>
+        <CategoryReview refreshKey={reviewKey} onApplied={() => setReviewKey((k) => k + 1)} />
+      </details>
+      <details className="hist-step">
+        <summary>Step 3 · Seed rules from history</summary>
+        <RuleSeeds refreshKey={reviewKey} />
+      </details>
+      <details className="hist-step">
+        <summary>Step 4 · Export seed database</summary>
+        <SeedExport />
+      </details>
     </div>
   );
 }
@@ -309,7 +320,6 @@ function CategoryReview({ refreshKey, onApplied }: { refreshKey: number; onAppli
   if (review === null) {
     return (
       <div className="hist-review">
-        <h3>Step 2 · Review historical categories</h3>
         <p className="muted">{error ?? "Loading…"}</p>
       </div>
     );
@@ -317,7 +327,6 @@ function CategoryReview({ refreshKey, onApplied }: { refreshKey: number; onAppli
 
   return (
     <div className="hist-review">
-      <h3>Step 2 · Review historical categories</h3>
       <p className="panel-help">
         Each label from your historical "Category" column is an inactive proposal until you decide
         what it is. <strong>Activate</strong> keeps it as a new canonical category; <strong>Merge</strong>{" "}
@@ -660,7 +669,6 @@ function RuleSeeds({ refreshKey }: { refreshKey: number }) {
   if (seeds === null) {
     return (
       <div className="hist-review">
-        <h3>Step 3 · Seed rules from history</h3>
         <p className="muted">{error ?? "Loading…"}</p>
       </div>
     );
@@ -670,7 +678,6 @@ function RuleSeeds({ refreshKey }: { refreshKey: number }) {
 
   return (
     <div className="hist-review">
-      <h3>Step 3 · Seed rules from history</h3>
       <p className="panel-help">
         Merchants you categorized the same way often enough in history become <strong>learned rules</strong>{" "}
         (merchant → category), so live statements auto-categorize from day one. Only canonical (active)
@@ -785,7 +792,6 @@ function SeedExport() {
 
   return (
     <div className="hist-review">
-      <h3>Step 4 · Export seed database</h3>
       <p className="panel-help">
         Seal the trainer's setup into <code>build/seed.db</code> — the input the Windows installer bundles
         (slice 1B.2). It strips every transaction and import file but keeps categories, rules, the learned
