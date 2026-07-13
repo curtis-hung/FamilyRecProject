@@ -1496,11 +1496,14 @@ input.loc-state {
   gap: 10px;
   flex: 1;
   min-width: 0;
+  min-height: 0; /* let the grid shell flex-shrink instead of overflowing */
 }
 .grid-shell {
-  /* Accounts for the (now two-row) nav + the control strips above the grid.
-     Stage 5 replaces this magic number with a flex-filled height. */
-  height: calc(100vh - 244px);
+  /* Fills the space left after the control strips (was a fixed
+     calc(100vh - Npx) magic number that made the grid jump whenever a transient
+     error / notice / AI-progress row appeared). min-height is a safety floor so
+     the grid is never invisible if the flex chain resolves oddly. */
+  flex: 1;
   min-height: 320px;
   width: 100%;
 }
