@@ -624,6 +624,14 @@ export interface ReconDrillTxn {
   kind: "charge" | "reimbursement" | string;
   source: string;
 }
+export interface ReconCoverageGap {
+  account_id: number;
+  account_display_name: string;
+  missing: [string, string][]; // [start, end] date ranges the account hasn't imported
+}
+export interface ReconCoverageCheck {
+  gaps: ReconCoverageGap[];
+}
 
 async function getJson<T>(path: string): Promise<T> {
   const res = await fetch(path);
@@ -710,8 +718,14 @@ export const api = {
   createCentralAccount: (body: { display_name: string; bank: string; last4?: string | null }) =>
     sendJson<Account>("POST", "/api/accounts/central", body),
 
-  createReconRun: (body: { window_start: string; window_end: string; lag_buffer_days?: number }) =>
-    sendJson<ReconRunDetail>("POST", "/api/reconciliation/runs", body),
+  createReconRun: (body: {
+    window_start: string;
+    window_end: string;
+    lag_buffer_days?: number;
+    ignore_coverage?: boolean;
+  }) => sendJson<ReconRunDetail>("POST", "/api/reconciliation/runs", body),
+  reconCoverageCheck: (body: { window_start: string; window_end: string; lag_buffer_days?: number }) =>
+    sendJson<ReconCoverageCheck>("POST", "/api/reconciliation/coverage-check", body),
   listReconRuns: () => getJson<ReconRunSummary[]>("/api/reconciliation/runs"),
   getReconRun: (id: number) => getJson<ReconRunDetail>(`/api/reconciliation/runs/${id}`),
   reconEntityTransactions: (runId: number, costCenterId: number) =>

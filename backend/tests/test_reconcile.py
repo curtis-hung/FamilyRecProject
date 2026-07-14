@@ -133,3 +133,86 @@ def test_list_runs_and_delete(session):
 def test_bad_window_raises(session):
     with pytest.raises(ValueError):
         reconcile.compute_and_persist_run(session, WIN_END, WIN_START)  # end before start
+
+
+# ─── Chunk C1: idempotent runs + coverage gating (§10 slice 2.4) ────────────────
+
+
+def _sf(s, account_kind, start, end):
+    """Record imported statement coverage for an account (a source_files span)."""
+    from app.models import SourceFile
+
+    acct = s.query(Account).filter_by(kind=account_kind).first()
+    sf = SourceFile(
+        account_id=acct.id, filename="f.csv", sha256=f"h{start}{end}",
+        coverage_start=start, coverage_end=end,
+    )
+    s.add(sf)
+    s.flush()
+    return sf
+
+
+def test_run_is_idempotent_per_window(session):
+    from app.models import ReconciliationEntityResult
+
+    _txn(session, _cc(session, "maple-court"), -50000)
+    r1 = reconcile.compute_and_persist_run(session, WIN_START, WIN_END)
+    r2 = reconcile.compute_and_persist_run(session, WIN_START, WIN_END)
+    assert r1.id == r2.id  # re-running the same window updates, never duplicates
+    assert len(reconcile.list_runs(session)) == 1
+    assert (
+        session.query(ReconciliationEntityResult).filter_by(reconciliation_run_id=r1.id).count() == 1
+    )
+
+
+def test_coverage_gaps_flags_uncovered_accounts(session):
+    # Nothing imported → both active accounts (Card + Central) are fully uncovered.
+    gaps = reconcile.coverage_gaps(session, WIN_START, WIN_END)
+    assert {g.account_display_name for g in gaps} == {"Card", "Central"}
+    assert gaps[0].missing == [(WIN_START, WIN_END)]
+
+
+def test_coverage_gaps_clear_when_fully_covered(session):
+    _sf(session, "credit_card", date(2026, 5, 1), date(2026, 7, 1))
+    _sf(session, "central", date(2026, 6, 1), date(2026, 6, 30))
+    assert reconcile.coverage_gaps(session, WIN_START, WIN_END) == []
+
+
+def test_coverage_gap_reports_the_missing_tail(session):
+    _sf(session, "credit_card", date(2026, 6, 1), date(2026, 6, 20))  # card short by 10 days
+    _sf(session, "central", date(2026, 6, 1), date(2026, 6, 30))
+    gaps = reconcile.coverage_gaps(session, WIN_START, WIN_END)
+    assert len(gaps) == 1 and gaps[0].account_display_name == "Card"
+    assert gaps[0].missing == [(date(2026, 6, 21), date(2026, 6, 30))]
+
+
+def test_lag_buffer_extends_required_coverage(session):
+    _sf(session, "credit_card", date(2026, 6, 1), date(2026, 6, 30))
+    _sf(session, "central", date(2026, 6, 1), date(2026, 6, 30))
+    # 5-day lag → coverage must reach Jul 5; both statements stop Jun 30.
+    gaps = reconcile.coverage_gaps(session, WIN_START, WIN_END, lag_buffer_days=5)
+    assert {g.account_display_name for g in gaps} == {"Card", "Central"}
+    assert gaps[0].missing == [(date(2026, 7, 1), date(2026, 7, 5))]
+
+
+def test_create_run_blocks_on_missing_coverage_then_runs_when_ignored(session):
+    from fastapi import HTTPException
+
+    from app.reconcile_api import RunCreate, coverage_check, create_run
+
+    _txn(session, _cc(session, "maple-court"), -50000)
+
+    # coverage-check surfaces the gaps for the UI
+    check = coverage_check(RunCreate(window_start=WIN_START, window_end=WIN_END), session)
+    assert {g.account_display_name for g in check.gaps} == {"Card", "Central"}
+
+    # the run itself is blocked (409) until covered…
+    with pytest.raises(HTTPException) as ei:
+        create_run(RunCreate(window_start=WIN_START, window_end=WIN_END), session)
+    assert ei.value.status_code == 409 and "missing" in ei.value.detail.lower()
+
+    # …unless the operator says run anyway.
+    detail = create_run(
+        RunCreate(window_start=WIN_START, window_end=WIN_END, ignore_coverage=True), session
+    )
+    assert detail.total_outstanding_cents == 50000

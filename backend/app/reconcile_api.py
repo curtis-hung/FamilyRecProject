@@ -27,6 +27,18 @@ class RunCreate(BaseModel):
     window_start: date
     window_end: date
     lag_buffer_days: int = Field(default=0, ge=0)
+    # Skip the CSV-coverage gate (the operator confirmed "run anyway").
+    ignore_coverage: bool = False
+
+
+class CoverageGapOut(BaseModel):
+    account_id: int
+    account_display_name: str
+    missing: list[tuple[date, date]]  # [start, end] ranges the account hasn't imported
+
+
+class CoverageCheckOut(BaseModel):
+    gaps: list[CoverageGapOut]
 
 
 class EntityResultOut(BaseModel):
@@ -86,8 +98,47 @@ def _detail_out(d: reconcile.RunDetail) -> RunDetailOut:
     )
 
 
+def _coverage_message(gaps: list[reconcile.CoverageGap]) -> str:
+    lines = [
+        f"• {g.account_display_name}: missing "
+        + "; ".join(f"{a.isoformat()} → {b.isoformat()}" for a, b in g.missing)
+        for g in gaps
+    ]
+    return (
+        "Some accounts don't have statements covering this window (plus the lag buffer). "
+        "Import them, or run anyway:\n" + "\n".join(lines)
+    )
+
+
+@router.post("/coverage-check", response_model=CoverageCheckOut)
+def coverage_check(body: RunCreate, s: Session = Depends(get_session)) -> CoverageCheckOut:
+    """Which active accounts lack imported statements covering the window + lag —
+    the frontend calls this before running so it can show the gaps and offer
+    "Run anyway". Empty ``gaps`` = fully covered (§10 slice 2.4)."""
+    gaps = reconcile.coverage_gaps(s, body.window_start, body.window_end, body.lag_buffer_days)
+    return CoverageCheckOut(
+        gaps=[
+            CoverageGapOut(
+                account_id=g.account_id,
+                account_display_name=g.account_display_name,
+                missing=g.missing,
+            )
+            for g in gaps
+        ]
+    )
+
+
 @router.post("/runs", response_model=RunDetailOut, status_code=201)
 def create_run(body: RunCreate, s: Session = Depends(get_session)) -> RunDetailOut:
+    if body.window_end < body.window_start:
+        raise HTTPException(status_code=422, detail="window_end is before window_start")
+    # Coverage gate (§10 slice 2.4): block unless the operator opted to run anyway.
+    if not body.ignore_coverage:
+        gaps = reconcile.coverage_gaps(
+            s, body.window_start, body.window_end, body.lag_buffer_days
+        )
+        if gaps:
+            raise HTTPException(status_code=409, detail=_coverage_message(gaps))
     try:
         run = reconcile.compute_and_persist_run(
             s, body.window_start, body.window_end, lag_buffer_days=body.lag_buffer_days

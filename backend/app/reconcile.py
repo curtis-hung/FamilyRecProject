@@ -19,7 +19,7 @@ run over "all time since reconciliation start" agrees with the dashboard.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from typing import Optional
 
 from sqlalchemy import case, func
@@ -30,6 +30,7 @@ from app.models import (
     CostCenter,
     ReconciliationEntityResult,
     ReconciliationRun,
+    SourceFile,
     Transaction,
 )
 
@@ -96,6 +97,80 @@ def _buildings(s: Session) -> list[CostCenter]:
     ]
 
 
+# ─── CSV-coverage gating (§10 slice 2.4) ───────────────────────────────────────
+
+
+@dataclass
+class CoverageGap:
+    account_id: int
+    account_display_name: str
+    missing: list[tuple[date, date]]  # uncovered sub-ranges of the window (+ lag)
+
+
+def _merge_spans(spans: list[tuple[date, date]]) -> list[tuple[date, date]]:
+    """Union overlapping/adjacent spans (consecutive days count as contiguous)."""
+    merged: list[tuple[date, date]] = []
+    for start, end in sorted(spans):
+        if merged and start <= merged[-1][1] + timedelta(days=1):
+            merged[-1] = (merged[-1][0], max(merged[-1][1], end))
+        else:
+            merged.append((start, end))
+    return merged
+
+
+def _uncovered(spans: list[tuple[date, date]], start: date, end: date) -> list[tuple[date, date]]:
+    """Sub-ranges of ``[start, end]`` not covered by ``spans``."""
+    missing: list[tuple[date, date]] = []
+    cursor = start
+    for s0, e0 in _merge_spans(spans):
+        if e0 < cursor:
+            continue
+        if s0 > end:
+            break
+        if s0 > cursor:
+            missing.append((cursor, min(s0 - timedelta(days=1), end)))
+        cursor = max(cursor, e0 + timedelta(days=1))
+        if cursor > end:
+            break
+    if cursor <= end:
+        missing.append((cursor, end))
+    return missing
+
+
+def coverage_gaps(
+    s: Session, window_start: date, window_end: date, lag_buffer_days: int = 0
+) -> list[CoverageGap]:
+    """Every active account (credit cards + the central account) must have
+    imported statements (``source_files``) covering the window plus the lag
+    buffer, else the reconciliation can't be trusted — an un-imported month could
+    hide building charges or a reimbursement. Returns one ``CoverageGap`` per
+    account that's short, with the specific missing date ranges; empty = fully
+    covered. Inactive accounts (e.g. the synthetic historical bucket) are ignored."""
+    end = window_end + timedelta(days=lag_buffer_days)
+    spans_by_account: dict[int, list[tuple[date, date]]] = {}
+    for sf in (
+        s.query(SourceFile)
+        .filter(SourceFile.coverage_start.isnot(None), SourceFile.coverage_end.isnot(None))
+        .all()
+    ):
+        if sf.account_id is not None:
+            spans_by_account.setdefault(sf.account_id, []).append(
+                (sf.coverage_start, sf.coverage_end)
+            )
+
+    gaps: list[CoverageGap] = []
+    for a in (
+        s.query(Account)
+        .filter(Account.is_active.is_(True))
+        .order_by(Account.sort_order, Account.display_name)
+        .all()
+    ):
+        missing = _uncovered(spans_by_account.get(a.id, []), window_start, end)
+        if missing:
+            gaps.append(CoverageGap(a.id, a.display_name, missing))
+    return gaps
+
+
 def compute_and_persist_run(
     s: Session,
     window_start: date,
@@ -105,19 +180,41 @@ def compute_and_persist_run(
     now: Optional[datetime] = None,
 ) -> ReconciliationRun:
     """Compute the run over the window and persist it + its per-entity results.
-    Buildings with no activity in the window are skipped."""
+    Buildings with no activity in the window are skipped.
+
+    **Idempotent per window:** re-running an identical ``[window_start,
+    window_end]`` updates that run in place (its results are recomputed) instead
+    of stacking a duplicate — the operator hits "Run reconciliation" repeatedly."""
     if window_end < window_start:
         raise ValueError("window_end is before window_start")
 
-    run = ReconciliationRun(
-        window_start=window_start,
-        window_end=window_end,
-        lag_buffer_days=lag_buffer_days,
-        status="completed",
-        completed_at=now or datetime.now(),
+    run = (
+        s.query(ReconciliationRun)
+        .filter(
+            ReconciliationRun.window_start == window_start,
+            ReconciliationRun.window_end == window_end,
+        )
+        .first()
     )
-    s.add(run)
-    s.flush()  # need run.id for the result rows
+    if run is None:
+        run = ReconciliationRun(
+            window_start=window_start,
+            window_end=window_end,
+            lag_buffer_days=lag_buffer_days,
+            status="completed",
+            completed_at=now or datetime.now(),
+        )
+        s.add(run)
+        s.flush()  # need run.id for the result rows
+    else:
+        # Refresh an existing run for this window: drop its old results, recompute.
+        s.query(ReconciliationEntityResult).filter_by(
+            reconciliation_run_id=run.id
+        ).delete(synchronize_session=False)
+        run.lag_buffer_days = lag_buffer_days
+        run.status = "completed"
+        run.completed_at = now or datetime.now()
+        s.flush()
 
     buildings = _buildings(s)
     building_ids = [b.id for b in buildings]

@@ -4,6 +4,22 @@ Running log of meaningful decisions and their reasoning. Newest entries at the t
 
 ---
 
+## 2026-07-13 — Reconciliation Chunk C begins: idempotent runs + CSV-coverage gating (slice C1 / 2.4)
+
+**Context:** Browser-testing reconciliation surfaced two real issues — pressing "Run reconciliation" repeatedly stacked identical runs, and there's no way to attribute charges from the Reconcile tab (that's done in the Workspace grid; the Reconcile tab only aggregates). Confirmed reconciliation is partially built (chunks A+B); the trainer chose to finish **Chunk C** (2.4/2.6/2.7/2.9). Building it as small tested slices; this is **C1**.
+
+**Decisions:**
+
+- **Runs are idempotent per window.** `compute_and_persist_run` now upserts by `(window_start, window_end)`: re-running an identical window updates that run in place (its per-entity results are recomputed) instead of inserting a duplicate. Fixes the "multiple identical runs" the trainer hit. (Windows that differ at all are still distinct runs — the intended snapshot history.)
+
+- **CSV-coverage gating (slice 2.4).** Before a run, every **active** account (credit cards + the central account) must have imported `source_files` covering `[window_start, window_end + lag_buffer_days]` — an un-imported month could hide building charges or a reimbursement. `reconcile.coverage_gaps()` returns the specific missing date ranges per account. The frontend calls `POST /api/reconciliation/coverage-check` before running and, if there are gaps, shows them and offers **"Run anyway"**; `POST /api/reconciliation/runs` enforces the gate as a backstop (409) unless `ignore_coverage=true`. Inactive accounts (e.g. the synthetic historical bucket) are ignored. Chosen the check-then-confirm flow over a hard block so the operator keeps control (the architecture says "block", but a reviewable override is friendlier and still safe — nothing runs silently on incomplete data).
+
+- **Clarified the reconciliation model for the trainer (no code):** charges are tagged to buildings in the **Workspace grid** (rules or manual), central deposits auto-attribute to a building by name-in-description (unmatched → Needs-Review), and a *run* only **aggregates** what's tagged per building per window. There is deliberately no tagging UI in the Reconcile tab. (This is why "I can't assign cost centers there" — by design; it happens in Workspace.)
+
+**Reasoning:** C1 tackles the two things the trainer actually hit, and 2.4 is the natural foundation for the rest of Chunk C. Verified: 173 pytest (idempotency, coverage gaps incl. partial + lag-buffer, block-then-run-anyway), `tsc` + `vite build` clean. Remaining Chunk C: **C2** thresholds (2.9), **C3** carry-forward (2.7), **C4** lump-sum allocation (2.6).
+
+---
+
 ## 2026-07-13 — Import accepts .xlsx natively; robust CSV parsing (line endings + non-CSV rejection)
 
 **Context:** Browser-testing the Reconcile tab surfaced two bugs and a product gap. The reimbursement statement was an Excel `.xlsx`.

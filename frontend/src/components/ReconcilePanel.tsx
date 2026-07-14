@@ -10,6 +10,7 @@ import {
   api,
   formatCents,
   type Account,
+  type ReconCoverageGap,
   type ReconDrillTxn,
   type ReconRunDetail,
   type ReconRunSummary,
@@ -97,18 +98,33 @@ function ReconciliationRuns() {
   const [detail, setDetail] = useState<ReconRunDetail | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // Non-null → the coverage gate stopped the run; show the gaps + "Run anyway".
+  const [coverageGaps, setCoverageGaps] = useState<ReconCoverageGap[] | null>(null);
 
   function loadRuns() {
     api.listReconRuns().then(setRuns).catch((e: Error) => setError(e.message));
   }
   useEffect(loadRuns, []);
 
-  async function run() {
+  async function run(ignoreCoverage = false) {
     setBusy(true);
     setError(null);
     try {
-      const d = await api.createReconRun({ window_start: start, window_end: end });
-      setDetail(d);
+      // Gate on statement coverage first (unless the operator said run anyway).
+      if (!ignoreCoverage) {
+        const { gaps } = await api.reconCoverageCheck({ window_start: start, window_end: end });
+        if (gaps.length > 0) {
+          setCoverageGaps(gaps);
+          return;
+        }
+      }
+      const d = await api.createReconRun({
+        window_start: start,
+        window_end: end,
+        ignore_coverage: ignoreCoverage,
+      });
+      setCoverageGaps(null);
+      setDetail(d); // re-running the same window updates it in place (no duplicate run)
       loadRuns();
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
@@ -158,10 +174,40 @@ function ReconciliationRuns() {
           <span>To</span>
           <input type="date" value={end} onChange={(e) => setEnd(e.target.value)} />
         </label>
-        <button onClick={run} disabled={busy || !start || !end}>
+        <button onClick={() => run(false)} disabled={busy || !start || !end}>
           {busy ? "Running…" : "Run reconciliation"}
         </button>
       </div>
+
+      {coverageGaps && coverageGaps.length > 0 && (
+        <div className="recon-coverage-gate">
+          <p className="panel-help">
+            <strong>Some accounts don't have statements covering this window.</strong> Reconciling
+            now could miss charges or reimbursements. Import the missing statements, or run anyway.
+          </p>
+          <ul className="recon-gap-list">
+            {coverageGaps.map((g) => (
+              <li key={g.account_id}>
+                <strong>{g.account_display_name}</strong>: missing{" "}
+                {g.missing.map(([a, b], i) => (
+                  <span key={i}>
+                    {i > 0 ? "; " : ""}
+                    {a} → {b}
+                  </span>
+                ))}
+              </li>
+            ))}
+          </ul>
+          <div className="mapping-actions">
+            <button className="ghost" onClick={() => setCoverageGaps(null)} disabled={busy}>
+              Cancel
+            </button>
+            <button onClick={() => run(true)} disabled={busy}>
+              {busy ? "Running…" : "Run anyway"}
+            </button>
+          </div>
+        </div>
+      )}
 
       {runs && runs.length > 0 && (
         <table className="ctable recon-runs">

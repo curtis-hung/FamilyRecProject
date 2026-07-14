@@ -226,8 +226,10 @@ From browser-testing the Reconcile tab (decision logged 2026-07-13). Backend + f
 
 ## What's in progress
 
-**Phase 2 chunks A + B are built** (A committed `24ff693`; B + the 423 fix built this session, not yet committed). Remaining Phase 2 work (architecture §10):
-- **Chunk C — advanced workflow** (2.4, 2.6, 2.7, 2.9): CSV-coverage gating before a run (block if an active account lacks `source_files` covering the window + lag buffer, with a specific "missing X for account Y" message), lump-sum deposit allocation across periods (oldest-first suggestion), carry-forward of outstanding balances to the next run, and the per-building red-flag threshold on the dashboard tally.
+**Phase 2 chunks A + B are built and committed. Chunk C is underway** (architecture §10):
+- **C1 — DONE (2026-07-13):** idempotent runs (re-running a window updates it in place, no more duplicate runs) + **CSV-coverage gating (2.4)** — `reconcile.coverage_gaps()` blocks a run when an active account lacks `source_files` covering the window + lag buffer; the Reconcile tab pre-checks (`POST /coverage-check`) and offers "Run anyway" (`ignore_coverage`). See decision log 2026-07-13.
+- **Remaining Chunk C:** **C2** per-building red-flag thresholds (2.9); **C3** carry-forward of outstanding balances to the next run (2.7); **C4** lump-sum deposit allocation across periods, oldest-first (2.6).
+- **Reconciliation model reminder:** charges are tagged to buildings in the **Workspace grid**; central deposits auto-attribute by name (unmatched → Needs-Review); a run only *aggregates* what's tagged per building per window (no tagging UI in the Reconcile tab — by design).
 
 ## What's next
 
