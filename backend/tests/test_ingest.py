@@ -57,6 +57,72 @@ def test_parse_csv_handles_blank_and_ragged_rows():
     assert rows == [{"a": "1", "b": "2", "c": ""}, {"a": "4", "b": "5", "c": "6"}]
 
 
+def test_parse_csv_handles_all_line_endings():
+    """A bare-CR file (old-Mac / some bank exports) used to raise "new-line
+    character seen in unquoted field"; every convention must parse the same."""
+    expected = (["a", "b"], [{"a": "1", "b": "2"}, {"a": "3", "b": "4"}])
+    assert parse_csv("a,b\n1,2\n3,4\n") == expected  # LF
+    assert parse_csv("a,b\r\n1,2\r\n3,4\r\n") == expected  # CRLF
+    assert parse_csv("a,b\r1,2\r3,4\r") == expected  # bare CR (the reported bug)
+    assert parse_csv("a,b\r\n1,2\r3,4\n") == expected  # mixed
+
+
+def test_parse_csv_rejects_a_non_csv_binary_file():
+    """An .xlsx (or other binary) dropped into the CSV import used to be parsed
+    into a garbage "column"; now it's rejected with a clear message."""
+    # What the browser's File.text() yields for an .xlsx (a zip container).
+    xlsx_like = "PK\x03\x04\x14\x00\x06\x00" + "�" * 40 + "[Content_Types].xml" + "�" * 200
+    with pytest.raises(ValueError, match="doesn't look like a CSV"):
+        parse_csv(xlsx_like)
+    # A NUL byte (e.g. a legacy .xls) is binary too.
+    with pytest.raises(ValueError):
+        parse_csv("Date,Amount\x00\x00\x00binary junk")
+    # A normal CSV is unaffected (no false positive).
+    assert parse_csv("Date,Amount\n2026-01-01,-5\n")[0] == ["Date", "Amount"]
+
+
+def test_import_accepts_an_xlsx_via_content_b64(session: Session):
+    """An .xlsx uploaded as base64 is converted to CSV server-side and flows
+    through the whole import path (preview + import land normalized rows)."""
+    import base64
+    import io as _io
+
+    import openpyxl
+
+    from app.ingest_api import ImportBody, MappingIn, UploadBody, preview_import, run_import
+
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    for row in [
+        ["Posted Date", "Payee", "Amount"],
+        ["2026-04-12", "WHOLE FOODS", -82.34],
+        ["2026-04-13", "SHELL", -40.00],
+    ]:
+        ws.append(row)
+    bio = _io.BytesIO()
+    wb.save(bio)
+    b64 = base64.b64encode(bio.getvalue()).decode()
+
+    prev = preview_import(1, UploadBody(filename="stmt.xlsx", content_b64=b64), session)
+    assert prev.headers == ["Posted Date", "Payee", "Amount"]
+
+    res = run_import(
+        1,
+        ImportBody(
+            filename="stmt.xlsx",
+            content_b64=b64,
+            mapping=MappingIn(
+                transaction_date="Posted Date", posted_date="Posted Date",
+                amount="Amount", description=["Payee"],
+            ),
+        ),
+        session,
+    )
+    assert res.imported == 2
+    txns = session.query(Transaction).order_by(Transaction.posted_date).all()
+    assert [t.amount_cents for t in txns] == [-8234, -4000]  # signs correct through the round-trip
+
+
 def test_ingest_tags_sentinels_and_signs(session: Session):
     result = run_ingest(session, _account(session), "stmt.csv", SAMPLE, MAPPING)
     assert (result.imported, result.skipped, result.errors) == (3, 0, 0)

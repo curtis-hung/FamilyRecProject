@@ -19,6 +19,7 @@
 import { useEffect, useRef, useState } from "react";
 import {
   api,
+  fileToBase64,
   formatCents,
   type Account,
   type ColumnMapping,
@@ -47,8 +48,11 @@ export function ImportPanel({ account }: { account?: Account } = {}) {
   const [phase, setPhase] = useState<Phase>({ kind: "idle" });
   const [historyKey, setHistoryKey] = useState(0);
 
-  // Kept for the force-import re-submit.
-  const fileRef = useRef<{ filename: string; content: string } | null>(null);
+  // Kept for the force-import re-submit. `content` is CSV text; `contentB64` is
+  // set instead when the upload is an .xlsx (the backend converts it to CSV).
+  const fileRef = useRef<{ filename: string; content: string; contentB64: string | null } | null>(
+    null,
+  );
   // The mapping last used to import, reused by the result view's force-import.
   const importMappingRef = useRef<ColumnMapping | null>(null);
   // Every source_file created during this result session (the initial import
@@ -100,11 +104,15 @@ export function ImportPanel({ account }: { account?: Account } = {}) {
       return;
     }
     setError(null);
-    const content = await file.text();
-    fileRef.current = { filename: file.name, content };
+    // .xlsx is binary → send it as base64 (the backend reads its first sheet and
+    // converts to CSV). Everything else is read as text and parsed as CSV.
+    const isXlsx = /\.xlsx$/i.test(file.name);
+    const content = isXlsx ? "" : await file.text();
+    const contentB64 = isXlsx ? await fileToBase64(file) : null;
+    fileRef.current = { filename: file.name, content, contentB64 };
     setPhase({ kind: "previewing" });
     try {
-      const preview = await api.previewImport(accountId, file.name, content);
+      const preview = await api.previewImport(accountId, file.name, content, contentB64);
       if (preview.saved_mapping) {
         // Known layout → auto-apply and import.
         await doImport(preview.saved_mapping, false);
@@ -125,6 +133,7 @@ export function ImportPanel({ account }: { account?: Account } = {}) {
       const result = await api.runImport(accountId, {
         filename: fileRef.current.filename,
         content: fileRef.current.content,
+        content_b64: fileRef.current.contentB64,
         mapping,
         save_mapping: saveMapping,
         force_keys: forceKeys,
@@ -147,6 +156,7 @@ export function ImportPanel({ account }: { account?: Account } = {}) {
       const res = await api.runImport(accountId, {
         filename: fileRef.current.filename,
         content: fileRef.current.content,
+        content_b64: fileRef.current.contentB64,
         mapping,
         save_mapping: false,
         force_keys: [key],
@@ -185,15 +195,15 @@ export function ImportPanel({ account }: { account?: Account } = {}) {
       <p className="panel-help">
         {pinned ? (
           <>
-            Drop the reimbursement account's CSV. Deposits are matched to a building by their
-            description and tagged as reimbursements; outstanding balances show in{" "}
+            Drop the reimbursement account's CSV or Excel (.xlsx) file. Deposits are matched to a
+            building by their description and tagged as reimbursements; outstanding balances show in{" "}
             <strong>Dashboards</strong>. The first time you upload a layout, map its columns once.
           </>
         ) : (
           <>
-            Drop a credit-card CSV to bring its transactions in. The first time you upload a new
-            statement layout, you'll map its columns once; we remember it for that card after that.
-            Everything lands flagged red for review — categorizing comes next.
+            Drop a credit-card CSV or Excel (.xlsx) file to bring its transactions in. The first time
+            you upload a new statement layout, you'll map its columns once; we remember it for that
+            card after that. Everything lands flagged red for review — categorizing comes next.
           </>
         )}
       </p>
@@ -236,14 +246,14 @@ export function ImportPanel({ account }: { account?: Account } = {}) {
             phase.kind === "previewing" ||
             phase.kind === "importing") && (
             <FileDropzone
-              accept=".csv,text/csv"
+              accept=".csv,text/csv,.xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
               onFile={handleFile}
               label={
                 phase.kind === "previewing"
                   ? "Reading file…"
                   : phase.kind === "importing"
                     ? "Importing…"
-                    : "Drop a CSV here, or click to browse"
+                    : "Drop a CSV or Excel (.xlsx) file here, or click to browse"
               }
             />
           )}
@@ -253,6 +263,7 @@ export function ImportPanel({ account }: { account?: Account } = {}) {
               preview={phase.preview}
               accountId={accountId}
               content={fileRef.current.content}
+              contentB64={fileRef.current.contentB64}
               onCancel={reset}
               onSubmit={(mapping, save) => doImport(mapping, save)}
             />
@@ -284,12 +295,14 @@ function MappingForm({
   preview,
   accountId,
   content,
+  contentB64,
   onCancel,
   onSubmit,
 }: {
   preview: ImportPreview;
   accountId: number;
   content: string;
+  contentB64: string | null;
   onCancel: () => void;
   onSubmit: (mapping: ColumnMapping, save: boolean) => void;
 }) {
@@ -319,7 +332,7 @@ function MappingForm({
   // Live normalized preview: re-fetch (debounced) whenever a mapping choice
   // changes, but only once the required fields are set.
   const { preview: livePreview, loading } = useDebouncedPreview(
-    () => (valid ? api.previewImportRows(accountId, content, buildMapping()) : null),
+    () => (valid ? api.previewImportRows(accountId, content, contentB64, buildMapping()) : null),
     [txDate, postedDate, amount, description.join("|"), reference, notes],
   );
 

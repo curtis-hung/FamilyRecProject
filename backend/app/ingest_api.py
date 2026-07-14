@@ -38,6 +38,7 @@ from app.ingest.service import (
     build_preview,
     preview_normalized_rows,
     run_ingest,
+    xlsx_to_csv_text,
 )
 from app.models import Account, SourceFile, Transaction, TransactionEvent
 
@@ -50,7 +51,8 @@ history_router = APIRouter(prefix="/api/imports", tags=["imports"])
 
 class UploadBody(BaseModel):
     filename: str = Field(min_length=1, max_length=255)
-    content: str
+    content: str = ""  # CSV text; empty when the file is an .xlsx (see content_b64)
+    content_b64: Optional[str] = None  # base64 .xlsx — converted to CSV server-side
 
 
 class MappingIn(BaseModel):
@@ -77,7 +79,8 @@ class PreviewMappingIn(BaseModel):
 
 class ImportBody(BaseModel):
     filename: str = Field(min_length=1, max_length=255)
-    content: str
+    content: str = ""  # CSV text; empty when the file is an .xlsx (see content_b64)
+    content_b64: Optional[str] = None  # base64 .xlsx — converted to CSV server-side
     mapping: MappingIn
     save_mapping: bool = True
     force_keys: list[str] = Field(default_factory=list)
@@ -182,15 +185,25 @@ def _imported_out(r: NormalizedRow) -> ImportedRowOut:
 # ─── Endpoints ─────────────────────────────────────────────────────────────────
 
 
+def _csv_text(content: str, content_b64: Optional[str]) -> str:
+    """The CSV text to parse, from either a text upload (a real CSV) or a base64
+    ``.xlsx`` upload (converted to CSV here). One line so every import endpoint
+    accepts a spreadsheet without touching the rest of the path."""
+    return xlsx_to_csv_text(content_b64) if content_b64 else content
+
+
 @router.post("/{account_id}/imports/preview", response_model=PreviewOut)
 def preview_import(
     account_id: int, body: UploadBody, s: Session = Depends(get_session)
 ) -> PreviewOut:
     acct = _get_card(s, account_id)
     try:
-        result = build_preview(s, acct, body.content)
+        result = build_preview(s, acct, _csv_text(body.content, body.content_b64))
     except UnknownBankError as e:
         raise HTTPException(status_code=400, detail=str(e)) from e
+    except ValueError as e:
+        # e.g. a non-CSV binary file (an .xlsx dropped into the CSV import).
+        raise HTTPException(status_code=422, detail=str(e)) from e
     if not result.headers:
         raise HTTPException(status_code=422, detail="The file has no header row / no data.")
     return PreviewOut(
@@ -205,7 +218,8 @@ def preview_import(
 
 
 class PreviewRowsBody(BaseModel):
-    content: str
+    content: str = ""
+    content_b64: Optional[str] = None  # base64 .xlsx (converted to CSV server-side)
     mapping: PreviewMappingIn
 
 
@@ -219,7 +233,12 @@ def preview_import_rows(
     operator edits the mapping, so the preview always matches what import does."""
     acct = _get_card(s, account_id)
     try:
-        result = preview_normalized_rows(s, acct, body.content, body.mapping.model_dump())
+        text = _csv_text(body.content, body.content_b64)
+    except ValueError as e:
+        # An unreadable .xlsx (or non-CSV) → show it inline like a mapping problem.
+        return NormalizedPreviewOut(rows=[], row_errors=[], mapping_error=str(e))
+    try:
+        result = preview_normalized_rows(s, acct, text, body.mapping.model_dump())
     except UnknownBankError as e:
         raise HTTPException(status_code=400, detail=str(e)) from e
     return NormalizedPreviewOut(
@@ -262,7 +281,7 @@ def run_import(
             s,
             acct,
             body.filename,
-            body.content,
+            _csv_text(body.content, body.content_b64),
             body.mapping.model_dump(),
             save_mapping=body.save_mapping,
             force_keys=body.force_keys,

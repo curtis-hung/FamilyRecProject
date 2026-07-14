@@ -765,16 +765,20 @@ export const api = {
     throw err;
   },
 
-  previewImport: (accountId: number, filename: string, content: string) =>
+  // `content` is CSV text; for an .xlsx upload, pass `contentB64` instead (the
+  // backend converts the workbook's first sheet to CSV).
+  previewImport: (accountId: number, filename: string, content: string, contentB64?: string | null) =>
     sendJson<ImportPreview>("POST", `/api/accounts/${accountId}/imports/preview`, {
       filename,
       content,
+      content_b64: contentB64 ?? null,
     }),
   runImport: (
     accountId: number,
     body: {
       filename: string;
-      content: string;
+      content?: string;
+      content_b64?: string | null;
       mapping: ColumnMapping;
       save_mapping: boolean;
       force_keys?: string[];
@@ -782,9 +786,15 @@ export const api = {
   ) => sendJson<ImportResult>("POST", `/api/accounts/${accountId}/imports`, body),
   // Live-preview dry run: normalize the first rows under a candidate mapping, no
   // writes. Called (debounced) as the operator edits the mapping.
-  previewImportRows: (accountId: number, content: string, mapping: ColumnMapping) =>
+  previewImportRows: (
+    accountId: number,
+    content: string,
+    contentB64: string | null,
+    mapping: ColumnMapping,
+  ) =>
     sendJson<NormalizedPreview>("POST", `/api/accounts/${accountId}/imports/preview-rows`, {
       content,
+      content_b64: contentB64,
       mapping,
     }),
   previewHistorical: (filename: string, contentB64: string) =>

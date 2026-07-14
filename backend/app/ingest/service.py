@@ -118,11 +118,47 @@ class ImportResult:
 # ─── CSV parsing ───────────────────────────────────────────────────────────────
 
 
+_ZIP_MAGIC = "PK\x03\x04"
+
+
+def _looks_binary(text: str) -> bool:
+    """True when the content is clearly not a text CSV — an Office/zip file
+    (``.xlsx`` / ``.docx``), a legacy binary Office file, or otherwise binary.
+    Someone dropping a spreadsheet into the CSV import used to have its raw bytes
+    parsed into a garbage "column"; this lets us reject it with a clear message
+    instead. Conservative: it only fires on unmistakable binary signals, never on
+    a real CSV (which has no NUL bytes, no zip header, and decodes cleanly)."""
+    head = text[:64]
+    if head.startswith(_ZIP_MAGIC) or "[Content_Types].xml" in text[:4000]:
+        return True  # .xlsx / .docx — a zip container
+    probe = text[:4096]
+    if "\x00" in probe:
+        return True  # a NUL byte → binary (e.g. a legacy .xls)
+    # A high density of Unicode replacement chars means binary bytes were decoded
+    # as text (what the browser's File.text() does to a non-UTF-8 file).
+    if probe and probe.count("�") / len(probe) > 0.1:
+        return True
+    return False
+
+
 def parse_csv(content: str) -> tuple[list[str], list[dict[str, str]]]:
-    """Return (headers, rows). Robust to a leading BOM, blank lines, and rows
-    that are shorter/longer than the header (padded/truncated to fit)."""
+    """Return (headers, rows). Robust to a leading BOM, blank lines, rows that
+    are shorter/longer than the header (padded/truncated to fit), and any line
+    ending — LF, CRLF, or bare CR (old-Mac / some bank exports). The ``newline=''``
+    hands newline handling to the csv module, which recognizes all three and still
+    honors newlines embedded inside quoted fields; without it a bare-CR file trips
+    "new-line character seen in unquoted field".
+
+    Raises ``ValueError`` if handed a non-CSV binary file (e.g. an ``.xlsx``), so
+    the caller can tell the operator to export it as CSV instead of showing them a
+    row of parsed garbage."""
     text = content.lstrip("﻿")
-    raw_rows = [r for r in csv.reader(io.StringIO(text)) if any(c.strip() for c in r)]
+    if _looks_binary(text):
+        raise ValueError(
+            "This doesn't look like a CSV file. If it's an Excel file (.xlsx or .xls), "
+            "open it and use File → Save As (or Export) to save a .csv, then upload that."
+        )
+    raw_rows = [r for r in csv.reader(io.StringIO(text, newline="")) if any(c.strip() for c in r)]
     if not raw_rows:
         return [], []
     headers = [h.strip() for h in raw_rows[0]]
@@ -132,6 +168,29 @@ def parse_csv(content: str) -> tuple[list[str], list[dict[str, str]]]:
         cells = (list(r) + [""] * width)[:width]
         rows.append(dict(zip(headers, cells, strict=True)))
     return headers, rows
+
+
+def xlsx_to_csv_text(content_b64: str) -> str:
+    """Convert an uploaded ``.xlsx`` (base64) into CSV text, so the entire CSV
+    import path — column mapping, live preview, normalize, dedupe, insert —
+    handles a spreadsheet unchanged. Uses the workbook's **first sheet** (an
+    operator's bank statement is single-sheet), reusing the same openpyxl reader
+    as the Historical tab. Raises ``ValueError`` (``WorkbookError`` is a subclass)
+    on a file that isn't a readable workbook, so the caller returns a clean 422."""
+    from app.ingest.excel import decode_workbook, read_sheets
+
+    sheets = read_sheets(decode_workbook(content_b64), include_rows=True)
+    if not sheets:
+        raise ValueError("The Excel file has no sheets.")
+    sd = sheets[0]
+    if not sd.headers:
+        raise ValueError("The first sheet of the Excel file has no header row.")
+    buf = io.StringIO()
+    writer = csv.writer(buf)
+    writer.writerow(sd.headers)
+    for row in sd.rows:
+        writer.writerow([row.get(h, "") for h in sd.headers])
+    return buf.getvalue()
 
 
 # ─── Mapping helpers ───────────────────────────────────────────────────────────
@@ -265,8 +324,8 @@ def preview_normalized_rows(
     comes back as `mapping_error` instead of raising, so the UI can show it inline
     while the operator is still choosing columns."""
     adapter = get_adapter(account.bank)
-    headers, rows = parse_csv(content)
     try:
+        headers, rows = parse_csv(content)
         validate_mapping(mapping, headers)
     except ValueError as e:
         return NormalizedPreview(rows=[], row_errors=[], mapping_error=str(e))

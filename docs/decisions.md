@@ -4,6 +4,22 @@ Running log of meaningful decisions and their reasoning. Newest entries at the t
 
 ---
 
+## 2026-07-13 — Import accepts .xlsx natively; robust CSV parsing (line endings + non-CSV rejection)
+
+**Context:** Browser-testing the Reconcile tab surfaced two bugs and a product gap. The reimbursement statement was an Excel `.xlsx`.
+
+**Decisions:**
+
+- **`parse_csv` is now line-ending agnostic.** A bare-CR (`\r`, old-Mac / some bank exports) file raised *"new-line character seen in unquoted field"*. Fixed by handing newline handling to the csv module (`io.StringIO(text, newline="")`), which accepts LF / CRLF / bare-CR and still honors newlines inside quoted fields.
+
+- **A non-CSV binary file is rejected with a clear message instead of parsed into garbage.** Dropping an `.xlsx` into the CSV import used to turn the file's raw bytes (its `PK…[Content_Types].xml` zip header) into a bogus column — and was the real cause of the "newline" error above. `parse_csv` now detects binary (zip/`.xlsx` magic, `[Content_Types].xml`, NUL bytes, or a high density of Unicode replacement chars from a bad decode) and raises a friendly *"…Save As / Export to .csv…"* error, surfaced as a 422 (preview/import) or inline `mapping_error` (live preview).
+
+- **The operator import accepts `.xlsx` natively (chosen over "make them convert to CSV").** Better for a non-technical operator whose bank exports Excel — no monthly convert step. Implementation keeps a **single import path**: the frontend sends an `.xlsx` as base64 (like the Historical tab), and the backend converts the workbook's **first sheet** to CSV text (`xlsx_to_csv_text`, reusing the openpyxl reader) at the endpoint boundary, then runs the *identical* mapping → live-preview → normalize → dedupe → insert path. `content_b64` is an optional field on the preview / import / preview-rows request bodies alongside the existing CSV `content`. Applies to both credit-card and central/reconcile imports (shared `run_ingest`). **First-sheet assumption** (bank statements are single-sheet); multi-sheet workbooks with data elsewhere would need sheet selection later. Legacy binary `.xls` is *not* supported (openpyxl can't read it) — it falls to the "save as CSV" message.
+
+**Reasoning:** Converting `.xlsx` to CSV text at the boundary means a spreadsheet is just another input to one well-tested path, rather than a parallel importer. The binary guard is defense-in-depth for any other non-CSV drop. Verified: 167 pytest (line-ending matrix incl. bare-CR, binary rejection, `.xlsx` preview + import lands signed rows), `tsc` + `vite build` clean.
+
+---
+
 ## 2026-07-13 — Preview shows resolved category + cost center; historical cost-center column overlay
 
 **Context:** Follow-up after testing the live preview: it should show the **category** (and cost center) each row will get, not just the normalized fields; and the historical import should let the trainer **map a cost-center/person column** (like the existing Category overlay).

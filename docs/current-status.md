@@ -218,6 +218,12 @@ Trainer-requested import improvements (decisions logged 2026-07-13, two entries)
 - **Historical cost-center/person column overlay**: map a cost-center column (like the Category overlay). `_CostCenterResolver` matches labels against existing people/buildings **match-only, never creates** (unmatched → left to the cascade); a match tags the entity axis green as `historical_seed`. Auto-suggested from cost center/person/entity/building/property.
 - Backend refactor: the historical `_build_txn` shares `_normalize_fields` (and the overlay/resolver logic) with the dry-run preview, so preview and import can't drift.
 
+### Import robustness + native .xlsx (2026-07-13)
+From browser-testing the Reconcile tab (decision logged 2026-07-13). Backend + frontend; **167/167 pytest**, `tsc` + `vite build` clean.
+- **`parse_csv` handles any line ending** (LF/CRLF/bare-CR) via `newline=""` — a bare-CR bank export used to crash with "new-line character seen in unquoted field".
+- **Non-CSV binary files are rejected clearly** (zip/`.xlsx` magic, NUL, replacement-char density) with a "save as CSV" message instead of parsing raw bytes into a garbage column.
+- **The import (credit-card + central/Reconcile) accepts `.xlsx` natively**: the frontend sends it as base64, the backend converts the workbook's first sheet to CSV (`xlsx_to_csv_text`, reusing the openpyxl reader) and runs the identical mapping → live-preview → normalize → dedupe → insert path. `content_b64` is optional alongside CSV `content` on the import endpoints. First-sheet assumption; legacy `.xls` falls to the "save as CSV" message.
+
 ## What's in progress
 
 **Phase 2 chunks A + B are built** (A committed `24ff693`; B + the 423 fix built this session, not yet committed). Remaining Phase 2 work (architecture §10):
