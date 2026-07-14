@@ -44,6 +44,8 @@ from app.ingest.normalize import (
 )
 from app.models import (
     Account,
+    Category,
+    CostCenter,
     CsvColumnMapping,
     SourceFile,
     Transaction,
@@ -70,6 +72,7 @@ class NormalizedRow:
     reference: str  # bank's per-transaction id, or "" if the file has none
     location_city: str | None = None  # parsed from description_raw (§3.3.1)
     location_state: str | None = None  # canonical 2-letter code, or None
+    notes: str | None = None  # optional free-text column → transaction.notes
     dedupe_key: str = ""  # assigned in run_ingest once the file-wide ordinal is known
 
 
@@ -159,6 +162,9 @@ def validate_mapping(mapping: FieldMapping, headers: list[str]) -> None:
     ref = mapping.get("reference")
     if ref:
         cols.append(ref)
+    notes_col = mapping.get("notes")
+    if notes_col:
+        cols.append(notes_col)
     for col in cols:
         if col not in header_set:
             raise ValueError(f"Mapped column not found in file: {col!r}")
@@ -184,6 +190,8 @@ def _normalize_row(
     merchant = best_effort_merchant(parts[0] if parts and parts[0] else description_raw)
     ref_col = mapping.get("reference")
     reference = raw.get(ref_col, "").strip() if isinstance(ref_col, str) and ref_col else ""
+    notes_col = mapping.get("notes")
+    notes = raw.get(notes_col, "").strip() or None if isinstance(notes_col, str) and notes_col else None
     city, state = parse_location(description_raw, merchant)
     return NormalizedRow(
         posted_date=posted,
@@ -195,6 +203,7 @@ def _normalize_row(
         reference=reference,
         location_city=city,
         location_state=state,
+        notes=notes,
     )
 
 
@@ -228,6 +237,70 @@ def build_preview(s: Session, account: Account, content: str) -> PreviewResult:
         sample_rows=rows[:5],
         row_count=len(rows),
     )
+
+
+@dataclass
+class PreviewRow:
+    nr: NormalizedRow
+    category_name: str  # the category this row would be tagged with (from the cascade)
+    cost_center_name: str  # likewise the cost center
+
+
+@dataclass
+class NormalizedPreview:
+    rows: list[PreviewRow]
+    row_errors: list[ErrorRow]
+    mapping_error: str | None = None
+
+
+def preview_normalized_rows(
+    s: Session, account: Account, content: str, mapping: FieldMapping, *, limit: int = 10
+) -> NormalizedPreview:
+    """Dry-run: normalize the first `limit` rows under a candidate mapping and run
+    the cascade over each — no dedupe, no writes, no AI (the network layer is a
+    separate opt-in post-step). Powers the live import preview, so what the
+    operator sees (signed amount, parsed dates, merchant, location, notes, and the
+    category / cost center each row would get) matches what import produces. A
+    mapping-level problem (missing required field, or a column not in the file)
+    comes back as `mapping_error` instead of raising, so the UI can show it inline
+    while the operator is still choosing columns."""
+    adapter = get_adapter(account.bank)
+    headers, rows = parse_csv(content)
+    try:
+        validate_mapping(mapping, headers)
+    except ValueError as e:
+        return NormalizedPreview(rows=[], row_errors=[], mapping_error=str(e))
+
+    rules = categorizer.load_rules(s)
+    learned = categorizer.load_learned_map(s)
+    geo = categorizer.load_geography_rules(s)
+    sentinels = categorizer.load_sentinels(s)
+    cat_names = {c.id: c.name for c in s.query(Category).all()}
+    cc_names = {c.id: c.name for c in s.query(CostCenter).all()}
+
+    out_rows: list[PreviewRow] = []
+    errors: list[ErrorRow] = []
+    for idx, raw in enumerate(rows[:limit]):
+        try:
+            nr = _normalize_row(adapter, mapping, account.id, raw)
+        except (ValueError, KeyError) as e:
+            errors.append(ErrorRow(line=idx + 2, reason=str(e), raw=raw))
+            continue
+        facts = categorizer.TxnFacts(
+            merchant=nr.merchant,
+            description_raw=nr.description_raw,
+            description_normalized=nr.description_normalized,
+            amount_cents=nr.amount_cents,
+            account_id=account.id,
+            default_cost_center_id=account.default_cost_center_id,
+            location_city=nr.location_city,
+            location_state=nr.location_state,
+        )
+        r = categorizer.categorize(facts, rules, learned, sentinels, geo)
+        out_rows.append(
+            PreviewRow(nr, cat_names.get(r.category_id, "?"), cc_names.get(r.cost_center_id, "?"))
+        )
+    return NormalizedPreview(rows=out_rows, row_errors=errors)
 
 
 # ─── Ingest ────────────────────────────────────────────────────────────────────
@@ -389,6 +462,7 @@ def run_ingest(
             merchant=nr.merchant,
             location_city=nr.location_city,
             location_state=nr.location_state,
+            notes=nr.notes,
             category_id=result.category_id,
             cost_center_id=result.cost_center_id,
             category_flag=result.category_flag,

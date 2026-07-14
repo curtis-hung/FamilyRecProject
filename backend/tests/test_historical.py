@@ -513,3 +513,108 @@ def test_seed_export_slim_strips_history_keeps_intelligence(tmp_path):
     assert q("categories") == 1 and q("learned_vendor_map") == 1
     assert q("secrets") == 1 and q("settings") == 1
     check.close()
+
+
+# ─── Notes column import + live preview (dry-run) ───────────────────────────────
+
+
+def test_suggest_mapping_picks_notes_column():
+    m = suggest_historical_mapping(["Trans Date", "Payee", "Amount", "Notes"])
+    assert m["notes"] == "Notes"
+
+
+def test_import_maps_notes_column(session):
+    b64 = _wb_b64(
+        {
+            "2024": [
+                ["Date", "Description", "Amount", "Notes"],
+                ["2024-03-01", "WHOLE FOODS", -82.34, "gift for mom"],
+                ["2024-03-02", "SHELL", -40.00, None],  # empty cell → NULL
+            ]
+        }
+    )
+    mapping = HistoricalMapping(
+        transaction_date="Date", amount="Amount", description=["Description"], notes="Notes"
+    )
+    res = _import(session, b64, mapping=mapping)
+    assert res.imported == 2
+    txns = session.query(Transaction).order_by(Transaction.posted_date).all()
+    assert txns[0].notes == "gift for mom"
+    assert txns[1].notes is None
+
+
+def test_preview_historical_rows_normalizes_flips_and_reports_errors(session):
+    from app.ingest.historical import preview_historical_rows
+
+    b64 = _wb_b64(
+        {"2024": [["Date", "Description", "Amount", "Notes"], ["2024-03-01", "WHOLE FOODS", 82.34, "gift"]]}
+    )
+    m = HistoricalMapping(
+        transaction_date="Date", amount="Amount", description=["Description"], notes="Notes"
+    )
+    # flip_sign turns the file's positive charge into our internal negative.
+    prev = preview_historical_rows(session, b64, "2024", m, flip_sign=True)
+    assert prev.mapping_error is None
+    assert prev.rows[0].amount_cents == -8234
+    assert prev.rows[0].notes == "gift"
+    # No rules → the cascade resolves to the sentinels; the preview shows them.
+    assert prev.rows[0].category_name == "Uncategorized"
+    assert prev.rows[0].cost_center_name == "Unassigned-Personal"
+
+    # A mapping missing a required field reports gracefully instead of raising.
+    bad = HistoricalMapping(transaction_date="Date", amount="", description=["Description"])
+    prev2 = preview_historical_rows(session, b64, "2024", bad, flip_sign=False)
+    assert prev2.mapping_error is not None and prev2.rows == []
+
+
+def test_import_overlays_cost_center_column(session):
+    session.add(CostCenter(name="Curtis", slug="curtis", kind="personal"))
+    session.commit()
+    b64 = _wb_b64(
+        {
+            "2024": [
+                ["Date", "Description", "Amount", "Who"],
+                ["2024-03-01", "WHOLE FOODS", -82.34, "Curtis"],  # matches → attributed green
+                ["2024-03-02", "SHELL", -40.00, "Nobody"],  # no match → left to the cascade
+            ]
+        }
+    )
+    mapping = HistoricalMapping(
+        transaction_date="Date", amount="Amount", description=["Description"], cost_center="Who"
+    )
+    res = _import(session, b64, mapping=mapping)
+    assert res.imported == 2
+    txns = session.query(Transaction).order_by(Transaction.posted_date).all()
+    curtis = session.query(CostCenter).filter_by(slug="curtis").one()
+    assert txns[0].cost_center_id == curtis.id
+    assert txns[0].entity_source == "historical_seed" and txns[0].entity_flag == "green"
+    # Unknown label is never auto-created; the row falls to the personal sentinel.
+    unassigned = session.query(CostCenter).filter_by(slug="unassigned-personal").one()
+    assert txns[1].cost_center_id == unassigned.id
+    assert session.query(CostCenter).filter_by(slug="nobody").first() is None
+
+
+def test_preview_shows_category_and_cost_center_overlays_without_creating(session):
+    from app.ingest.historical import preview_historical_rows
+
+    session.add(CostCenter(name="Curtis", slug="curtis", kind="personal"))
+    session.commit()
+    b64 = _wb_b64(
+        {
+            "2024": [
+                ["Date", "Description", "Amount", "Cat", "Who"],
+                ["2024-03-01", "WHOLE FOODS", -82.34, "Groceries", "Curtis"],  # existing cat + matching cc
+                ["2024-03-02", "SHELL", -40.00, "Fuel", "Nobody"],  # new cat + no-match cc
+            ]
+        }
+    )
+    m = HistoricalMapping(
+        transaction_date="Date", amount="Amount", description=["Description"], category="Cat", cost_center="Who"
+    )
+    prev = preview_historical_rows(session, b64, "2024", m, flip_sign=False)
+    assert (prev.rows[0].category_name, prev.rows[0].cost_center_name) == ("Groceries", "Curtis")
+    assert prev.rows[1].category_name == "Fuel (new category)"
+    assert prev.rows[1].cost_center_name == "Nobody (no match)"
+    # The preview must not create the unknown category / cost center.
+    assert session.query(Category).filter_by(slug="fuel").first() is None
+    assert session.query(CostCenter).filter_by(slug="nobody").first() is None

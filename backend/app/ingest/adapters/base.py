@@ -29,6 +29,8 @@ from app.ingest.normalize import parse_amount_cents
 #   reference:        str | None     (optional; the bank's per-transaction id —
 #                                     when set, it disambiguates legitimate
 #                                     duplicate charges from re-imports)
+#   notes:            str | None     (optional; a free-text column carried onto
+#                                     the transaction's editable notes field)
 FieldMapping = dict[str, object]
 
 REQUIRED_FIELDS = ("transaction_date", "amount", "description")
@@ -72,6 +74,12 @@ class IngestAdapter:
             ),
             None,
         )
+        # Conservative: only a column literally called notes/note/comment(s).
+        # Deliberately NOT "memo" — banks use that for the description text.
+        notes_col = next(
+            (orig for low, orig in lower.items() if low in ("notes", "note", "comment", "comments")),
+            None,
+        )
         if not (date_col and amount_col and desc_col):
             return None
         mapping: FieldMapping = {
@@ -82,6 +90,8 @@ class IngestAdapter:
         }
         if ref_col:
             mapping["reference"] = ref_col
+        if notes_col:
+            mapping["notes"] = notes_col
         return mapping
 
     def amount_to_cents(self, raw: str) -> int:

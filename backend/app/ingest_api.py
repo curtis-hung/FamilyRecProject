@@ -36,6 +36,7 @@ from app.ingest.service import (
     NormalizedRow,
     SkippedRow,
     build_preview,
+    preview_normalized_rows,
     run_ingest,
 )
 from app.models import Account, SourceFile, Transaction, TransactionEvent
@@ -58,6 +59,20 @@ class MappingIn(BaseModel):
     amount: str
     description: list[str] = Field(min_length=1)
     reference: Optional[str] = None
+    notes: Optional[str] = None
+
+
+class PreviewMappingIn(BaseModel):
+    """Lenient mapping for the live preview — every field optional so a partial,
+    mid-edit mapping doesn't 422; missing required fields surface as a friendly
+    `mapping_error` in the dry-run result instead."""
+
+    transaction_date: str = ""
+    posted_date: Optional[str] = None
+    amount: str = ""
+    description: list[str] = Field(default_factory=list)
+    reference: Optional[str] = None
+    notes: Optional[str] = None
 
 
 class ImportBody(BaseModel):
@@ -113,6 +128,26 @@ class ImportResultOut(BaseModel):
     mapping_saved: bool
 
 
+class NormalizedPreviewRowOut(BaseModel):
+    transaction_date: date
+    posted_date: date
+    amount_cents: int
+    description_raw: str
+    merchant: Optional[str] = None
+    location_city: Optional[str] = None
+    location_state: Optional[str] = None
+    notes: Optional[str] = None
+    reference: Optional[str] = None
+    category_name: str
+    cost_center_name: str
+
+
+class NormalizedPreviewOut(BaseModel):
+    rows: list[NormalizedPreviewRowOut]
+    row_errors: list[ErrorRowOut]
+    mapping_error: Optional[str] = None
+
+
 # ─── Helpers ───────────────────────────────────────────────────────────────────
 
 
@@ -166,6 +201,46 @@ def preview_import(
         suggested_mapping=result.suggested_mapping,
         sample_rows=result.sample_rows,
         row_count=result.row_count,
+    )
+
+
+class PreviewRowsBody(BaseModel):
+    content: str
+    mapping: PreviewMappingIn
+
+
+@router.post("/{account_id}/imports/preview-rows", response_model=NormalizedPreviewOut)
+def preview_import_rows(
+    account_id: int, body: PreviewRowsBody, s: Session = Depends(get_session)
+) -> NormalizedPreviewOut:
+    """Live-preview dry run: normalize the first rows under a candidate mapping
+    and return the result (signed amounts, parsed dates, merchant, location,
+    notes) — no writes, no dedupe. The frontend calls this debounced as the
+    operator edits the mapping, so the preview always matches what import does."""
+    acct = _get_card(s, account_id)
+    try:
+        result = preview_normalized_rows(s, acct, body.content, body.mapping.model_dump())
+    except UnknownBankError as e:
+        raise HTTPException(status_code=400, detail=str(e)) from e
+    return NormalizedPreviewOut(
+        rows=[
+            NormalizedPreviewRowOut(
+                transaction_date=r.nr.transaction_date,
+                posted_date=r.nr.posted_date,
+                amount_cents=r.nr.amount_cents,
+                description_raw=r.nr.description_raw,
+                merchant=r.nr.merchant,
+                location_city=r.nr.location_city,
+                location_state=r.nr.location_state,
+                notes=r.nr.notes,
+                reference=r.nr.reference or None,
+                category_name=r.category_name,
+                cost_center_name=r.cost_center_name,
+            )
+            for r in result.rows
+        ],
+        row_errors=[ErrorRowOut(line=e.line, reason=e.reason) for e in result.row_errors],
+        mapping_error=result.mapping_error,
     )
 
 

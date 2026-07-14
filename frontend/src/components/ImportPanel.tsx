@@ -28,6 +28,7 @@ import {
 import { ImportHistory } from "./ImportHistory";
 import { ColPicker } from "./common/ColPicker";
 import { FileDropzone } from "./common/FileDropzone";
+import { LivePreview, useDebouncedPreview } from "./common/LivePreview";
 
 type Phase =
   | { kind: "idle" }
@@ -247,9 +248,11 @@ export function ImportPanel({ account }: { account?: Account } = {}) {
             />
           )}
 
-          {phase.kind === "mapping" && (
+          {phase.kind === "mapping" && accountId != null && fileRef.current && (
             <MappingForm
               preview={phase.preview}
+              accountId={accountId}
+              content={fileRef.current.content}
               onCancel={reset}
               onSubmit={(mapping, save) => doImport(mapping, save)}
             />
@@ -279,10 +282,14 @@ export function ImportPanel({ account }: { account?: Account } = {}) {
 
 function MappingForm({
   preview,
+  accountId,
+  content,
   onCancel,
   onSubmit,
 }: {
   preview: ImportPreview;
+  accountId: number;
+  content: string;
   onCancel: () => void;
   onSubmit: (mapping: ColumnMapping, save: boolean) => void;
 }) {
@@ -292,10 +299,29 @@ function MappingForm({
   const [amount, setAmount] = useState(suggestion?.amount ?? "");
   const [description, setDescription] = useState<string[]>(suggestion?.description ?? []);
   const [reference, setReference] = useState(suggestion?.reference ?? "");
+  const [notes, setNotes] = useState(suggestion?.notes ?? "");
   const [save, setSave] = useState(true);
 
   const headers = preview.headers;
   const valid = txDate && amount && description.length > 0;
+
+  function buildMapping(): ColumnMapping {
+    return {
+      transaction_date: txDate,
+      posted_date: postedDate || txDate,
+      amount,
+      description,
+      reference: reference || null,
+      notes: notes || null,
+    };
+  }
+
+  // Live normalized preview: re-fetch (debounced) whenever a mapping choice
+  // changes, but only once the required fields are set.
+  const { preview: livePreview, loading } = useDebouncedPreview(
+    () => (valid ? api.previewImportRows(accountId, content, buildMapping()) : null),
+    [txDate, postedDate, amount, description.join("|"), reference, notes],
+  );
 
   function toggleDesc(col: string) {
     setDescription((d) => (d.includes(col) ? d.filter((c) => c !== col) : [...d, col]));
@@ -303,22 +329,15 @@ function MappingForm({
 
   function submit() {
     if (!valid) return;
-    const mapping: ColumnMapping = {
-      transaction_date: txDate,
-      posted_date: postedDate || txDate,
-      amount,
-      description,
-      reference: reference || null,
-    };
-    onSubmit(mapping, save);
+    onSubmit(buildMapping(), save);
   }
 
   return (
     <div className="mapping">
       <p className="panel-help">
         New layout for this card ({preview.bank_display}). Tell us which column is which —
-        we'll remember it next time. If the file has a per-charge{" "}
-        <strong>reference / transaction ID</strong>, map it: it lets two real same-day,
+        we'll remember it next time. The preview below updates as you map. If the file has a
+        per-charge <strong>reference / transaction ID</strong>, map it: it lets two real same-day,
         same-amount charges (e.g. two subway rides) both import while still skipping true
         re-uploads.
       </p>
@@ -340,6 +359,13 @@ function MappingForm({
           onChange={setReference}
           allowNone
         />
+        <ColPicker
+          label="Notes (optional)"
+          value={notes}
+          headers={headers}
+          onChange={setNotes}
+          allowNone
+        />
         <div className="mapping-field">
           <span>
             Description <em className="req">*</em>
@@ -359,7 +385,7 @@ function MappingForm({
         </div>
       </div>
 
-      <SamplePreview preview={preview} />
+      <LivePreview preview={livePreview} loading={loading} />
 
       <label className="save-mapping">
         <input type="checkbox" checked={save} onChange={(e) => setSave(e.target.checked)} />
@@ -375,35 +401,6 @@ function MappingForm({
         </button>
       </div>
     </div>
-  );
-}
-
-function SamplePreview({ preview }: { preview: ImportPreview }) {
-  if (preview.sample_rows.length === 0) return null;
-  return (
-    <details className="sample">
-      <summary>Preview first {preview.sample_rows.length} of {preview.row_count} rows</summary>
-      <div className="sample-scroll">
-        <table className="ctable">
-          <thead>
-            <tr>
-              {preview.headers.map((h) => (
-                <th key={h}>{h}</th>
-              ))}
-            </tr>
-          </thead>
-          <tbody>
-            {preview.sample_rows.map((r, i) => (
-              <tr key={i}>
-                {preview.headers.map((h) => (
-                  <td key={h}>{r[h]}</td>
-                ))}
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
-    </details>
   );
 }
 

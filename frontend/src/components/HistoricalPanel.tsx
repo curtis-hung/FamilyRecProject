@@ -31,6 +31,7 @@ import {
 } from "../api";
 import { ColPicker } from "./common/ColPicker";
 import { FileDropzone } from "./common/FileDropzone";
+import { LivePreview, useDebouncedPreview } from "./common/LivePreview";
 
 interface PlanState {
   action: "import" | "skip";
@@ -42,8 +43,10 @@ interface PlanState {
   description: string[];
   merchant: string;
   category: string;
+  cost_center: string;
   location: string;
   reference: string;
+  notes: string;
 }
 
 type Phase =
@@ -65,8 +68,10 @@ function initialPlan(sheet: HistoricalSheetPreview): PlanState {
     description: m.description ?? [],
     merchant: m.merchant ?? "",
     category: m.category ?? "",
+    cost_center: m.cost_center ?? "",
     location: m.location ?? "",
     reference: m.reference ?? "",
+    notes: m.notes ?? "",
   };
 }
 
@@ -89,8 +94,10 @@ function toPayload(sheetName: string, p: PlanState): HistoricalSheetPlan {
             description: p.description,
             merchant: p.merchant || null,
             category: p.category || null,
+            cost_center: p.cost_center || null,
             location: p.location || null,
             reference: p.reference || null,
+            notes: p.notes || null,
           }
         : null,
   };
@@ -196,6 +203,7 @@ export function HistoricalPanel() {
               sheet={sheet}
               plan={plans[sheet.name]}
               accounts={accounts}
+              contentB64={fileRef.current?.b64 ?? ""}
               onChange={(patch) => updatePlan(sheet.name, patch)}
             />
           ))}
@@ -402,16 +410,52 @@ function SheetCard({
   sheet,
   plan,
   accounts,
+  contentB64,
   onChange,
 }: {
   sheet: HistoricalSheetPreview;
   plan: PlanState;
   accounts: Account[];
+  contentB64: string;
   onChange: (patch: Partial<PlanState>) => void;
 }) {
   const headers = sheet.headers;
   const importing = plan.action === "import";
   const valid = planValid(plan);
+
+  // Live normalized preview for this sheet: re-fetch (debounced) as the mapping
+  // or the flip-sign toggle changes, once the required fields are set.
+  const { preview: livePreview, loading } = useDebouncedPreview(
+    () =>
+      importing && valid && contentB64
+        ? api.previewHistoricalRows(contentB64, sheet.name, plan.flip_sign, plan.account_id, {
+            transaction_date: plan.transaction_date,
+            posted_date: plan.posted_date || null,
+            amount: plan.amount,
+            description: plan.description,
+            merchant: plan.merchant || null,
+            category: plan.category || null,
+            cost_center: plan.cost_center || null,
+            location: plan.location || null,
+            reference: plan.reference || null,
+            notes: plan.notes || null,
+          })
+        : null,
+    [
+      importing,
+      plan.flip_sign,
+      plan.account_id,
+      plan.transaction_date,
+      plan.posted_date,
+      plan.amount,
+      plan.description.join("|"),
+      plan.merchant,
+      plan.category,
+      plan.cost_center,
+      plan.location,
+      plan.notes,
+    ],
+  );
 
   function toggleDesc(col: string) {
     onChange({
@@ -482,9 +526,11 @@ function SheetCard({
             <ColPicker label="Posted date (optional)" value={plan.posted_date} headers={headers} onChange={(v) => onChange({ posted_date: v })} allowNone />
             <ColPicker label="Amount" required value={plan.amount} headers={headers} onChange={(v) => onChange({ amount: v })} />
             <ColPicker label="Category (optional)" value={plan.category} headers={headers} onChange={(v) => onChange({ category: v })} allowNone />
+            <ColPicker label="Cost center / person (optional)" value={plan.cost_center} headers={headers} onChange={(v) => onChange({ cost_center: v })} allowNone />
             <ColPicker label="Merchant (optional)" value={plan.merchant} headers={headers} onChange={(v) => onChange({ merchant: v })} allowNone />
             <ColPicker label="Location (optional)" value={plan.location} headers={headers} onChange={(v) => onChange({ location: v })} allowNone />
             <ColPicker label="Reference / ID (optional)" value={plan.reference} headers={headers} onChange={(v) => onChange({ reference: v })} allowNone />
+            <ColPicker label="Notes (optional)" value={plan.notes} headers={headers} onChange={(v) => onChange({ notes: v })} allowNone />
             <div className="mapping-field">
               <span>
                 Description <em className="req">*</em>
@@ -500,33 +546,7 @@ function SheetCard({
             </div>
           </div>
 
-          {sheet.sample_rows.length > 0 && (
-            <details className="sample">
-              <summary>
-                Preview first {sheet.sample_rows.length} of {sheet.row_count} rows
-              </summary>
-              <div className="sample-scroll">
-                <table className="ctable">
-                  <thead>
-                    <tr>
-                      {headers.map((h) => (
-                        <th key={h}>{h}</th>
-                      ))}
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {sheet.sample_rows.map((r, i) => (
-                      <tr key={i}>
-                        {headers.map((h) => (
-                          <td key={h}>{r[h]}</td>
-                        ))}
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            </details>
-          )}
+          <LivePreview preview={livePreview} loading={loading} />
         </div>
       )}
     </div>

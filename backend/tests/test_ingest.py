@@ -128,3 +128,92 @@ def test_unparseable_rows_become_errors_not_silent_drops(session: Session):
     assert result.imported == 3
     assert result.errors == 1
     assert result.error_rows[0].line  # has a 1-based line number
+
+
+# ─── Notes column import + live preview (dry-run) ───────────────────────────────
+
+NOTES_SAMPLE = (
+    "Posted Date,Payee,Amount,Notes\n"
+    "04/12/2026,WHOLE FOODS MKT,-82.34,gift for mom\n"
+    "04/13/2026,SHELL OIL,-40.00,\n"
+)
+NOTES_MAPPING = {
+    "transaction_date": "Posted Date",
+    "posted_date": "Posted Date",
+    "amount": "Amount",
+    "description": ["Payee"],
+    "notes": "Notes",
+}
+
+
+def test_ingest_maps_notes_column(session: Session):
+    run_ingest(session, _account(session), "stmt.csv", NOTES_SAMPLE, NOTES_MAPPING)
+    txns = session.query(Transaction).order_by(Transaction.posted_date).all()
+    assert txns[0].notes == "gift for mom"
+    assert txns[1].notes is None  # an empty cell becomes NULL, not ""
+
+
+def test_base_adapter_suggests_notes_but_not_memo():
+    from app.ingest.adapters.base import IngestAdapter
+
+    m = IngestAdapter().suggest_mapping(["Date", "Payee", "Amount", "Notes"])
+    assert m["notes"] == "Notes"
+    # 'memo' stays a description column, never notes.
+    m2 = IngestAdapter().suggest_mapping(["Date", "Memo", "Amount"])
+    assert "notes" not in m2 and m2["description"] == ["Memo"]
+
+
+def test_preview_normalized_rows_matches_import(session: Session):
+    from app.ingest.service import preview_normalized_rows
+
+    prev = preview_normalized_rows(session, _account(session), NOTES_SAMPLE, NOTES_MAPPING)
+    assert prev.mapping_error is None
+    assert [r.nr.amount_cents for r in prev.rows] == [-8234, -4000]  # signed, parsed
+    assert prev.rows[0].nr.notes == "gift for mom"
+    assert prev.rows[0].nr.posted_date.isoformat() == "2026-04-12"  # date parsed
+    # No rules seeded → the cascade resolves to the sentinels; the preview shows them.
+    assert prev.rows[0].category_name == "Uncategorized"
+    assert prev.rows[0].cost_center_name == "Unassigned-Personal"
+    assert session.query(Transaction).count() == 0  # dry run — no writes
+
+
+def test_preview_shows_the_category_a_rule_would_assign(session: Session):
+    from app.ingest.service import preview_normalized_rows
+    from app.models import CategorizationObject
+
+    session.add(Category(name="Groceries", slug="groceries", is_active=True, sort_order=10))
+    session.flush()
+    gid = session.query(Category).filter_by(slug="groceries").one().id
+    session.add(
+        CategorizationObject(
+            kind="one_off_rule", name="WF", category_id=gid,
+            vendor_mode="substring", vendor_pattern="WHOLE FOODS", is_active=True,
+        )
+    )
+    session.commit()
+    prev = preview_normalized_rows(session, _account(session), NOTES_SAMPLE, NOTES_MAPPING)
+    assert prev.rows[0].category_name == "Groceries"  # WHOLE FOODS row → the rule's category
+
+
+def test_preview_normalized_rows_reports_mapping_error(session: Session):
+    from app.ingest.service import preview_normalized_rows
+
+    bad = {"transaction_date": "Posted Date", "amount": "", "description": ["Payee"]}
+    prev = preview_normalized_rows(session, _account(session), NOTES_SAMPLE, bad)
+    assert prev.mapping_error is not None  # missing amount → friendly message, no raise
+    assert prev.rows == []
+
+
+def test_preview_normalized_rows_reports_row_error(session: Session):
+    from app.ingest.service import preview_normalized_rows
+
+    sample = "Posted Date,Payee,Amount\nnot-a-date,SHELL,-40.00\n"
+    mapping = {
+        "transaction_date": "Posted Date",
+        "posted_date": "Posted Date",
+        "amount": "Amount",
+        "description": ["Payee"],
+    }
+    prev = preview_normalized_rows(session, _account(session), sample, mapping)
+    assert prev.mapping_error is None
+    assert len(prev.row_errors) == 1 and prev.row_errors[0].line == 2

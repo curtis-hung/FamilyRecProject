@@ -42,7 +42,7 @@ from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from app import categorizer
-from app.ingest.excel import decode_workbook, read_sheets
+from app.ingest.excel import WorkbookError, decode_workbook, read_sheets
 from app.ingest.location import parse_location
 from app.ingest.normalize import (
     best_effort_merchant,
@@ -55,6 +55,7 @@ from app.models import (
     Account,
     CategorizationObject,
     Category,
+    CostCenter,
     GeographyRule,
     LearnedVendorMap,
     SourceFile,
@@ -85,8 +86,10 @@ class HistoricalMapping:
     posted_date: str | None = None
     merchant: str | None = None  # explicit merchant column (else best-effort from desc)
     category: str | None = None  # the historical "Category" column, overlaid on the cascade
+    cost_center: str | None = None  # the historical cost-center/person column, overlaid on the cascade
     location: str | None = None  # explicit location column (else parsed from desc)
     reference: str | None = None  # per-row id; disambiguates real dup charges from re-imports
+    notes: str | None = None  # optional free-text column → transaction.notes
 
 
 @dataclass
@@ -152,8 +155,10 @@ def suggest_historical_mapping(headers: list[str]) -> dict:
     desc_col = _find(headers, "description", "payee", "name", "memo", "detail", "merchant", "vendor")
     merchant_col = _find(headers, "merchant", "vendor", "payee")
     category_col = _find(headers, "category", "categ", "type", "class")
+    cost_center_col = _find(headers, "cost center", "costcenter", "cost centre", "person", "entity", "building", "property")
     location_col = _find(headers, "location", "city", "address")
     reference_col = _find(headers, "reference", "transaction id", "trans id", "ref", "id")
+    notes_col = _find(headers, "notes", "comment", "note")  # not "memo" (that's description)
     return {
         "transaction_date": date_col or "",
         "posted_date": "",
@@ -161,8 +166,10 @@ def suggest_historical_mapping(headers: list[str]) -> dict:
         "description": [desc_col] if desc_col else [],
         "merchant": merchant_col,
         "category": category_col,
+        "cost_center": cost_center_col,
         "location": location_col,
         "reference": reference_col,
+        "notes": notes_col,
     }
 
 
@@ -180,6 +187,130 @@ def build_historical_preview(content_b64: str) -> list[SheetPreview]:
         )
         for sd in sheets
     ]
+
+
+@dataclass
+class PreviewRow:
+    """One dry-run preview row: the normalized fields plus the category and cost
+    center the row *would* be tagged with (cascade + any historical overlay),
+    resolved read-only (no categories/cost-centers are created)."""
+
+    transaction_date: date
+    posted_date: date
+    amount_cents: int
+    description_raw: str
+    merchant: str | None
+    location_city: str | None
+    location_state: str | None
+    notes: str | None
+    reference: str | None
+    category_name: str
+    cost_center_name: str
+
+
+@dataclass
+class HistoricalRowsPreview:
+    rows: list["PreviewRow"]
+    row_errors: list[tuple[int, str]]  # (line_number, reason)
+    mapping_error: str | None = None
+
+
+def preview_historical_rows(
+    s: Session,
+    content_b64: str,
+    sheet_name: str,
+    m: HistoricalMapping,
+    flip_sign: bool,
+    *,
+    account_id: int | None = None,
+    limit: int = 10,
+) -> HistoricalRowsPreview:
+    """Dry-run the first `limit` rows of one sheet under a candidate mapping +
+    flip-sign — no writes, no dedupe. Reuses `_normalize_fields` and the real
+    cascade, then applies the same category / cost-center overlays as import
+    (read-only: an unknown category shows as "… (new category)", an unknown cost
+    center as "… (no match)"; neither is created here). So the preview matches
+    what import produces. A mapping-level problem comes back as `mapping_error`."""
+    data = decode_workbook(content_b64)
+    sheets = {sd.name: sd for sd in read_sheets(data, include_rows=True)}
+    sd = sheets.get(sheet_name)
+    if sd is None:
+        raise WorkbookError(f"Sheet not found: {sheet_name}")
+    try:
+        _validate_mapping(m)
+    except ValueError as e:
+        return HistoricalRowsPreview(rows=[], row_errors=[], mapping_error=str(e))
+    desc_cols = [c for c in m.description if c]
+    posted_col = m.posted_date or m.transaction_date
+
+    rules = categorizer.load_rules(s)
+    learned = categorizer.load_learned_map(s)
+    geo = categorizer.load_geography_rules(s)
+    sentinels = categorizer.load_sentinels(s)
+    cats = s.query(Category).all()
+    cat_names = {c.id: c.name for c in cats}
+    cats_by_slug = {c.slug: c.id for c in cats}
+    cc_names = {c.id: c.name for c in s.query(CostCenter).all()}
+    cc_resolver = _CostCenterResolver(s)
+
+    default_cc_id: int | None = None
+    facts_account_id = 0  # 0 = "no specific card" (consolidated); account-scoped rules won't match
+    if account_id is not None:
+        acct = s.get(Account, account_id)
+        if acct is not None:
+            facts_account_id = acct.id
+            default_cc_id = acct.default_cost_center_id
+
+    rows: list[PreviewRow] = []
+    errors: list[tuple[int, str]] = []
+    for idx, raw in enumerate(sd.rows[:limit]):
+        try:
+            f = _normalize_fields(raw, m, desc_cols, posted_col, flip_sign)
+        except (ValueError, KeyError) as e:
+            errors.append((idx + 2, str(e)))
+            continue
+        facts = categorizer.TxnFacts(
+            merchant=f.merchant,
+            description_raw=f.description_raw,
+            description_normalized=f.description_normalized,
+            amount_cents=f.amount_cents,
+            account_id=facts_account_id,
+            default_cost_center_id=default_cc_id,
+            location_city=f.location_city,
+            location_state=f.location_state,
+        )
+        r = categorizer.categorize(facts, rules, learned, sentinels, geo)
+
+        cat_name = cat_names.get(r.category_id, "?")
+        if m.category:
+            label = raw.get(m.category, "").strip()
+            if label:
+                cid = cats_by_slug.get(_slugify(label))
+                cat_name = cat_names[cid] if cid is not None else f"{label} (new category)"
+
+        cc_name = cc_names.get(r.cost_center_id, "?")
+        if m.cost_center:
+            label = raw.get(m.cost_center, "").strip()
+            if label:
+                matched = cc_resolver.resolve(label)
+                cc_name = cc_names[matched] if matched is not None else f"{label} (no match)"
+
+        rows.append(
+            PreviewRow(
+                transaction_date=f.transaction_date,
+                posted_date=f.posted_date,
+                amount_cents=f.amount_cents,
+                description_raw=f.description_raw,
+                merchant=f.merchant,
+                location_city=f.location_city,
+                location_state=f.location_state,
+                notes=f.notes,
+                reference=(raw.get(m.reference, "").strip() or None) if m.reference else None,
+                category_name=cat_name,
+                cost_center_name=cc_name,
+            )
+        )
+    return HistoricalRowsPreview(rows=rows, row_errors=errors)
 
 
 # ─── Import ─────────────────────────────────────────────────────────────────────
@@ -260,6 +391,29 @@ class _CategoryResolver:
         return rc.category_id, ("green" if rc.is_active else "yellow")
 
 
+class _CostCenterResolver:
+    """Resolve a raw historical cost-center label (a person or a building) to an
+    existing cost center by name or slug, case-insensitively. **Match-only** — it
+    never creates: cost centers are a controlled set defined in setup (people +
+    buildings), so an unrecognized label is left to the cascade rather than
+    silently minting a new entity. Unmatched labels are collected for reporting."""
+
+    def __init__(self, s: Session) -> None:
+        self._by_key: dict[str, int] = {}
+        for cc in s.query(CostCenter).filter_by(is_active=True).all():
+            if cc.is_sentinel:
+                continue
+            self._by_key[cc.name.strip().lower()] = cc.id
+            self._by_key[cc.slug.strip().lower()] = cc.id
+        self.unmatched: set[str] = set()
+
+    def resolve(self, raw: str) -> int | None:
+        cc_id = self._by_key.get(raw.strip().lower())
+        if cc_id is None:
+            self.unmatched.add(raw.strip())
+        return cc_id
+
+
 def _amount_to_cents(raw: str, flip_sign: bool) -> int:
     cents = parse_amount_cents(raw)
     return -cents if flip_sign else cents
@@ -289,6 +443,7 @@ def run_historical_import(
     geo_rules = categorizer.load_geography_rules(s)
     sentinels = categorizer.load_sentinels(s)
     resolver = _CategoryResolver(s)
+    cc_resolver = _CostCenterResolver(s)
 
     # account_id → set of dedupe keys already taken (DB + this run), so multiple
     # sheets targeting the same account dedupe against each other too.
@@ -315,7 +470,7 @@ def run_historical_import(
 
         acct = _resolve_account(s, plan.account_id)
         res = _import_sheet(s, sd, plan, acct, rules, learned_map, geo_rules, sentinels, resolver,
-                            seen_by_account, filename, file_sha)
+                            cc_resolver, seen_by_account, filename, file_sha)
         out.sheets.append(res)
         out.imported += res.imported
         out.skipped += res.skipped
@@ -335,6 +490,7 @@ def _import_sheet(
     geo_rules,
     sentinels,
     resolver: _CategoryResolver,
+    cc_resolver: _CostCenterResolver,
     seen_by_account: dict[int, set[str]],
     filename: str,
     file_sha: str,
@@ -372,7 +528,7 @@ def _import_sheet(
         try:
             txn, events = _build_txn(
                 raw, m, desc_cols, posted_col, plan.flip_sign, acct, rules, learned_map,
-                geo_rules, sentinels, resolver,
+                geo_rules, sentinels, resolver, cc_resolver,
             )
         except (ValueError, KeyError) as e:
             result.errors += 1
@@ -418,19 +574,28 @@ def _import_sheet(
     return result
 
 
-def _build_txn(
+@dataclass
+class _NormFields:
+    transaction_date: date
+    posted_date: date
+    amount_cents: int
+    description_raw: str
+    description_normalized: str
+    merchant: str | None
+    location_city: str | None
+    location_state: str | None
+    notes: str | None
+
+
+def _normalize_fields(
     raw: dict[str, str],
     m: HistoricalMapping,
     desc_cols: list[str],
     posted_col: str,
     flip_sign: bool,
-    acct: Account,
-    rules,
-    learned_map,
-    geo_rules,
-    sentinels,
-    resolver: _CategoryResolver,
-) -> tuple[Transaction, list[tuple[str, dict]]]:
+) -> _NormFields:
+    """Normalize one historical row to the internal fields — shared by the real
+    import (`_build_txn`) and the live dry-run preview, so the two never drift."""
     tx_date = parse_date(raw[m.transaction_date])
     posted = parse_date(raw[posted_col])
     amount_cents = _amount_to_cents(raw[m.amount], flip_sign)
@@ -449,15 +614,48 @@ def _build_txn(
     location_source = raw.get(m.location, "").strip() if m.location else ""
     city, state = parse_location(location_source or description_raw, merchant)
 
-    facts = categorizer.TxnFacts(
-        merchant=merchant,
+    notes = None
+    if m.notes:
+        notes = raw.get(m.notes, "").strip() or None
+
+    return _NormFields(
+        transaction_date=tx_date,
+        posted_date=posted,
+        amount_cents=amount_cents,
         description_raw=description_raw,
         description_normalized=description_normalized,
-        amount_cents=amount_cents,
-        account_id=acct.id,
-        default_cost_center_id=acct.default_cost_center_id,
+        merchant=merchant,
         location_city=city,
         location_state=state,
+        notes=notes,
+    )
+
+
+def _build_txn(
+    raw: dict[str, str],
+    m: HistoricalMapping,
+    desc_cols: list[str],
+    posted_col: str,
+    flip_sign: bool,
+    acct: Account,
+    rules,
+    learned_map,
+    geo_rules,
+    sentinels,
+    resolver: _CategoryResolver,
+    cc_resolver: _CostCenterResolver,
+) -> tuple[Transaction, list[tuple[str, dict]]]:
+    f = _normalize_fields(raw, m, desc_cols, posted_col, flip_sign)
+
+    facts = categorizer.TxnFacts(
+        merchant=f.merchant,
+        description_raw=f.description_raw,
+        description_normalized=f.description_normalized,
+        amount_cents=f.amount_cents,
+        account_id=acct.id,
+        default_cost_center_id=acct.default_cost_center_id,
+        location_city=f.location_city,
+        location_state=f.location_state,
     )
     r = categorizer.categorize(facts, rules, learned_map, sentinels, geo_rules)
 
@@ -478,29 +676,51 @@ def _build_txn(
             cat_conf = 1.0 if cat_flag == "green" else 0.7
             cat_expl = f"From historical data category '{raw_cat}'."
 
+    # Entity axis: overlay the historical cost-center/person label when the sheet
+    # maps one and it matches a known cost center; otherwise keep the cascade
+    # result. Match-only — an unknown label is left to the cascade, never created.
+    cc_id = r.cost_center_id
+    ent_flag = r.entity_flag
+    ent_source = r.entity_source
+    ent_ref = r.entity_ref_id
+    ent_conf = r.entity_confidence
+    ent_expl = r.entity_explanation
+    if m.cost_center:
+        raw_cc = raw.get(m.cost_center, "").strip()
+        if raw_cc:
+            matched = cc_resolver.resolve(raw_cc)
+            if matched is not None:
+                cc_id = matched
+                ent_flag = "green"
+                ent_source = CATEGORIZER_SOURCE
+                ent_ref = None
+                ent_conf = 1.0
+                ent_expl = f"From historical data cost center '{raw_cc}'."
+
     txn = Transaction(
         account_id=acct.id,
-        posted_date=posted,
-        transaction_date=tx_date,
-        amount_cents=amount_cents,
+        posted_date=f.posted_date,
+        transaction_date=f.transaction_date,
+        amount_cents=f.amount_cents,
         currency="USD",
-        description_raw=description_raw,
-        description_normalized=description_normalized,
-        merchant=merchant,
-        location_city=city,
-        location_state=state,
+        description_raw=f.description_raw,
+        description_normalized=f.description_normalized,
+        merchant=f.merchant,
+        location_city=f.location_city,
+        location_state=f.location_state,
+        notes=f.notes,
         category_id=cat_id,
-        cost_center_id=r.cost_center_id,
+        cost_center_id=cc_id,
         category_flag=cat_flag,
-        entity_flag=r.entity_flag,
+        entity_flag=ent_flag,
         categorizer_source=cat_source,
         categorizer_ref_id=cat_ref,
         categorizer_confidence=cat_conf,
         categorizer_explanation=cat_expl,
-        entity_source=r.entity_source,
-        entity_ref_id=r.entity_ref_id,
-        entity_confidence=r.entity_confidence,
-        entity_explanation=r.entity_explanation,
+        entity_source=ent_source,
+        entity_ref_id=ent_ref,
+        entity_confidence=ent_conf,
+        entity_explanation=ent_expl,
         source=SOURCE,
     )
     return txn, r.events

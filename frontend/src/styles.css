@@ -1220,6 +1220,35 @@ input.loc-state {
   overflow-y: auto;
 }
 
+/* Live normalized import preview (updates as the mapping changes) */
+.live-preview {
+  margin-top: 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 10px 12px;
+  background: rgba(79, 140, 255, 0.04);
+}
+.live-preview-head {
+  font-size: 13px;
+  margin-bottom: 6px;
+}
+.live-preview-hint {
+  margin-top: 12px;
+  font-size: 13px;
+  font-style: italic;
+}
+.live-preview .live-desc {
+  max-width: 280px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.live-preview-errors {
+  margin-top: 8px;
+  color: var(--danger, #d9534f);
+  font-size: 12px;
+}
+
 /* Import result */
 .result {
   display: flex;

@@ -16,6 +16,7 @@ and symmetric with the CSV path.
 
 from __future__ import annotations
 
+from datetime import date
 from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -34,6 +35,7 @@ from app.ingest.historical import (
     build_category_review,
     build_historical_preview,
     build_rule_seeds,
+    preview_historical_rows,
     run_historical_import,
 )
 from app.seed_export import SeedExportError, export_seed_db
@@ -56,8 +58,10 @@ class MappingIn(BaseModel):
     description: list[str] = Field(default_factory=list)
     merchant: Optional[str] = None
     category: Optional[str] = None
+    cost_center: Optional[str] = None
     location: Optional[str] = None
     reference: Optional[str] = None
+    notes: Optional[str] = None
 
 
 class SheetPlanIn(BaseModel):
@@ -130,6 +134,86 @@ def preview_historical(body: HistoricalUploadBody) -> PreviewOut:
     )
 
 
+class HistoricalPreviewRowsBody(BaseModel):
+    content_b64: str
+    sheet_name: str
+    flip_sign: bool = False
+    account_id: Optional[int] = None  # so the cascade's card-default layer is accurate
+    mapping: MappingIn
+
+
+class NormalizedPreviewRowOut(BaseModel):
+    transaction_date: date
+    posted_date: date
+    amount_cents: int
+    description_raw: str
+    merchant: Optional[str] = None
+    location_city: Optional[str] = None
+    location_state: Optional[str] = None
+    notes: Optional[str] = None
+    reference: Optional[str] = None
+    category_name: str
+    cost_center_name: str
+
+
+class RowErrorOut(BaseModel):
+    line: int
+    reason: str
+
+
+class NormalizedPreviewOut(BaseModel):
+    rows: list[NormalizedPreviewRowOut]
+    row_errors: list[RowErrorOut]
+    mapping_error: Optional[str] = None
+
+
+@router.post("/preview-rows", response_model=NormalizedPreviewOut)
+def preview_historical_rows_endpoint(
+    body: HistoricalPreviewRowsBody, s: Session = Depends(get_session)
+) -> NormalizedPreviewOut:
+    """Live-preview dry run for one sheet under a candidate mapping + flip-sign
+    (see historical.preview_historical_rows). No writes; matches import output,
+    including the category / cost-center each row would be tagged with."""
+    m = HistoricalMapping(
+        transaction_date=body.mapping.transaction_date,
+        amount=body.mapping.amount,
+        description=body.mapping.description,
+        posted_date=body.mapping.posted_date,
+        merchant=body.mapping.merchant,
+        category=body.mapping.category,
+        cost_center=body.mapping.cost_center,
+        location=body.mapping.location,
+        reference=body.mapping.reference,
+        notes=body.mapping.notes,
+    )
+    try:
+        result = preview_historical_rows(
+            s, body.content_b64, body.sheet_name, m, body.flip_sign, account_id=body.account_id
+        )
+    except WorkbookError as e:
+        raise HTTPException(status_code=422, detail=str(e)) from e
+    return NormalizedPreviewOut(
+        rows=[
+            NormalizedPreviewRowOut(
+                transaction_date=r.transaction_date,
+                posted_date=r.posted_date,
+                amount_cents=r.amount_cents,
+                description_raw=r.description_raw,
+                merchant=r.merchant,
+                location_city=r.location_city,
+                location_state=r.location_state,
+                notes=r.notes,
+                reference=r.reference,
+                category_name=r.category_name,
+                cost_center_name=r.cost_center_name,
+            )
+            for r in result.rows
+        ],
+        row_errors=[RowErrorOut(line=ln, reason=reason) for ln, reason in result.row_errors],
+        mapping_error=result.mapping_error,
+    )
+
+
 @router.post("/import", response_model=HistoricalImportResultOut)
 def import_historical(
     body: HistoricalImportBody, s: Session = Depends(get_session)
@@ -148,8 +232,10 @@ def import_historical(
                     posted_date=p.mapping.posted_date,
                     merchant=p.mapping.merchant,
                     category=p.mapping.category,
+                    cost_center=p.mapping.cost_center,
                     location=p.mapping.location,
                     reference=p.mapping.reference,
+                    notes=p.mapping.notes,
                 )
                 if p.mapping is not None
                 else None

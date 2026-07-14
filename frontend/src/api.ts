@@ -65,6 +65,8 @@ export interface ColumnMapping {
   // The bank's per-transaction id, when the file has one. Distinguishes a real
   // duplicate charge (e.g. two same-fare subway rides) from re-importing a file.
   reference: string | null;
+  // Optional free-text column carried onto the transaction's editable notes.
+  notes: string | null;
 }
 
 export interface ImportPreview {
@@ -107,6 +109,30 @@ export interface ImportResult {
   source_file_id: number | null;
   signature: string | null;
   mapping_saved: boolean;
+}
+
+// One dry-run normalized preview row (what import *would* produce, no writes) —
+// including the category + cost center each row would be tagged with.
+export interface NormalizedPreviewRow {
+  transaction_date: string;
+  posted_date: string;
+  amount_cents: number;
+  description_raw: string;
+  merchant: string | null;
+  location_city: string | null;
+  location_state: string | null;
+  notes: string | null;
+  reference: string | null;
+  category_name: string;
+  cost_center_name: string;
+}
+
+export interface NormalizedPreview {
+  rows: NormalizedPreviewRow[];
+  row_errors: ErrorRow[];
+  // A mapping-level problem (missing required field / column not in file); when
+  // set, `rows` is empty and this explains why.
+  mapping_error: string | null;
 }
 
 export interface Transaction {
@@ -443,8 +469,10 @@ export interface HistoricalMapping {
   description: string[];
   merchant: string | null;
   category: string | null;
+  cost_center: string | null;
   location: string | null;
   reference: string | null;
+  notes: string | null;
 }
 export interface HistoricalSheetPreview {
   name: string;
@@ -752,10 +780,31 @@ export const api = {
       force_keys?: string[];
     },
   ) => sendJson<ImportResult>("POST", `/api/accounts/${accountId}/imports`, body),
+  // Live-preview dry run: normalize the first rows under a candidate mapping, no
+  // writes. Called (debounced) as the operator edits the mapping.
+  previewImportRows: (accountId: number, content: string, mapping: ColumnMapping) =>
+    sendJson<NormalizedPreview>("POST", `/api/accounts/${accountId}/imports/preview-rows`, {
+      content,
+      mapping,
+    }),
   previewHistorical: (filename: string, contentB64: string) =>
     sendJson<HistoricalPreview>("POST", "/api/historical/preview", {
       filename,
       content_b64: contentB64,
+    }),
+  previewHistoricalRows: (
+    contentB64: string,
+    sheetName: string,
+    flipSign: boolean,
+    accountId: number | null,
+    mapping: HistoricalMapping,
+  ) =>
+    sendJson<NormalizedPreview>("POST", "/api/historical/preview-rows", {
+      content_b64: contentB64,
+      sheet_name: sheetName,
+      flip_sign: flipSign,
+      account_id: accountId,
+      mapping,
     }),
   importHistorical: (filename: string, contentB64: string, sheets: HistoricalSheetPlan[]) =>
     sendJson<HistoricalImportResult>("POST", "/api/historical/import", {

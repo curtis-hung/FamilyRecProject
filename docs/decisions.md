@@ -4,6 +4,41 @@ Running log of meaningful decisions and their reasoning. Newest entries at the t
 
 ---
 
+## 2026-07-13 — Preview shows resolved category + cost center; historical cost-center column overlay
+
+**Context:** Follow-up after testing the live preview: it should show the **category** (and cost center) each row will get, not just the normalized fields; and the historical import should let the trainer **map a cost-center/person column** (like the existing Category overlay).
+
+**Decisions:**
+
+- **The dry-run preview now runs the real cascade (read-only) and shows the resolved category + cost center per row.** Both `preview-rows` endpoints load rules/learned-map/geography/sentinels and call `categorizer.categorize` (network-free — the Claude layer is a separate opt-in post-step, so preview never makes a paid call), then apply the same historical overlays. So the preview shows the actual tags import would assign. This dropped the "no categorization" property of the earlier dry-run in favor of accuracy, which is what the trainer wanted to see. New columns in the shared `LivePreview` table: Category, Cost center.
+  - **Overlays are resolved read-only in the preview** — an unknown category shows as `"<label> (new category)"` and an unknown cost center as `"<label> (no match)"`; neither is created during a preview (only a real import creates the inactive category proposal). The historical preview also takes the sheet's target `account_id` so the cascade's card-default layer matches import.
+
+- **Historical import gains a cost-center/person column overlay**, mirroring the Category overlay: `HistoricalMapping.cost_center`, resolved by a new `_CostCenterResolver`. **Match-only, never creates** — a label is matched (case-insensitively, by name or slug) against the *existing* people/buildings; an unrecognized label is left to the cascade rather than auto-minting a cost center, because cost centers are a controlled set defined in setup (unlike categories, which have a proposal/review flow). A matched overlay tags the entity axis green (`entity_source='historical_seed'`) — it's the trainer's explicit attribution, not an inference. Unmatched labels are collected (available for future surfacing). Auto-suggested from a column named cost center/person/entity/building/property.
+  - To keep preview == import, `_build_txn`'s entity tagging and the preview share the same resolver + overlay logic.
+
+**Reasoning:** Showing resolved tags makes the preview answer the real question ("what will each row become?"), and the cost-center overlay lets historical data carry its own who/which-building attribution the same way it already carries categories. Match-only cost-center resolution is the conservative choice — importing a spreadsheet should never silently create new people or buildings. Verified: 164 pytest (added cost-center-overlay-persists incl. unmatched→sentinel, and preview-shows-overlays-without-creating), `tsc` + `vite build` clean, and an endpoint-level smoke of both preview routes. Not yet clicked through in a browser.
+
+---
+
+## 2026-07-13 — Live import preview (normalized dry-run) + notes-column import
+
+**Context:** Two trainer-requested import improvements: (1) the column-mapping preview should update **live** as options change, and (2) a **notes** column should be importable onto the transaction's editable notes field (added to the grid earlier).
+
+**Decisions:**
+
+- **Live preview is a backend dry-run, not a frontend re-derivation.** A new `preview-rows` endpoint on each path (`POST /api/accounts/{id}/imports/preview-rows`, `POST /api/historical/preview-rows`) runs the *real* normalizer over the first ~10 rows and returns the normalized result (signed amount, parsed dates, merchant, location, notes) with **no writes, no dedupe, no categorization**. The frontend calls it **debounced (350ms)** as the mapping/flip-sign changes. Chosen over replicating amount-sign/date/merchant/location parsing in TypeScript — that logic is the ingestion layer's single source of truth (house rules: clean ingestion abstraction), and duplicating the sign convention is exactly the kind of drift that would make the preview lie. Reusing the normalizer guarantees **preview == import**.
+  - To share the normalizer without drift, the historical path's `_build_txn` was refactored to call a new `_normalize_fields` helper; the dry-run preview calls the same helper. The CSV path already had a reusable `_normalize_row`.
+  - A partial, mid-edit mapping returns a friendly `mapping_error` (e.g. "missing required field: amount") instead of a 422, so the UI shows it inline; per-row parse failures come back as `row_errors` (line + reason). A lenient `PreviewMappingIn` (all fields optional) backs the CSV preview so a half-filled mapping never 422s.
+  - **Tradeoff accepted:** the whole file (CSV text / base64 workbook) is re-sent on each debounced change. Fine for a single-user localhost app with statement-sized files; revisit only if a very large workbook makes it sluggish.
+
+- **`notes` is a first-class optional mapping field** across both paths — `FieldMapping`/`HistoricalMapping`, the normalizers (`_normalize_row` / `_normalize_fields` read the cell → `Transaction.notes`), the API mapping models, and both mapping forms (a "Notes (optional)" `ColPicker`). Auto-suggested **conservatively**: a column literally named `notes`/`note`/`comment(s)` — deliberately **not** `memo`, which banks use for the description. No migration needed (the `transactions.notes` column already exists from migration 0013).
+
+- **The raw sample-rows preview was replaced by the normalized live preview** in both panels (the column pickers already show the raw header names, and the normalized view is strictly more informative — it shows what actually lands). Shared UI + debounce hook live in `components/common/LivePreview.tsx`, reused by both panels.
+
+**Reasoning:** The dry-run endpoint is the small, correct primitive: it makes the preview trustworthy (same code path as import) and keeps all normalization in one place. Notes-import is mechanical plumbing that rides the same mapping/normalize path. Verified: 161 pytest green (8 new — notes persists on both paths, preview normalizes/flips/reports errors), `tsc` + `vite build` clean. Not yet clicked through in a browser.
+
+---
+
 ## 2026-07-08 — Backend performance audit: hot-path indexes + SQL-side aggregation
 
 **Context:** A backend audit for data bottlenecks. The API and ingest layers were already clean (single `GROUP BY … → dict` count lookups, one-time key/rule preloads — no N+1). Two classes of inefficiency remained, both of which worsen as the `transactions` table grows over the live-in period.
