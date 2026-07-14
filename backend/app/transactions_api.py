@@ -583,8 +583,18 @@ def override_transaction(
     _validate_targets(s, body.category_id, body.cost_center_id)
     taught = _apply_override(s, t, body.category_id, body.cost_center_id)
     s.flush()
-    changed = _propagate_learning(s, {taught}) if taught else []
-    also = [_serialize_full(s, x) for x in changed if x.id != t.id]
+    changed_by_id: dict[int, Transaction] = {}
+    if taught:
+        for x in _propagate_learning(s, {taught}):
+            changed_by_id[x.id] = x
+    # If this assigned a central deposit to a building, learn the payer → building
+    # mapping and back-fill other deposits from the same payer.
+    if body.cost_center_id is not None:
+        from app.ingest.central import learn_and_propagate_deposit
+
+        for x in learn_and_propagate_deposit(s, t):
+            changed_by_id[x.id] = x
+    also = [_serialize_full(s, x) for x in changed_by_id.values() if x.id != t.id]
     return OverrideResult(transaction=_serialize_full(s, t), also_updated=also)
 
 
@@ -761,6 +771,12 @@ def bulk_override(body: BulkOverrideBody, s: Session = Depends(get_session)) -> 
         taught.add(_apply_override(s, t, body.category_id, body.cost_center_id))
     s.flush()
     _propagate_learning(s, taught)
+    # Learn payer → building for any central deposits assigned to a building here.
+    if body.cost_center_id is not None:
+        from app.ingest.central import learn_and_propagate_deposit
+
+        for t in txns:
+            learn_and_propagate_deposit(s, t)
     return BulkResult(updated=len(txns))
 
 

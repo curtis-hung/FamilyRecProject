@@ -29,6 +29,7 @@ from app.config import settings
 from app.cost_centers_api import router as cost_centers_router
 from app.dashboards_api import router as dashboards_router
 from app.db import DatabaseLocked, db_state
+from app.deposit_map_api import router as deposit_map_router
 from app.dock_api import router as dock_router
 from app.geography_api import router as geography_router
 from app.historical_api import router as historical_router
@@ -79,6 +80,7 @@ app.include_router(geography_router)
 app.include_router(dock_router)
 app.include_router(dashboards_router)
 app.include_router(learned_map_router)
+app.include_router(deposit_map_router)
 app.include_router(reconcile_router)
 app.include_router(ai_router)
 app.include_router(settings_router)

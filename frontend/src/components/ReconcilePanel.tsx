@@ -10,6 +10,8 @@ import {
   api,
   formatCents,
   type Account,
+  type CostCenter,
+  type DepositMapEntry,
   type ReconCoverageGap,
   type ReconDrillTxn,
   type ReconRunDetail,
@@ -78,7 +80,110 @@ export function ReconcilePanel() {
         </p>
       </div>
       <ImportPanel account={central} />
+      <DepositAttributionRules />
       <ReconciliationRuns />
+    </div>
+  );
+}
+
+// ─── Learned deposit → building rules (Chunk C) ─────────────────────────────────
+
+function DepositAttributionRules() {
+  const [entries, setEntries] = useState<DepositMapEntry[] | null>(null);
+  const [buildings, setBuildings] = useState<CostCenter[]>([]);
+  const [error, setError] = useState<string | null>(null);
+
+  function load() {
+    api.listDepositMap().then(setEntries).catch((e: Error) => setError(e.message));
+  }
+  useEffect(() => {
+    load();
+    api
+      .listCostCenters({ only_active: true })
+      .then((ccs) => setBuildings(ccs.filter((c) => c.kind === "business" && !c.is_sentinel)))
+      .catch(() => setBuildings([]));
+  }, []);
+
+  async function repoint(id: number, ccId: number) {
+    setError(null);
+    try {
+      await api.patchDepositMap(id, ccId);
+      load();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    }
+  }
+
+  async function forget(id: number) {
+    if (
+      !window.confirm(
+        "Forget this deposit rule? Deposits it attributed go back to Needs-Review for you to reassign.",
+      )
+    )
+      return;
+    setError(null);
+    try {
+      await api.deleteDepositMap(id);
+      load();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    }
+  }
+
+  if (entries === null) return null;
+
+  return (
+    <div className="panel">
+      <h2>Learned deposit attributions</h2>
+      <p className="panel-help">
+        When you assign a reimbursement deposit to a building in the workspace, we remember the payer
+        so future deposits from them attribute automatically — even when the statement shows the
+        management company's name instead of the building's. Uncertain deposits still wait on{" "}
+        <strong>Needs-Review</strong>. Re-point or forget a rule here.
+      </p>
+      {error && <div className="panel-error">{error}</div>}
+      {entries.length === 0 ? (
+        <p className="muted">
+          No learned deposit rules yet. Assign an unmatched deposit to a building in the workspace and
+          it'll show up here.
+        </p>
+      ) : (
+        <table className="ctable">
+          <thead>
+            <tr>
+              <th>Deposit payer (matched text)</th>
+              <th>Building</th>
+              <th className="num">Matched</th>
+              <th></th>
+            </tr>
+          </thead>
+          <tbody>
+            {entries.map((e) => (
+              <tr key={e.id}>
+                <td>{e.payer_key}</td>
+                <td>
+                  <select
+                    value={e.cost_center_id}
+                    onChange={(ev) => repoint(e.id, Number(ev.target.value))}
+                  >
+                    {buildings.map((b) => (
+                      <option key={b.id} value={b.id}>
+                        {b.name}
+                      </option>
+                    ))}
+                  </select>
+                </td>
+                <td className="num">{e.match_count}</td>
+                <td className="actions">
+                  <button className="ghost" onClick={() => forget(e.id)}>
+                    Forget
+                  </button>
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
     </div>
   );
 }

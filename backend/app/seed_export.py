@@ -44,6 +44,7 @@ KEEP_TABLES = (
     "categorization_objects",
     "geography_rules",
     "learned_vendor_map",
+    "deposit_attribution_map",
     "settings",
     "secrets",
 )

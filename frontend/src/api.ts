@@ -632,6 +632,14 @@ export interface ReconCoverageGap {
 export interface ReconCoverageCheck {
   gaps: ReconCoverageGap[];
 }
+export interface DepositMapEntry {
+  id: number;
+  payer_key: string;
+  cost_center_id: number;
+  cost_center_name: string;
+  occurrence_count: number;
+  match_count: number; // deposits currently attributed via this rule
+}
 
 async function getJson<T>(path: string): Promise<T> {
   const res = await fetch(path);
@@ -726,6 +734,11 @@ export const api = {
   }) => sendJson<ReconRunDetail>("POST", "/api/reconciliation/runs", body),
   reconCoverageCheck: (body: { window_start: string; window_end: string; lag_buffer_days?: number }) =>
     sendJson<ReconCoverageCheck>("POST", "/api/reconciliation/coverage-check", body),
+  listDepositMap: () => getJson<DepositMapEntry[]>("/api/deposit-map"),
+  patchDepositMap: (id: number, costCenterId: number) =>
+    sendJson<DepositMapEntry>("PATCH", `/api/deposit-map/${id}`, { cost_center_id: costCenterId }),
+  deleteDepositMap: (id: number) =>
+    sendJson<{ reverted: number }>("DELETE", `/api/deposit-map/${id}`, {}),
   listReconRuns: () => getJson<ReconRunSummary[]>("/api/reconciliation/runs"),
   getReconRun: (id: number) => getJson<ReconRunDetail>(`/api/reconciliation/runs/${id}`),
   reconEntityTransactions: (runId: number, costCenterId: number) =>

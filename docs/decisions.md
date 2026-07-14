@@ -4,6 +4,23 @@ Running log of meaningful decisions and their reasoning. Newest entries at the t
 
 ---
 
+## 2026-07-14 — Reconciliation Chunk C: learnable deposit-payer → building attribution
+
+**Context:** The trainer asked (objectively evaluated first) whether deposits that name a building should be tagged for easier reconciliation. Finding: the literal name-match already tags those, but real statements usually name the *management company* or a check number, not the building, so they fall to Needs-Review — the actual manual work. Built a learnable map (inserted before C2 at the trainer's request, since it targets that friction).
+
+**Decisions:**
+
+- **A learned `deposit-payer → building` map** (`deposit_attribution_map`, migration **0014**) sits *above* the literal name-match. Precedence at central ingest: **learned map → literal building-name match → Needs-Review**. The learned entry is the operator's explicit past intent, so it wins over the fuzzy match and, crucially, attributes deposits whose description names the payer, not the building.
+- **`deposit_key(description)`** is the match key: lowercase, drop digits (check numbers/dates vary) and punctuation, collapse whitespace. It returns **None** when only generic bank noise remains (ach/credit/eft/…), so a bare "ACH CREDIT 12345" can never over-match every deposit — the key must carry real payer text. This is the safety guard against a too-greedy rule.
+- **Taught from the existing manual-override path** (single + bulk): when the operator assigns a central deposit to a building in the grid, `central.learn_and_propagate_deposit` upserts the payer→building entry and **back-fills** other not-yet-assigned deposits from the same payer (returned as `also_updated` so the grid updates in place). No new "make a rule" step — it learns from the assignment the operator was already making.
+- **Visible + editable** in the Reconcile tab ("Learned deposit attributions": re-point the building, or forget — which reverts that payer's deposits to Needs-Review). This satisfies the house rule that matching logic must be user-visible, not hardcoded (the old `match_building` bent that; the learned layer is fully exposed). Shipped in the seed (`KEEP_TABLES`), like the learned vendor map.
+- **Scope kept honest** (per the objective analysis): this strengthens the **reimbursement side only**. It does not tag charges — those are still tagged on the card side in the workspace. A deposit's payer tells us a reimbursement arrived *for* a building, not which charges it covers.
+- **Safety preserved:** the map only grows from explicit operator confirmations; anything uncertain still lands on Needs-Review rather than being guessed green.
+
+**Reasoning:** On real data the literal name-match misses most deposits; a payer-keyed learned map (taught for free from the assignment the operator already does) removes that recurring manual step, and keeping it editable + review-gated keeps it safe and honest. Verified: 177 pytest (deposit_key normalization + noise guard, learned-map-wins-at-ingest, teach-and-backfill from override, CRUD re-point/forget→Needs-Review), migration 0014 applies on a real SQLCipher DB, `tsc` + `vite build` clean. Next: back to **C2** thresholds (2.9), then C3 carry-forward (2.7), C4 lump-sum (2.6).
+
+---
+
 ## 2026-07-13 — Reconciliation Chunk C begins: idempotent runs + CSV-coverage gating (slice C1 / 2.4)
 
 **Context:** Browser-testing reconciliation surfaced two real issues — pressing "Run reconciliation" repeatedly stacked identical runs, and there's no way to attribute charges from the Reconcile tab (that's done in the Workspace grid; the Reconcile tab only aggregates). Confirmed reconciliation is partially built (chunks A+B); the trainer chose to finish **Chunk C** (2.4/2.6/2.7/2.9). Building it as small tested slices; this is **C1**.

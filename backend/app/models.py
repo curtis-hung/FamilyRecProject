@@ -406,6 +406,40 @@ class LearnedVendorMap(Base):
     )
 
 
+# ─── Learned deposit → building attribution (Phase 2, Chunk C) ─────────────────
+
+
+class DepositAttributionMap(Base):
+    """Learned ``deposit payer → building`` attribution for the central account.
+
+    Beyond the literal building-name-in-description match
+    (``ingest/central.match_building``), this remembers the operator's explicit
+    assignments: when they attribute a central deposit to a building in the grid,
+    the payer's normalized key is stored here, so future deposits from the same
+    payer auto-attribute — even when the statement carries the *management
+    company's* name (or a check number), not the building's. Editable in the
+    Reconcile tab. An uncertain deposit still falls to ``Needs-Review`` rather
+    than guessing (the map only holds payers the operator has confirmed)."""
+
+    __tablename__ = "deposit_attribution_map"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    payer_key: Mapped[str] = mapped_column(String, nullable=False, unique=True)
+    cost_center_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("cost_centers.id"), nullable=False
+    )
+    occurrence_count: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime, nullable=False, server_default=func.current_timestamp()
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime,
+        nullable=False,
+        server_default=func.current_timestamp(),
+        onupdate=func.current_timestamp(),
+    )
+
+
 # ─── Settings (key/value scalar store) ─────────────────────────────────────────
 
 

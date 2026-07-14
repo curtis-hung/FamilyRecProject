@@ -138,3 +138,111 @@ def test_db_index_blocks_two_central_rows(session):
     with pytest.raises(IntegrityError):
         session.flush()
     session.rollback()
+
+
+# ─── Chunk C: learned deposit-payer → building map ─────────────────────────────
+
+
+def _maple(s):
+    return next(b for b in _buildings(s) if b.slug == "maple-court")
+
+
+def test_deposit_key_strips_digits_and_rejects_all_noise():
+    from app.ingest.central import deposit_key
+
+    # Same payer, different check numbers → same key.
+    assert deposit_key("ACH CREDIT ABC PROPERTY MGMT LLC 12345") == deposit_key(
+        "ACH CREDIT ABC PROPERTY MGMT LLC 67890"
+    )
+    assert deposit_key("ABC PROPERTY 111") is not None
+    assert deposit_key("ACH CREDIT 12345") is None  # only generic bank noise → no key
+    assert deposit_key("") is None
+
+
+def test_learned_map_attributes_a_payer_that_doesnt_name_the_building(session):
+    from app.ingest.central import deposit_key
+    from app.models import DepositAttributionMap
+
+    maple = _maple(session)
+    # Payer names the management company, NOT the building — name-match can't help.
+    session.add(
+        DepositAttributionMap(
+            payer_key=deposit_key("ACH ABC PROPERTY MGMT 12345"), cost_center_id=maple.id
+        )
+    )
+    session.commit()
+    run_central_ingest(
+        session, _central(session), "c.csv",
+        _csv([("2026-06-10", "ACH ABC PROPERTY MGMT 67890", "500.00")]), CENTRAL_MAP,
+    )
+    t = session.query(Transaction).filter(Transaction.amount_cents > 0).one()
+    assert t.cost_center_id == maple.id
+    assert t.entity_source == "deposit_map" and t.entity_flag == "green"
+
+
+def test_assigning_a_deposit_teaches_the_map_and_backfills_the_rest(session):
+    from app.models import DepositAttributionMap
+    from app.transactions_api import OverrideBody, override_transaction
+
+    maple = _maple(session)
+    # Two deposits from the same payer, neither naming the building → both review.
+    run_central_ingest(
+        session, _central(session), "c.csv",
+        _csv([
+            ("2026-06-10", "ACH ABC PROPERTY MGMT 111", "500.00"),
+            ("2026-06-20", "ACH ABC PROPERTY MGMT 222", "500.00"),
+        ]),
+        CENTRAL_MAP,
+    )
+    deposits = (
+        session.query(Transaction).filter(Transaction.amount_cents > 0)
+        .order_by(Transaction.posted_date).all()
+    )
+    assert all(session.get(CostCenter, d.cost_center_id).slug == "needs-review" for d in deposits)
+
+    # Assign the first to Maple Court → learns the payer and back-fills the second.
+    res = override_transaction(deposits[0].id, OverrideBody(cost_center_id=maple.id), session)
+    assert any(x.cost_center_id == maple.id for x in res.also_updated)
+
+    session.expire_all()
+    both = session.query(Transaction).filter(Transaction.amount_cents > 0).all()
+    assert all(t.cost_center_id == maple.id for t in both)
+    assert session.query(DepositAttributionMap).count() == 1
+
+
+def test_deposit_map_crud_repoint_and_forget(session):
+    from app.deposit_map_api import (
+        DepositMapPatch,
+        delete_deposit_map,
+        list_deposit_map,
+        patch_deposit_map,
+    )
+    from app.ingest.central import deposit_key
+    from app.models import DepositAttributionMap
+
+    maple = _maple(session)
+    oak = next(b for b in _buildings(session) if b.slug == "oak-plaza")
+    session.add(
+        DepositAttributionMap(payer_key=deposit_key("ACH XYZ MANAGEMENT 999"), cost_center_id=maple.id)
+    )
+    session.commit()
+    run_central_ingest(
+        session, _central(session), "c.csv",
+        _csv([("2026-06-10", "ACH XYZ MANAGEMENT 111", "500.00")]), CENTRAL_MAP,
+    )
+
+    listed = list_deposit_map(session)
+    assert len(listed) == 1 and listed[0].cost_center_name == "Maple Court" and listed[0].match_count == 1
+    eid = listed[0].id
+
+    # Re-point to Oak Plaza → the attributed deposit moves with it.
+    patch_deposit_map(eid, DepositMapPatch(cost_center_id=oak.id), session)
+    session.expire_all()
+    assert session.get(CostCenter, session.query(Transaction).filter(Transaction.amount_cents > 0).one().cost_center_id).slug == "oak-plaza"
+
+    # Forget → the deposit reverts to Needs-Review and the entry is gone.
+    res = delete_deposit_map(eid, session)
+    assert res.reverted == 1
+    session.expire_all()
+    assert session.get(CostCenter, session.query(Transaction).filter(Transaction.amount_cents > 0).one().cost_center_id).slug == "needs-review"
+    assert session.query(DepositAttributionMap).count() == 0
