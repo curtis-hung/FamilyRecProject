@@ -140,6 +140,10 @@ export function TransactionsGrid({ active = true }: { active?: boolean }) {
   const [categories, setCategories] = useState<Category[]>([]);
   const [costCenters, setCostCenters] = useState<CostCenter[]>([]);
   const [accounts, setAccounts] = useState<Account[]>([]);
+  // The central reimbursement account is excluded from the credit-card list, but
+  // its deposits still live in the grid — surface it as its own tab so they're
+  // findable and assignable (which is how the deposit→building map is taught).
+  const [central, setCentral] = useState<Account | null>(null);
   const [accountFilter, setAccountFilter] = useState<number | "all">("all");
   const [dateFrom, setDateFrom] = useState("");
   const [dateTo, setDateTo] = useState("");
@@ -209,11 +213,13 @@ export function TransactionsGrid({ active = true }: { active?: boolean }) {
       api.listCategories({ include_sentinels: true, only_active: true }),
       api.listCostCenters({ include_sentinels: true, only_active: true }),
       api.listAccounts({ only_active: true }),
+      api.getCentralAccount().catch(() => null), // absent until reconciliation is set up
     ])
-      .then(([cats, ccs, accts]) => {
+      .then(([cats, ccs, accts, cen]) => {
         setCategories(cats);
         setCostCenters(ccs);
         setAccounts(accts);
+        setCentral(cen);
       })
       .catch((e: Error) => setError(e.message));
   }, [active]);
@@ -556,6 +562,16 @@ export function TransactionsGrid({ active = true }: { active?: boolean }) {
             {a.last4 ? ` ••${a.last4}` : ""}
           </button>
         ))}
+        {central && (
+          <button
+            className={accountFilter === central.id ? "acct-tab active" : "acct-tab"}
+            onClick={() => setAccountFilter(central.id)}
+            title="The reimbursement bank account — assign its deposits to buildings here"
+          >
+            🏦 {central.display_name}
+            {central.last4 ? ` ••${central.last4}` : ""}
+          </button>
+        )}
       </div>
 
       <div className="grid-toolbar">

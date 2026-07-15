@@ -19,6 +19,8 @@ Running log of meaningful decisions and their reasoning. Newest entries at the t
 
 **Reasoning:** On real data the literal name-match misses most deposits; a payer-keyed learned map (taught for free from the assignment the operator already does) removes that recurring manual step, and keeping it editable + review-gated keeps it safe and honest. Verified: 177 pytest (deposit_key normalization + noise guard, learned-map-wins-at-ingest, teach-and-backfill from override, CRUD re-point/forget→Needs-Review), migration 0014 applies on a real SQLCipher DB, `tsc` + `vite build` clean. Next: back to **C2** thresholds (2.9), then C3 carry-forward (2.7), C4 lump-sum (2.6).
 
+**Follow-up (2026-07-15):** the deposit map is taught by assigning a deposit in the Workspace grid — but the grid's account tabs came from the credit-card-only list, so the central account had no tab and its deposits were only reachable under "All accounts" (and auto-matched ones are hidden by the default review filter). The trainer couldn't find the statement. Fix: the grid now fetches the central account and shows a dedicated **🏦 <central> tab** (the list endpoint never excluded central rows — only the tabs did). Frontend-only; `tsc` + `vite build` clean. (A nicer flow — surfacing unmatched deposits with quick-assign inside the Reconcile tab itself — is noted as a possible follow-up.)
+
 ---
 
 ## 2026-07-13 — Reconciliation Chunk C begins: idempotent runs + CSV-coverage gating (slice C1 / 2.4)
