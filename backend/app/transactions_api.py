@@ -32,6 +32,7 @@ from sqlalchemy.orm import Session
 
 from app import categorizer
 from app.db import get_session
+from app.ingest.central import CENTRAL_ACCOUNT_SOURCE
 from app.ingest.location import parse_location
 from app.models import (
     Account,
@@ -465,6 +466,13 @@ def _recategorize_one(
     (when `location_city`/`location_state` were always NULL): if both are unset
     we parse them from `description_raw` now and store them, so a later geography
     rule can match without a re-import. Parsing is cheap and idempotent."""
+    # The central reimbursement account has its own deposit → building attribution
+    # (app/ingest/central.py); the standard cascade doesn't understand deposits, so
+    # "Re-run rules" and learning-propagation must never touch central rows — else
+    # a run would wipe their Reimbursement/building tags back to sentinels. Manual
+    # edits on them are still respected (they went through the override path).
+    if t.source == CENTRAL_ACCOUNT_SOURCE:
+        return False
     cat_manual = t.categorizer_source == "manual_user"
     ent_manual = t.entity_source == "manual_user"
     if cat_manual and ent_manual:

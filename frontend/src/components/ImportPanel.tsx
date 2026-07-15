@@ -285,7 +285,7 @@ export function ImportPanel({
 
           <div className="import-history">
             <h3>Import history</h3>
-            <ImportHistory refreshKey={historyKey} />
+            <ImportHistory refreshKey={historyKey} onChanged={onImported} />
           </div>
         </>
       )}

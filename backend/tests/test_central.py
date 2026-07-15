@@ -210,6 +210,25 @@ def test_assigning_a_deposit_teaches_the_map_and_backfills_the_rest(session):
     assert session.query(DepositAttributionMap).count() == 1
 
 
+def test_rerun_rules_does_not_wipe_central_attribution(session):
+    from app.transactions_api import recategorize
+
+    maple = _maple(session)
+    run_central_ingest(
+        session, _central(session), "c.csv",
+        _csv([("2026-06-10", "REIMBURSEMENT MAPLE COURT", "500.00")]), CENTRAL_MAP,
+    )
+    t = session.query(Transaction).filter(Transaction.amount_cents > 0).one()
+    assert t.cost_center_id == maple.id and t.entity_source == "central_deposit"
+
+    # "Re-run rules" runs the standard cascade over everything — it must leave the
+    # central account's deposit attribution alone, not reset it to sentinels.
+    recategorize(session)
+    session.expire_all()
+    t = session.query(Transaction).filter(Transaction.amount_cents > 0).one()
+    assert t.cost_center_id == maple.id and t.entity_source == "central_deposit"
+
+
 def test_deposit_map_crud_repoint_and_forget(session):
     from app.deposit_map_api import (
         DepositMapPatch,

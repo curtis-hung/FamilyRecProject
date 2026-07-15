@@ -4,6 +4,20 @@ Running log of meaningful decisions and their reasoning. Newest entries at the t
 
 ---
 
+## 2026-07-15 — Protect central account from "Re-run rules"; surface delete for statement uploads
+
+**Context:** Two central-account gaps found while explaining how the bank statement gets categorized: (1) "Re-run rules" would wipe auto-attributed central deposits back to sentinels, and (2) there was no UI to delete a bank-statement upload.
+
+**Decisions:**
+
+- **The central account is now skipped by the standard cascade re-run.** `_recategorize_one` early-returns for any row with `source == 'csv_central'`, so **"Re-run rules"** and learning-propagation never touch central-account rows — the central account has its own deposit → building attribution (`ingest/central.py`) that the standard cascade doesn't understand, and re-running it clobbered the Reimbursement/building tags. One guard covers all cascade re-run paths (`recategorize`, `_propagate_learning`, `recategorize_account`). Manual edits on central rows are still respected (they took the override path). Depositing this in `_recategorize_one` (not just the endpoint) keeps it robust regardless of caller.
+
+- **`ImportHistory` gained a per-row Delete**, reusing the existing `DELETE /api/imports/{id}` (which already cascade-deletes the file's transactions + events + the `source_files` row and frees the dedupe slots). It was never surfaced in the import-history log; now it is, so a bank-statement upload — or any card upload — can be removed from the **Import** tab *and* the **Reconcile** tab (which reuses `ImportPanel`). Deleting a central upload fires `onImported` (renamed intent: "something changed") so the Reconcile tab's "Deposits to attribute" queue + rules refresh.
+
+**Reasoning:** the protection is a correctness fix (a deliberate "Re-run rules" shouldn't silently break reconciliation); the delete is exposing capability that already existed backend-side. Verified: 183 pytest (added: re-run-rules leaves a central deposit's attribution intact), `tsc` + `vite build` clean.
+
+---
+
 ## 2026-07-15 — Post-setup "People & Buildings" management panel
 
 **Context:** Cost centers (people + buildings) could only be created during the one-time setup wizard — the backend has full CRUD (`POST/PATCH /api/cost-centers`) and `api.createCostCenter` existed, but nothing in the running app called it. The trainer needed to add people/buildings after setup.
