@@ -235,11 +235,16 @@ From browser-testing the Reconcile tab (decision logged 2026-07-13). Backend + f
 
 ## What's next
 
-**Commit chunk B, then build chunk C** (coverage gating + lump-sum + carry-forward + thresholds) to finish Phase 2 §10. Slice **1B.2 (packaging) stays deferred** — it can't be built on this Mac (no Rust/Tauri/PyInstaller; Windows MSI needs a VM) and is premature until Phase 1A is validated on real data.
+Course confirmed by the **2026-07-15 architecture audit** (decision log). The revised, sequenced roadmap:
 
-In parallel, the **Phase 1A "live-in-it" validation** continues — and the trainer can now bulk-load history (Historical tab) and reconcile against the central account (Reconcile tab) to accelerate it.
+1. **Finish Phase 2 Chunk C on the Mac (now):** **C2** per-building red-flag threshold (2.9, small) → **C3** carry-forward of outstanding balances (2.7) → **C4** lump-sum deposit allocation (2.6). Confirmed genuinely needed — the trainer's real reimbursements involve lump sums spanning periods + carry-forward. Each is a discrete, tested slice; no new features inserted mid-Chunk-C unless they're validation-driven bug fixes.
+2. **Windows environment (trainer, in parallel):** stand up a Windows VM/machine with Rust/Tauri CLI + Python/PyInstaller + Wix — the thing that unblocks packaging.
+3. **Package + hand off (once Windows is ready):** **1B.2** (Tauri shell + PyInstaller sidecar + Wix MSI bundling `build/seed.db`; first-launch rekey; "Reset to seed" rehearsal) then **1B.3** (Windows smoke test = the §Verification 14-step, handoff dry-run, one-page README). Ships the operator a v1 that **includes** Phase 2.
+4. **Live-in validation** continues throughout and is the gate before handoff — keep the daily loop boringly solid on real data.
 
-**Browser pass still owed** for the new **Historical** tab (1B.1, 4 steps) and **Reconcile** tab (Phase 2 chunk A) — both are verified by tests + smoke scripts but not yet clicked through in a browser.
+**1B.2 is no longer "deferred indefinitely"** — still un-buildable on *this* Mac, but a Windows env is now a committed, sequenced step (supersedes the old deferral note).
+
+**Browser pass still owed** for the **Historical** tab (1B.1) and the **Reconcile** tab (Phase 2) — verified by tests + smoke scripts, but the trainer is doing the click-through validation now (turning up the real-data bugs fixed 2026-07-13…15).
 
 ### Deferred (carry forward)
 - **Server-side AG Grid row model** for >5k rows — the list endpoint already paginates; the grid loads up to 1000 client-side. Swap in the infinite/server row model when real volume warrants.

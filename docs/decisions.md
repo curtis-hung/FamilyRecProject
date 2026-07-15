@@ -4,6 +4,24 @@ Running log of meaningful decisions and their reasoning. Newest entries at the t
 
 ---
 
+## 2026-07-15 — Architecture audit: course confirmed (full Chunk C + commit to Windows packaging)
+
+**Context:** After a run of validation-driven fixes (CSV/xlsx robustness, central-account visibility) and inserted features (deposit-map, attribution UX), stepped back to audit the plan vs. the end goal (a Windows MSI handed to a non-technical operator). Findings: the side-tracks were *mostly* legitimate — real bugs surfaced by the live-in validation, which is what that period is for — but two real drifts: (1) we're deepening Phase 2 while **1B.2/1B.3 packaging** (the only thing that makes this shippable) sits blocked/untouched; (2) Chunk C's **C3/C4** risked being speculative complexity if the trainer's reimbursements don't actually lag across periods.
+
+**Decisions (trainer's calls):**
+
+- **Commit to the Windows packaging path.** The trainer will stand up a Windows environment (VM on the Mac, or a Windows box) with the Rust/Tauri CLI + Python/PyInstaller + Wix toolchain, so **1B.2** (Tauri shell + PyInstaller sidecar + MSI bundling `build/seed.db`) and **1B.3** (Windows smoke test + handoff dry-run) can finally be built. Packaging is no longer "deferred indefinitely" — it's the sequenced end of the roadmap. Supersedes the standing "1B.2 can't be built on this Mac, deferred" note in `current-status.md`: still true on *this* Mac, but a Windows env is now planned.
+
+- **Build the full Chunk C (C2 → C3 → C4).** Confirmed the trainer's real reimbursements *do* involve lump sums covering multiple periods and balances carrying forward, so the stateful reconciliation engine is genuinely needed (not YAGNI). Order: **C2** per-building threshold (2.9, small) → **C3** carry-forward (2.7) → **C4** lump-sum allocation (2.6).
+
+- **Sequencing:** finish Chunk C on the Mac now (buildable today; the trainer sets up Windows in parallel), then package the full thing (Phase 2 included) via 1B.2/1B.3. The live-in validation continues throughout and is the gate before handoff. Ship includes Phase 2 rather than shipping a Phase-1-only v1 first (trainer's preference — reconciliation matters to the first handoff).
+
+- **Scope discipline going forward:** each remaining item is a discrete slice with a clear DoD; resist inserting new features mid-Chunk-C unless they're validation-driven bug fixes.
+
+**Reasoning:** The audit's real value was surfacing that we could build Phase 2 forever without ever shipping. Both calls resolve that: full Chunk C (because it's genuinely needed) with a concrete, committed path to the operator handoff behind it.
+
+---
+
 ## 2026-07-14 — Reconciliation Chunk C: learnable deposit-payer → building attribution
 
 **Context:** The trainer asked (objectively evaluated first) whether deposits that name a building should be tagged for easier reconciliation. Finding: the literal name-match already tags those, but real statements usually name the *management company* or a check number, not the building, so they fall to Needs-Review — the actual manual work. Built a learnable map (inserted before C2 at the trainer's request, since it targets that friction).
