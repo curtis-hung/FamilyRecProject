@@ -43,6 +43,8 @@ class EntitySummary:
     headline_cents: int  # business: signed tally since recon start; personal: total spend (out)
     txn_count: int
     last_activity: Optional[date]
+    tally_threshold_cents: Optional[int] = None  # business only; §10 2.9
+    tally_flagged: bool = False  # business tally out of expected range
 
 
 @dataclass
@@ -84,6 +86,8 @@ class EntityDetail:
     txn_count: int
     reconciliation_start_date: Optional[date]
     tally_cents: int  # business: since recon start; personal: total spend all-time (out)
+    tally_threshold_cents: Optional[int] = None  # business only; §10 2.9
+    tally_flagged: bool = False  # business tally out of expected range
     cumulative: list[SparkPoint] = field(default_factory=list)  # business sparkline
     windows: list[WindowSpend] = field(default_factory=list)  # personal by-category
     recent: list[RecentTxn] = field(default_factory=list)
@@ -106,6 +110,16 @@ def _effective(t: Transaction) -> str:
 def _spend_out(amount_cents: int) -> int:
     """Magnitude of money-out; 0 for credits (money-in)."""
     return -amount_cents if amount_cents < 0 else 0
+
+
+def tally_flagged(tally_cents: int, threshold_cents: Optional[int]) -> bool:
+    """Whether a business building's running tally is 'out of expected range' (red,
+    §10 2.9): a threshold is set AND the building is owed more than it
+    (``tally < -threshold``) or is overpaid (``tally > 0``). No threshold set →
+    never flagged (monitoring is opt-in per building)."""
+    if threshold_cents is None:
+        return False
+    return tally_cents < -threshold_cents or tally_cents > 0
 
 
 def entity_summaries(s: Session, today: Optional[date] = None) -> list[EntitySummary]:
@@ -144,13 +158,22 @@ def entity_summaries(s: Session, today: Optional[date] = None) -> list[EntitySum
     for cc in s.query(CostCenter).filter_by(is_active=True).order_by(CostCenter.kind, CostCenter.name).all():
         if cc.is_sentinel:
             continue
+        threshold = cc.tally_threshold_cents if cc.kind == "business" else None
         row = agg.get(cc.id)
         if row is None:
-            out.append(EntitySummary(cc.id, cc.name, cc.kind, 0, 0, None))
+            out.append(
+                EntitySummary(cc.id, cc.name, cc.kind, 0, 0, None, tally_threshold_cents=threshold)
+            )
             continue
         biz, personal, count, last = row
         headline = int(biz or 0) if cc.kind == "business" else int(personal or 0)
-        out.append(EntitySummary(cc.id, cc.name, cc.kind, headline, int(count or 0), last))
+        flagged = cc.kind == "business" and tally_flagged(headline, threshold)
+        out.append(
+            EntitySummary(
+                cc.id, cc.name, cc.kind, headline, int(count or 0), last,
+                tally_threshold_cents=threshold, tally_flagged=flagged,
+            )
+        )
     return out
 
 
@@ -232,6 +255,7 @@ def entity_detail(s: Session, cost_center_id: int, today: Optional[date] = None)
         for t in recent
     ]
 
+    threshold = cc.tally_threshold_cents if cc.kind == "business" else None
     return EntityDetail(
         cost_center_id=cc.id,
         name=cc.name,
@@ -240,6 +264,8 @@ def entity_detail(s: Session, cost_center_id: int, today: Optional[date] = None)
         txn_count=len(txns),
         reconciliation_start_date=recon,
         tally_cents=tally,
+        tally_threshold_cents=threshold,
+        tally_flagged=cc.kind == "business" and tally_flagged(tally, threshold),
         cumulative=cumulative,
         windows=windows,
         recent=recent_out,

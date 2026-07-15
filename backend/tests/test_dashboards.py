@@ -122,3 +122,60 @@ def test_recent_transactions_all_time_newest_first(session):
 
 def test_detail_none_for_sentinel(session):
     assert dashboards.entity_detail(session, _cc(session, "unassigned-personal"), today=TODAY) is None
+
+
+# ─── Chunk C2: per-building red-flag threshold (§10 2.9) ────────────────────────
+
+
+def test_tally_flagged_rule():
+    from app.dashboards import tally_flagged
+
+    assert tally_flagged(-50000, None) is False  # no threshold set → never flagged
+    assert tally_flagged(-50000, 40000) is True  # owed $500 > threshold $400
+    assert tally_flagged(-30000, 40000) is False  # owed $300 within threshold
+    assert tally_flagged(0, 40000) is False  # settled
+    assert tally_flagged(10000, 40000) is True  # overpaid → flag
+
+
+def test_business_tally_threshold_flags_summary_and_detail(session):
+    b1 = session.query(CostCenter).filter_by(slug="building-1").one()
+    _txn(session, "building-1", -60000, date(2026, 4, 1))  # a $600 charge → owed $600
+    session.commit()
+
+    by_id = {e.cost_center_id: e for e in dashboards.entity_summaries(session, TODAY)}
+    assert by_id[b1.id].tally_flagged is False  # no threshold yet
+    assert by_id[b1.id].tally_threshold_cents is None
+
+    b1.tally_threshold_cents = 50000  # $500 < owed $600 → flagged
+    session.commit()
+    by_id = {e.cost_center_id: e for e in dashboards.entity_summaries(session, TODAY)}
+    assert by_id[b1.id].tally_flagged is True and by_id[b1.id].tally_threshold_cents == 50000
+    d = dashboards.entity_detail(session, b1.id, TODAY)
+    assert d.tally_flagged is True and d.tally_threshold_cents == 50000
+
+    b1.tally_threshold_cents = 70000  # raise above owed → not flagged
+    session.commit()
+    assert dashboards.entity_detail(session, b1.id, TODAY).tally_flagged is False
+
+
+def test_dock_tally_alerts(session):
+    from app import dock
+
+    b1 = session.query(CostCenter).filter_by(slug="building-1").one()
+    _txn(session, "building-1", -60000, date(2026, 4, 1))
+    b1.tally_threshold_cents = 50000
+    session.commit()
+    alerts = dock.tally_alerts(session, TODAY)
+    assert len(alerts) == 1
+    assert alerts[0].cost_center_id == b1.id and alerts[0].tally_cents == -60000
+
+
+def test_cost_center_threshold_patch_set_clear_and_omit(session):
+    from app.cost_centers_api import CostCenterPatch, patch_cost_center
+
+    b1 = session.query(CostCenter).filter_by(slug="building-1").one()
+    assert patch_cost_center(b1.id, CostCenterPatch(tally_threshold_cents=50000), session).tally_threshold_cents == 50000
+    # An unrelated patch leaves the threshold untouched…
+    assert patch_cost_center(b1.id, CostCenterPatch(notes="hi"), session).tally_threshold_cents == 50000
+    # …but explicitly passing None clears it.
+    assert patch_cost_center(b1.id, CostCenterPatch(tally_threshold_cents=None), session).tally_threshold_cents is None

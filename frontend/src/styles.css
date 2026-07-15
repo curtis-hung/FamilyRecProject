@@ -539,6 +539,46 @@ input.loc-state {
   gap: 16px;
   flex-wrap: wrap;
 }
+/* C2: per-building threshold banner + editor */
+.dash-tally-banner {
+  border: 1px solid rgba(217, 83, 79, 0.55);
+  background: rgba(217, 83, 79, 0.1);
+  border-radius: 8px;
+  padding: 8px 12px;
+  margin-bottom: 12px;
+  font-size: 14px;
+}
+.dash-threshold {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-top: 14px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border);
+  font-size: 13px;
+}
+.dash-threshold-input {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+.dash-threshold-input input {
+  width: 90px;
+  margin-left: 4px;
+}
+.dash-threshold-help {
+  flex-basis: 100%;
+}
+.dash-flag-dot {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--danger, #d9534f);
+  margin-right: 6px;
+  vertical-align: middle;
+}
 .dash-tally-label {
   font-size: 12px;
   text-transform: uppercase;

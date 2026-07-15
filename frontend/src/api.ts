@@ -25,6 +25,7 @@ export interface CostCenter {
   is_sentinel: boolean;
   is_active: boolean;
   notes: string | null;
+  tally_threshold_cents: number | null;
 }
 
 export interface Category {
@@ -347,6 +348,8 @@ export interface EntitySummary {
   headline_cents: number;
   txn_count: number;
   last_activity: string | null;
+  tally_threshold_cents: number | null;
+  tally_flagged: boolean;
 }
 export interface CategorySpend {
   name: string;
@@ -378,6 +381,8 @@ export interface EntityDetail {
   txn_count: number;
   reconciliation_start_date: string | null;
   tally_cents: number;
+  tally_threshold_cents: number | null;
+  tally_flagged: boolean;
   cumulative: SparkPoint[];
   windows: WindowSpend[];
   recent: DashboardRecentTxn[];
@@ -402,10 +407,17 @@ export interface DockEntityGroup {
   red: number;
   yellow: number;
 }
+export interface DockTallyAlert {
+  cost_center_id: number;
+  name: string;
+  tally_cents: number;
+  threshold_cents: number;
+}
 export interface DockData {
   overdue: OverdueItem[];
   overdue_active: number;
   entity_groups: DockEntityGroup[];
+  tally_alerts: DockTallyAlert[];
 }
 
 export interface RulePreviewInput {
@@ -693,7 +705,15 @@ export const api = {
   },
   createCostCenter: (kind: "personal" | "business", name: string, notes?: string) =>
     sendJson<CostCenter>("POST", "/api/cost-centers", { kind, name, notes }),
-  patchCostCenter: (id: number, patch: Partial<{ name: string; is_active: boolean; notes: string }>) =>
+  patchCostCenter: (
+    id: number,
+    patch: Partial<{
+      name: string;
+      is_active: boolean;
+      notes: string;
+      tally_threshold_cents: number | null;
+    }>,
+  ) =>
     sendJson<CostCenter>("PATCH", `/api/cost-centers/${id}`, patch),
 
   listCategories: (opts: { include_sentinels?: boolean; only_active?: boolean } = {}) => {

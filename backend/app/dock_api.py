@@ -42,10 +42,18 @@ class EntityGroupOut(BaseModel):
     yellow: int
 
 
+class TallyAlertOut(BaseModel):
+    cost_center_id: int
+    name: str
+    tally_cents: int
+    threshold_cents: int
+
+
 class DockOut(BaseModel):
     overdue: list[OverdueOut]
     overdue_active: int
     entity_groups: list[EntityGroupOut]
+    tally_alerts: list[TallyAlertOut]
 
 
 class SnoozeBody(BaseModel):
@@ -75,6 +83,15 @@ def get_dock(s: Session = Depends(get_session)) -> DockOut:
         entity_groups=[
             EntityGroupOut(cost_center_id=g.cost_center_id, name=g.name, kind=g.kind, red=g.red, yellow=g.yellow)
             for g in dock.entity_groups(s)
+        ],
+        tally_alerts=[
+            TallyAlertOut(
+                cost_center_id=a.cost_center_id,
+                name=a.name,
+                tally_cents=a.tally_cents,
+                threshold_cents=a.threshold_cents,
+            )
+            for a in dock.tally_alerts(s)
         ],
     )
 

@@ -38,6 +38,7 @@ class CostCenterOut(BaseModel):
     is_sentinel: bool
     is_active: bool
     notes: Optional[str] = None
+    tally_threshold_cents: Optional[int] = None  # business red-flag threshold (2.9)
 
     model_config = {"from_attributes": True}
 
@@ -52,6 +53,8 @@ class CostCenterPatch(BaseModel):
     name: Optional[str] = Field(default=None, min_length=1, max_length=80)
     is_active: Optional[bool] = None
     notes: Optional[str] = None
+    # Magnitude in cents; None clears it (must be explicitly present — see patch).
+    tally_threshold_cents: Optional[int] = Field(default=None, ge=0)
 
 
 @router.get("", response_model=list[CostCenterOut])
@@ -106,5 +109,9 @@ def patch_cost_center(
         cc.is_active = body.is_active
     if body.notes is not None:
         cc.notes = body.notes
+    # Present-in-payload check so the operator can clear the threshold (set null),
+    # not just change it — a plain `is not None` couldn't distinguish clear from omit.
+    if "tally_threshold_cents" in body.model_fields_set:
+        cc.tally_threshold_cents = body.tally_threshold_cents
     s.flush()
     return CostCenterOut.model_validate(cc)

@@ -28,6 +28,8 @@ class EntitySummaryOut(BaseModel):
     headline_cents: int
     txn_count: int
     last_activity: Optional[date] = None
+    tally_threshold_cents: Optional[int] = None
+    tally_flagged: bool = False
 
 
 class CategorySpendOut(BaseModel):
@@ -64,6 +66,8 @@ class EntityDetailOut(BaseModel):
     txn_count: int
     reconciliation_start_date: Optional[date] = None
     tally_cents: int
+    tally_threshold_cents: Optional[int] = None
+    tally_flagged: bool = False
     cumulative: list[SparkPointOut]
     windows: list[WindowSpendOut]
     recent: list[RecentTxnOut]
@@ -79,6 +83,8 @@ def list_dashboards(s: Session = Depends(get_session)) -> list[EntitySummaryOut]
             headline_cents=e.headline_cents,
             txn_count=e.txn_count,
             last_activity=e.last_activity,
+            tally_threshold_cents=e.tally_threshold_cents,
+            tally_flagged=e.tally_flagged,
         )
         for e in dashboards.entity_summaries(s)
     ]
@@ -97,6 +103,8 @@ def get_dashboard(cost_center_id: int, s: Session = Depends(get_session)) -> Ent
         txn_count=d.txn_count,
         reconciliation_start_date=d.reconciliation_start_date,
         tally_cents=d.tally_cents,
+        tally_threshold_cents=d.tally_threshold_cents,
+        tally_flagged=d.tally_flagged,
         cumulative=[SparkPointOut(date=p.date, cents=p.cents) for p in d.cumulative],
         windows=[
             WindowSpendOut(

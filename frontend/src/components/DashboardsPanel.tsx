@@ -65,6 +65,17 @@ export function DashboardsPanel({ active = true }: { active?: boolean }) {
     api.getDashboard(selectedId).then(setDetail).catch((e: Error) => setError(e.message));
   }, [selectedId]);
 
+  // Re-fetch the summary list (flag dots) and the open detail (banner) after a
+  // threshold change so both reflect it immediately.
+  async function reload() {
+    try {
+      setSummaries(await api.listDashboards());
+      if (selectedId != null) setDetail(await api.getDashboard(selectedId));
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    }
+  }
+
   const people = (summaries ?? []).filter((e) => e.kind === "personal");
   const buildings = (summaries ?? []).filter((e) => e.kind === "business");
 
@@ -88,7 +99,12 @@ export function DashboardsPanel({ active = true }: { active?: boolean }) {
         {detail == null ? (
           <p className="muted">{selectedId == null ? "Pick an entity on the left." : "Loading…"}</p>
         ) : (
-          <DashDetail detail={detail} windowDays={windowDays} onWindow={setWindowDays} />
+          <DashDetail
+            detail={detail}
+            windowDays={windowDays}
+            onWindow={setWindowDays}
+            onChanged={reload}
+          />
         )}
       </section>
     </div>
@@ -116,7 +132,12 @@ function DashGroup({
           className={`dash-item${selectedId === e.cost_center_id ? " active" : ""}`}
           onClick={() => onSelect(e.cost_center_id)}
         >
-          <span className="dash-item-name">{e.name}</span>
+          <span className="dash-item-name">
+            {e.tally_flagged && (
+              <span className="dash-flag-dot" title="Running tally out of expected range" />
+            )}
+            {e.name}
+          </span>
           <span className={`dash-item-amt ${e.headline_cents < 0 ? "neg" : ""}`}>
             {formatCents(e.headline_cents)}
           </span>
@@ -130,10 +151,12 @@ function DashDetail({
   detail,
   windowDays,
   onWindow,
+  onChanged,
 }: {
   detail: EntityDetail;
   windowDays: number;
   onWindow: (d: number) => void;
+  onChanged: () => void;
 }) {
   const win = useMemo(
     () => detail.windows.find((w) => w.days === windowDays) ?? detail.windows[0],
@@ -176,6 +199,14 @@ function DashDetail({
 
       {business ? (
         <div className="dash-card">
+          {detail.tally_flagged && (
+            <div className="dash-tally-banner">
+              ⚠️ Out of expected range —{" "}
+              {detail.tally_cents > 0
+                ? "this building is overpaid."
+                : `owed more than the ${formatCents(detail.tally_threshold_cents ?? 0)} alert threshold.`}
+            </div>
+          )}
           <div className="dash-tally-row">
             <div>
               <div className="dash-tally-label">Running tally</div>
@@ -193,6 +224,7 @@ function DashDetail({
             </div>
             <Sparkline points={detail.cumulative} negative={detail.tally_cents < 0} />
           </div>
+          <ThresholdEditor detail={detail} onChanged={onChanged} />
         </div>
       ) : (
         <div className="dash-card">
@@ -236,6 +268,55 @@ function DashDetail({
         )}
       </div>
     </>
+  );
+}
+
+function ThresholdEditor({ detail, onChanged }: { detail: EntityDetail; onChanged: () => void }) {
+  const threshold = detail.tally_threshold_cents;
+  const initial = threshold != null ? (threshold / 100).toString() : "";
+  const [value, setValue] = useState(initial);
+  const [busy, setBusy] = useState(false);
+  // Reset the field when switching buildings or after a save reloads the detail.
+  useEffect(() => {
+    setValue(threshold != null ? (threshold / 100).toString() : "");
+  }, [detail.cost_center_id, threshold]);
+
+  async function save() {
+    const trimmed = value.trim();
+    const cents = trimmed === "" ? null : Math.round(parseFloat(trimmed) * 100);
+    if (cents !== null && (Number.isNaN(cents) || cents < 0)) return;
+    setBusy(true);
+    try {
+      await api.patchCostCenter(detail.cost_center_id, { tally_threshold_cents: cents });
+      onChanged();
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div className="dash-threshold">
+      <label>
+        Alert threshold{" "}
+        <span className="dash-threshold-input">
+          $
+          <input
+            type="number"
+            min={0}
+            step="1"
+            placeholder="none"
+            value={value}
+            onChange={(e) => setValue(e.target.value)}
+          />
+        </span>
+      </label>
+      <button className="ghost" onClick={save} disabled={busy || value === initial}>
+        {busy ? "Saving…" : "Save"}
+      </button>
+      <span className="muted dash-threshold-help">
+        Flags this building red when it's owed more than this (or overpaid). Blank = no alert.
+      </span>
+    </div>
   );
 }
 

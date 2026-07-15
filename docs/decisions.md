@@ -4,6 +4,19 @@ Running log of meaningful decisions and their reasoning. Newest entries at the t
 
 ---
 
+## 2026-07-15 — Reconciliation Chunk C2: per-building red-flag threshold (2.9)
+
+**Decisions:**
+
+- **Threshold lives on the cost center** (`cost_centers.tally_threshold_cents`, migration **0015**; magnitude in cents, **NULL = off**). Monitoring is **opt-in per building** — no threshold set means the building is never auto-flagged. Only business cost centers use it. Edited from the entity dashboard (per §5.4) via the existing cost-center PATCH (present-in-payload check so it can be *cleared*, not just changed).
+- **Flag rule** (one shared helper `dashboards.tally_flagged`): a threshold is set AND the building is owed more than it (`tally < -threshold`) **or** is overpaid (`tally > 0`). Reused by both the dashboard and the flag dock so they can never disagree.
+- **Two surfaces** (§5.4 + §7.1): the entity dashboard shows a red banner + a red dot in the buildings list + an inline threshold editor; the **flag dock** gains a "Building balances out of range" section (`GET /api/dock` → `tally_alerts`), each clickable to filter the grid to that building. The dock's Details toggle shows "⚠️ N over range" when there are alerts and no overdue bills.
+- **No new run/compute** — reuses the dashboard running tally (signed sum since reconciliation start), so C2 is purely a threshold + surfacing layer.
+
+**Reasoning:** the smallest, self-contained Chunk C slice; opt-in keeps it noise-free until the operator sets a threshold, and the single shared rule keeps the dashboard and dock consistent. Verified: 182 pytest (flag rule incl. overpaid + no-threshold; summary/detail fields; dock alerts; patch set/clear/omit), migration 0015 applies on a real SQLCipher DB, `tsc` + `vite build` clean. Next: **C3** carry-forward (2.7).
+
+---
+
 ## 2026-07-15 — Architecture audit: course confirmed (full Chunk C + commit to Windows packaging)
 
 **Context:** After a run of validation-driven fixes (CSV/xlsx robustness, central-account visibility) and inserted features (deposit-map, attribution UX), stepped back to audit the plan vs. the end goal (a Windows MSI handed to a non-technical operator). Findings: the side-tracks were *mostly* legitimate — real bugs surfaced by the live-in validation, which is what that period is for — but two real drifts: (1) we're deepening Phase 2 while **1B.2/1B.3 packaging** (the only thing that makes this shippable) sits blocked/untouched; (2) Chunk C's **C3/C4** risked being speculative complexity if the trainer's reimbursements don't actually lag across periods.

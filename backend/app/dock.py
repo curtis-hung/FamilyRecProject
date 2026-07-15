@@ -198,3 +198,27 @@ def entity_groups(s: Session) -> list[EntityGroup]:
         )
     groups.sort(key=lambda g: (-g.red, -g.yellow, g.name))
     return groups
+
+
+@dataclass
+class TallyAlert:
+    cost_center_id: int
+    name: str
+    tally_cents: int  # signed running tally (negative = owed)
+    threshold_cents: int
+
+
+def tally_alerts(s: Session, today: Optional[date] = None) -> list[TallyAlert]:
+    """Business buildings whose running tally is out of its configured expected
+    range (§10 2.9) — a red dock entry. Reuses the dashboard tally and the shared
+    `dashboards.tally_flagged` rule so the dock and the dashboard never disagree."""
+    from app import dashboards
+
+    out: list[TallyAlert] = []
+    for e in dashboards.entity_summaries(s, today):
+        if e.kind == "business" and e.tally_flagged and e.tally_threshold_cents is not None:
+            out.append(
+                TallyAlert(e.cost_center_id, e.name, e.headline_cents, e.tally_threshold_cents)
+            )
+    out.sort(key=lambda a: a.tally_cents)  # most-owed (most negative) first
+    return out

@@ -53,6 +53,11 @@ class CostCenter(Base):
     is_sentinel: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
     notes: Mapped[Optional[str]] = mapped_column(Text)
+    # Per-building red-flag threshold (Chunk C, §10 2.9): the running tally is "out
+    # of expected range" when the building is owed more than this magnitude (cents)
+    # or is overpaid. NULL = no threshold set (opt-in per building). Only business
+    # cost centers use it. Added by migration 0015.
+    tally_threshold_cents: Mapped[Optional[int]] = mapped_column(Integer)
     created_at: Mapped[datetime] = mapped_column(
         DateTime, nullable=False, server_default=func.current_timestamp()
     )

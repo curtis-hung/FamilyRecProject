@@ -763,7 +763,9 @@ function FlagDock({
 }) {
   const countFor = (k: "red" | "yellow" | "green") => (counts ? counts[k] : "–");
   const overdueActive = dock?.overdue_active ?? 0;
-  const hasDetail = (dock?.overdue.length ?? 0) > 0 || (dock?.entity_groups.length ?? 0) > 0;
+  const tallyAlerts = dock?.tally_alerts.length ?? 0;
+  const hasDetail =
+    (dock?.overdue.length ?? 0) > 0 || (dock?.entity_groups.length ?? 0) > 0 || tallyAlerts > 0;
   return (
     <div className="flag-dock-wrap">
       <div className="flag-dock">
@@ -795,12 +797,17 @@ function FlagDock({
         </button>
         <span className="dock-divider" />
         <button
-          className={`dock-toggle${overdueActive > 0 ? " has-overdue" : ""}`}
+          className={`dock-toggle${overdueActive > 0 || tallyAlerts > 0 ? " has-overdue" : ""}`}
           onClick={onToggle}
-          title="Overdue recurring bills and per-entity flag groups"
+          title="Overdue recurring bills, per-entity flag groups, and building tally alerts"
           disabled={!hasDetail}
         >
-          {overdueActive > 0 ? `⚠️ ${overdueActive} overdue` : "Details"} {hasDetail ? (open ? "▴" : "▾") : ""}
+          {overdueActive > 0
+            ? `⚠️ ${overdueActive} overdue`
+            : tallyAlerts > 0
+              ? `⚠️ ${tallyAlerts} over range`
+              : "Details"}{" "}
+          {hasDetail ? (open ? "▴" : "▾") : ""}
         </button>
         {activeEntityName && (
           <button className="dock-entity-chip" onClick={onClearEntity} title="Clear entity filter">
@@ -855,6 +862,26 @@ function FlagDock({
                     <span className="dock-entity-name">{g.name}</span>
                     {g.red > 0 && <span className="dock-mini red">{g.red} red</span>}
                     {g.yellow > 0 && <span className="dock-mini yellow">{g.yellow} yellow</span>}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+          {dock.tally_alerts.length > 0 && (
+            <div className="dock-section">
+              <h4>Building balances out of range</h4>
+              <div className="dock-entity-grid">
+                {dock.tally_alerts.map((a) => (
+                  <button
+                    key={a.cost_center_id}
+                    className="dock-entity"
+                    onClick={() => onPickEntity(a.cost_center_id)}
+                    title={`Filter the grid to ${a.name}`}
+                  >
+                    <span className="dock-entity-name">⚠️ {a.name}</span>
+                    <span className="dock-mini red">
+                      {a.tally_cents > 0 ? "overpaid" : `owes ${formatCents(-a.tally_cents)}`}
+                    </span>
                   </button>
                 ))}
               </div>
