@@ -4,6 +4,19 @@ Running log of meaningful decisions and their reasoning. Newest entries at the t
 
 ---
 
+## 2026-07-15 — Post-setup "People & Buildings" management panel
+
+**Context:** Cost centers (people + buildings) could only be created during the one-time setup wizard — the backend has full CRUD (`POST/PATCH /api/cost-centers`) and `api.createCostCenter` existed, but nothing in the running app called it. The trainer needed to add people/buildings after setup.
+
+**Decisions:**
+
+- **New "People & Buildings" panel** (`CostCentersPanel.tsx`) in the **Set up** nav row (first, before Accounts/Categories/Rules — entities are foundational). Frontend-only; reuses the existing cost-center endpoints. Add a person/building, click-to-rename, and **activate/deactivate**.
+- **Soft-delete only** (no hard delete), matching the backend (there's no DELETE on cost centers) and the architecture's archive-not-delete stance: deactivating keeps past transactions tagged to the entity and just drops it from the pickers. Sentinels are excluded from the panel (they're never listed/editable).
+
+**Reasoning:** The capability already existed end-to-end except for the UI surface; this closes that gap with a small management panel consistent with the Categories panel. Verified: `tsc` + `vite build` clean (no backend change).
+
+---
+
 ## 2026-07-15 — Reconciliation Chunk C2: per-building red-flag threshold (2.9)
 
 **Decisions:**

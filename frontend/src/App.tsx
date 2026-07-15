@@ -11,6 +11,7 @@ import { useEffect, useState } from "react";
 import { PassphraseGate } from "./components/PassphraseGate";
 import { SetupWizard } from "./components/SetupWizard";
 import { CategoriesPanel } from "./components/CategoriesPanel";
+import { CostCentersPanel } from "./components/CostCentersPanel";
 import { AccountsPanel } from "./components/AccountsPanel";
 import { ImportPanel } from "./components/ImportPanel";
 import { HistoricalPanel } from "./components/HistoricalPanel";
@@ -56,6 +57,7 @@ type View =
   | "import"
   | "historical"
   | "accounts"
+  | "entities"
   | "rules"
   | "dashboards"
   | "reconcile"
@@ -72,6 +74,7 @@ const PRIMARY_TABS: { view: View; label: string }[] = [
   { view: "reconcile", label: "Reconcile" },
 ];
 const SETUP_TABS: { view: View; label: string }[] = [
+  { view: "entities", label: "People & Buildings" },
   { view: "accounts", label: "Accounts" },
   { view: "categories", label: "Categories" },
   { view: "rules", label: "Rules" },
@@ -165,6 +168,7 @@ function MainShell() {
         {view === "import" && <ImportPanel />}
         {view === "historical" && <HistoricalPanel />}
         {view === "accounts" && <AccountsPanel />}
+        {view === "entities" && <CostCentersPanel />}
         {view === "categories" && <CategoriesPanel />}
         {view === "dashboards" && <DashboardsPanel active={view === "dashboards"} />}
         {view === "reconcile" && <ReconcilePanel />}
