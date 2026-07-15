@@ -38,7 +38,10 @@ type Phase =
   | { kind: "importing" }
   | { kind: "result"; result: ImportResult };
 
-export function ImportPanel({ account }: { account?: Account } = {}) {
+export function ImportPanel({
+  account,
+  onImported,
+}: { account?: Account; onImported?: () => void } = {}) {
   // When `account` is provided (e.g. the central reimbursement account from the
   // Reconcile tab), the panel is pinned to it: no card dropdown, no fetch.
   const pinned = account ?? null;
@@ -144,6 +147,7 @@ export function ImportPanel({ account }: { account?: Account } = {}) {
       );
       setPhase({ kind: "result", result });
       setHistoryKey((k) => k + 1);
+      onImported?.();
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
       setPhase({ kind: "idle" });

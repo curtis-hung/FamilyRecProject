@@ -640,6 +640,14 @@ export interface DepositMapEntry {
   occurrence_count: number;
   match_count: number; // deposits currently attributed via this rule
 }
+export interface UnmatchedDeposit {
+  id: number;
+  posted_date: string;
+  description_raw: string;
+  merchant: string | null;
+  amount_cents: number;
+  payer_key: string | null; // what assigning this will teach the map
+}
 
 async function getJson<T>(path: string): Promise<T> {
   const res = await fetch(path);
@@ -734,6 +742,8 @@ export const api = {
   }) => sendJson<ReconRunDetail>("POST", "/api/reconciliation/runs", body),
   reconCoverageCheck: (body: { window_start: string; window_end: string; lag_buffer_days?: number }) =>
     sendJson<ReconCoverageCheck>("POST", "/api/reconciliation/coverage-check", body),
+  listUnmatchedDeposits: () =>
+    getJson<UnmatchedDeposit[]>("/api/reconciliation/unmatched-deposits"),
   listDepositMap: () => getJson<DepositMapEntry[]>("/api/deposit-map"),
   patchDepositMap: (id: number, costCenterId: number) =>
     sendJson<DepositMapEntry>("PATCH", `/api/deposit-map/${id}`, { cost_center_id: costCenterId }),

@@ -16,6 +16,7 @@ import {
   type ReconDrillTxn,
   type ReconRunDetail,
   type ReconRunSummary,
+  type UnmatchedDeposit,
 } from "../api";
 import { ImportPanel } from "./ImportPanel";
 
@@ -31,6 +32,10 @@ function isoDaysAgo(days: number): string {
 export function ReconcilePanel() {
   const [central, setCentral] = useState<Account | null | undefined>(undefined); // undefined = loading
   const [error, setError] = useState<string | null>(null);
+  // Bumped after an import or a deposit assignment so the attribution queue and
+  // the learned-rules list both refresh.
+  const [reloadKey, setReloadKey] = useState(0);
+  const bump = () => setReloadKey((k) => k + 1);
 
   useEffect(() => {
     api
@@ -79,16 +84,113 @@ export function ReconcilePanel() {
           Unmatched deposits land on <strong>Needs-Review</strong> for you to attribute by hand.
         </p>
       </div>
-      <ImportPanel account={central} />
-      <DepositAttributionRules />
+      <ImportPanel account={central} onImported={bump} />
+      <AttributeDeposits reloadKey={reloadKey} onChanged={bump} />
+      <DepositAttributionRules reloadKey={reloadKey} />
       <ReconciliationRuns />
+    </div>
+  );
+}
+
+// ─── Attribute deposits to buildings (Chunk C) ──────────────────────────────────
+//
+// The reimbursement statement's deposits that we couldn't match to a building
+// land on Needs-Review. Rather than send the operator hunting in the workspace
+// grid, surface them right here with an inline "assign to building" — which runs
+// the normal transaction override, so it also teaches the payer→building map and
+// back-fills siblings.
+
+function AttributeDeposits({
+  reloadKey,
+  onChanged,
+}: {
+  reloadKey: number;
+  onChanged: () => void;
+}) {
+  const [deposits, setDeposits] = useState<UnmatchedDeposit[] | null>(null);
+  const [buildings, setBuildings] = useState<CostCenter[]>([]);
+  const [busy, setBusy] = useState<number | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  function load() {
+    api.listUnmatchedDeposits().then(setDeposits).catch((e: Error) => setError(e.message));
+  }
+  useEffect(load, [reloadKey]);
+  useEffect(() => {
+    api
+      .listCostCenters({ only_active: true })
+      .then((ccs) => setBuildings(ccs.filter((c) => c.kind === "business" && !c.is_sentinel)))
+      .catch(() => setBuildings([]));
+  }, []);
+
+  async function assign(id: number, costCenterId: number) {
+    setBusy(id);
+    setError(null);
+    try {
+      await api.overrideTransaction(id, { cost_center_id: costCenterId });
+      onChanged(); // reloads this queue (assigned + siblings drop off) and the rules list
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  if (deposits === null) return null;
+
+  return (
+    <div className="panel">
+      <h2>Deposits to attribute</h2>
+      <p className="panel-help">
+        Reimbursement deposits we couldn't match to a building. Assign each to the building it
+        reimburses — we'll remember the payer, so future deposits from them attribute automatically
+        and any siblings on this list update too.
+      </p>
+      {error && <div className="panel-error">{error}</div>}
+      {deposits.length === 0 ? (
+        <p className="muted">Nothing to attribute — every reimbursement deposit is assigned. 🎉</p>
+      ) : (
+        <table className="ctable">
+          <thead>
+            <tr>
+              <th>Date</th>
+              <th>Description</th>
+              <th className="num">Amount</th>
+              <th>Assign to building</th>
+            </tr>
+          </thead>
+          <tbody>
+            {deposits.map((d) => (
+              <tr key={d.id}>
+                <td>{d.posted_date}</td>
+                <td>{d.merchant ?? d.description_raw}</td>
+                <td className="num pos">{formatCents(d.amount_cents)}</td>
+                <td>
+                  <select
+                    defaultValue=""
+                    disabled={busy === d.id}
+                    onChange={(e) => e.target.value && assign(d.id, Number(e.target.value))}
+                  >
+                    <option value="">{busy === d.id ? "Assigning…" : "Choose a building…"}</option>
+                    {buildings.map((b) => (
+                      <option key={b.id} value={b.id}>
+                        {b.name}
+                      </option>
+                    ))}
+                  </select>
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
     </div>
   );
 }
 
 // ─── Learned deposit → building rules (Chunk C) ─────────────────────────────────
 
-function DepositAttributionRules() {
+function DepositAttributionRules({ reloadKey }: { reloadKey: number }) {
   const [entries, setEntries] = useState<DepositMapEntry[] | null>(null);
   const [buildings, setBuildings] = useState<CostCenter[]>([]);
   const [error, setError] = useState<string | null>(null);
@@ -96,8 +198,8 @@ function DepositAttributionRules() {
   function load() {
     api.listDepositMap().then(setEntries).catch((e: Error) => setError(e.message));
   }
+  useEffect(load, [reloadKey]);
   useEffect(() => {
-    load();
     api
       .listCostCenters({ only_active: true })
       .then((ccs) => setBuildings(ccs.filter((c) => c.kind === "business" && !c.is_sentinel)))

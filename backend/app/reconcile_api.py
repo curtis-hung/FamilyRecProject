@@ -110,6 +110,23 @@ def _coverage_message(gaps: list[reconcile.CoverageGap]) -> str:
     )
 
 
+class UnmatchedDepositOut(BaseModel):
+    id: int
+    posted_date: date
+    description_raw: str
+    merchant: Optional[str] = None
+    amount_cents: int
+    payer_key: Optional[str] = None
+
+
+@router.get("/unmatched-deposits", response_model=list[UnmatchedDepositOut])
+def unmatched_deposits(s: Session = Depends(get_session)) -> list[UnmatchedDepositOut]:
+    """Central deposits still waiting on a building — the Reconcile-tab queue.
+    Assigning one (via the normal transaction override) attributes it and teaches
+    the payer → building map, so its siblings back-fill."""
+    return [UnmatchedDepositOut(**vars(d)) for d in reconcile.unmatched_deposits(s)]
+
+
 @router.post("/coverage-check", response_model=CoverageCheckOut)
 def coverage_check(body: RunCreate, s: Session = Depends(get_session)) -> CoverageCheckOut:
     """Which active accounts lack imported statements covering the window + lag —

@@ -171,6 +171,54 @@ def coverage_gaps(
     return gaps
 
 
+# ─── Deposits awaiting a building (Reconcile-tab attribution queue) ─────────────
+
+
+@dataclass
+class UnmatchedDeposit:
+    id: int
+    posted_date: date
+    description_raw: str
+    merchant: Optional[str]
+    amount_cents: int
+    payer_key: Optional[str]  # what the learned map would remember; None if not learnable
+
+
+def unmatched_deposits(s: Session) -> list[UnmatchedDeposit]:
+    """Central reimbursement deposits not yet attributed to a building (still on a
+    sentinel cost center) — the queue the operator clears from the Reconcile tab.
+    Non-deposit central rows and already-attributed deposits are excluded."""
+    central = s.query(Account).filter_by(kind="central").first()
+    if central is None:
+        return []
+    sentinel_ids = [c.id for c in s.query(CostCenter).filter_by(is_sentinel=True).all()]
+    if not sentinel_ids:
+        return []
+    from app.ingest.central import deposit_key
+
+    txns = (
+        s.query(Transaction)
+        .filter(
+            Transaction.account_id == central.id,
+            Transaction.amount_cents > 0,
+            Transaction.cost_center_id.in_(sentinel_ids),
+        )
+        .order_by(Transaction.posted_date.desc(), Transaction.id.desc())
+        .all()
+    )
+    return [
+        UnmatchedDeposit(
+            id=t.id,
+            posted_date=t.posted_date,
+            description_raw=t.description_raw,
+            merchant=t.merchant,
+            amount_cents=t.amount_cents,
+            payer_key=deposit_key(t.description_raw),
+        )
+        for t in txns
+    ]
+
+
 def compute_and_persist_run(
     s: Session,
     window_start: date,

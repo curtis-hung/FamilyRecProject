@@ -216,3 +216,15 @@ def test_create_run_blocks_on_missing_coverage_then_runs_when_ignored(session):
         RunCreate(window_start=WIN_START, window_end=WIN_END, ignore_coverage=True), session
     )
     assert detail.total_outstanding_cents == 50000
+
+
+def test_unmatched_deposits_lists_only_central_deposits_on_a_sentinel(session):
+    needs = _cc(session, "needs-review")
+    maple = _cc(session, "maple-court")
+    _txn(session, needs, 50000, account_kind="central")  # unmatched deposit → listed
+    _txn(session, maple, 30000, account_kind="central")  # already attributed → excluded
+    _txn(session, needs, -2000, account_kind="central")  # a debit, not a deposit → excluded
+    _txn(session, needs, 40000, account_kind="credit_card")  # a card row, not central → excluded
+
+    out = reconcile.unmatched_deposits(session)
+    assert len(out) == 1 and out[0].amount_cents == 50000
