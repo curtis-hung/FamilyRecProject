@@ -524,11 +524,21 @@ class ReconciliationRun(Base):
 
 
 class ReconciliationEntityResult(Base):
-    """Per-building result for a run (docs/architecture.md §10 2.5).
+    """Per-building result for a run (docs/architecture.md §10 2.5 + 2.7).
 
-    ``charges_cents`` / ``reimbursements_cents`` are positive magnitudes;
-    ``outstanding_cents = charges - reimbursements`` (positive = still owed to the
-    family, negative = overpaid, zero = settled)."""
+    ``charges_cents`` / ``reimbursements_cents`` are positive magnitudes.
+    ``outstanding_cents = charges - reimbursements`` is the **period delta** for
+    this window alone (positive = the window added to what's owed).
+
+    Carry-forward (slice 2.7): ``opening_cents`` is the balance rolled in from the
+    previous run, ``writeoff_cents`` is what the operator explicitly forgave this
+    run, and
+
+        closing_cents = opening_cents + outstanding_cents - writeoff_cents
+
+    is the **running balance** that rolls forward to the next run (positive = still
+    owed to the family, negative = overpaid, zero = settled). ``status`` reflects
+    ``closing_cents``."""
 
     __tablename__ = "reconciliation_entity_results"
 
@@ -539,15 +549,43 @@ class ReconciliationEntityResult(Base):
     cost_center_id: Mapped[int] = mapped_column(
         Integer, ForeignKey("cost_centers.id"), nullable=False
     )
+    opening_cents: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     charges_cents: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     reimbursements_cents: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     outstanding_cents: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    writeoff_cents: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    closing_cents: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     charge_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     reimbursement_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     status: Mapped[str] = mapped_column(String, nullable=False, default="settled")
 
     __table_args__ = (
         UniqueConstraint("reconciliation_run_id", "cost_center_id", name="uq_recon_entity"),
+    )
+
+
+class ReconciliationWriteoff(Base):
+    """An explicit operator decision to forgive part of a building's outstanding
+    balance in a given run (docs/architecture.md §10 2.7).
+
+    A write-off reduces that run's ``closing_cents`` so the amount stops rolling
+    forward. It lives in its own table (not recomputed with the results) so it
+    survives re-runs; deleting the run removes its write-offs. ``amount_cents`` is
+    positive (money owed to the family that we're no longer expecting)."""
+
+    __tablename__ = "reconciliation_writeoffs"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    reconciliation_run_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("reconciliation_runs.id"), nullable=False, index=True
+    )
+    cost_center_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("cost_centers.id"), nullable=False
+    )
+    amount_cents: Mapped[int] = mapped_column(Integer, nullable=False)
+    reason: Mapped[Optional[str]] = mapped_column(String)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime, nullable=False, server_default=func.current_timestamp()
     )
 
 

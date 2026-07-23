@@ -4,6 +4,55 @@ Running log of meaningful decisions and their reasoning. Newest entries at the t
 
 ---
 
+## 2026-07-21 — Fix: location parser dropped locations (geography rules never fired)
+
+**Context:** Trainer's real card ("Rec Test 1 8852") had charges like `BAYOU ROOFING LLC Hobbs NM Hobbs NM` with correctly-configured City/State geography rules that never auto-tagged. Root-caused to two compounding bugs in `app/ingest/location.py`, both of which left `transactions.location_city/location_state` **NULL**, so the geography cascade layer had nothing to match.
+
+**Bugs found:**
+1. **The merchant-strip was destructive.** `parse_location(description_raw, merchant)` strips a leading merchant prefix so an all-caps merchant doesn't bleed into an all-caps city run. But `best_effort_merchant` (an un-refined slice-1A.3 helper) returns the **entire primary description column** verbatim, so for a single-column statement the "merchant" *was* the whole string — stripping it erased the location and returned `(None, None)`. This only worked for Bank of America because its Payee/Address live in separate columns, so the merchant really was a short prefix (which is why tests/DoD passed but a real single-column card failed).
+2. **Mixed-case cities didn't parse.** The space-form regex only accepted an ALL-CAPS city (`[A-Z][A-Z.'\-]+`), so `Hobbs` / `Shreveport` (Title-case, as many exports emit) matched nothing.
+
+**Fix (parser only — no schema/API/frontend change):**
+- **Non-destructive merchant strip:** *prefer* the merchant-stripped parse, but only use it when it still yields a location; otherwise parse the full description. So a whole-string merchant guess no longer erases anything, while BofA's clean-prefix case still gets the precise city.
+- **Title-case city support:** added a Title-case trailing-city form tried after the ALL-CAPS form. A Title-case word must contain a lowercase letter, so the city run **stops at the all-caps→Title-case boundary** — `BAYOU ROOFING LLC Hobbs NM` yields `Hobbs`, not the merchant. Preserves the "over-capture, never mis-attribute" philosophy (a spurious city just won't match a real rule).
+- `best_effort_merchant` was deliberately **left unchanged** (it feeds the grid's merchant column and the learned-vendor-map keys — changing it is broad/risky); the parser fix neutralizes its over-return locally.
+
+**Applying to existing data:** already-imported rows have NULL location, and `_recategorize_one` back-fills location when both fields are NULL — so **"Re-run rules"** re-parses them with the new parser and the geography rules then tag them (verified end-to-end). New imports tag at ingest.
+
+**Verified:** 197 pytest (added 3 parser unit tests for Title-case + non-destructive strip, 1 geography ingest test for a single-column mixed-case row; all prior location/geography tests unchanged), plus an end-to-end sim of "Re-run rules" turning a NULL-location `BAYOU ROOFING LLC Hobbs NM` row into a `Hobbs → Bayou Building` geography tag.
+
+---
+
+## 2026-07-18 — Reconciliation Chunk C3: carry-forward of outstanding balances + write-offs (2.7)
+
+**Context:** Runs were standalone snapshots — each window computed `outstanding = charges − reimbursements` in isolation. The trainer's real reimbursements lag across months, so an unpaid balance must roll forward into the next run rather than disappear, and a genuinely uncollectible balance must be dismissible. Architecture §10 slice 2.7: "outstanding balances roll forward to the next run unless explicitly written off."
+
+**Decisions:**
+
+- **Statement-ledger model per building/run** (migration **0016**): `reconciliation_entity_results` gains `opening_cents` (carried in), `writeoff_cents` (forgiven this run), and `closing_cents` = `opening + outstanding − writeoff`. `outstanding_cents` **keeps its old meaning** (period delta = charges − reimbursements) so every prior test/behaviour is unchanged; carry-forward layers on top. `closing_cents` is the running balance that rolls forward and now drives `status` (settled/outstanding/overpaid) and the report/runs-list headline.
+
+- **Chain by window chronology, overlap-safe.** A run's predecessor is the run with the greatest `window_end` **strictly before** this run's `window_start`. Sequential (e.g. monthly) periods chain cleanly; overlapping windows (the default "last 90 days") get no predecessor, so a balance is never counted twice. No new "period" concept or non-overlap constraint was imposed — the operator keeps running arbitrary windows; only contiguous ones carry.
+
+- **Store + cascade-recompute** (`reconcile.recompute_all`), not recompute-on-read. Opening/closing are persisted (auditable ledger), and any mutation — new run, idempotent re-run, add/undo write-off, delete run — recomputes **all** runs in window order via a left-fold. Runs and buildings are few, so this is cheap and guarantees no stale opening balances downstream. Rejected recompute-on-read because a reconciliation should be a saved artifact, not silently redefined by later edits.
+
+- **Idle buildings with a carried balance now appear.** The old "skip idle building" rule would have silently dropped a forgotten balance; a building is now included if it has activity **or** a non-zero opening **or** a write-off.
+
+- **Write-offs are their own table** (`reconciliation_writeoffs`: run, building, positive `amount_cents`, optional reason), not recomputed with the results — so an idempotent re-run of a window preserves the operator's decisions. Deleting a run cascades its write-offs. Endpoints: `POST /api/reconciliation/runs/{id}/writeoffs` (returns the updated report) and `DELETE /api/reconciliation/writeoffs/{id}` (undo → balance rolls forward again). The UI's one-click "Write off" forgives the full current balance (settles to 0) with an optional reason; partial amounts are allowed by the API.
+
+**Reasoning:** This is the standard accounts-receivable statement model (opening → activity → write-off → closing), which matches how a family office actually tracks what each building still owes. Backward-compatible by construction (kept `outstanding_cents` semantics). Verified: **193 pytest** (10 new: carry-forward, idle-with-balance, cascade-on-edit, full/partial write-off, undo, delete-reopens-downstream, overlap-no-double-carry, write-off validation, endpoint round-trip), migration chain applied to head **0016** on a scratch DB (new columns + table present), `tsc` + `vite build` clean.
+
+---
+
+## 2026-07-18 — Reconcile tab's import history scoped to that tab's uploads
+
+**Context:** `ImportHistory` listed *every* upload in both the Import tab and the Reconcile tab, so credit-card statements bled into the reimbursement-account view.
+
+**Decision:** `ImportHistory` gained an optional `accountId`; when set it filters to that account's uploads and drops the redundant "Account" column. `ImportPanel` passes `pinned?.id`, so the Reconcile tab (pinned to the central account) shows only statements uploaded there, while the unpinned Import tab is unchanged (shows all). Pure client-side filter on the existing `account_id` each row already carries — no backend change.
+
+**Reasoning:** "Files uploaded in the Reconcile tab" ≡ "files on the central account," because that uploader can only ever write to the central account. Verified: `tsc` + `vite build` clean.
+
+---
+
 ## 2026-07-15 — Protect central account from "Re-run rules"; surface delete for statement uploads
 
 **Context:** Two central-account gaps found while explaining how the bank statement gets categorized: (1) "Re-run rules" would wipe auto-attributed central deposits back to sentinels, and (2) there was no UI to delete a bank-statement upload.

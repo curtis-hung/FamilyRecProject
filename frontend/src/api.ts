@@ -602,16 +602,26 @@ function notifyIfLocked(res: Response): void {
   if (res.status === 423) window.dispatchEvent(new Event("recon:db-locked"));
 }
 
-// Reconciliation runs (Phase 2, §10 chunk B).
+// Reconciliation runs (Phase 2, §10 chunk B + carry-forward 2.7).
+export interface ReconWriteoff {
+  id: number;
+  amount_cents: number;
+  reason: string | null;
+  created_at: string;
+}
 export interface ReconEntityResult {
   cost_center_id: number;
   name: string;
+  opening_cents: number; // carried in from the previous run
   charges_cents: number;
   reimbursements_cents: number;
-  outstanding_cents: number; // charges − reimbursements (positive = owed to family)
+  outstanding_cents: number; // period delta = charges − reimbursements (this window)
+  writeoff_cents: number; // forgiven this run
+  closing_cents: number; // opening + outstanding − writeoff (rolls forward)
   charge_count: number;
   reimbursement_count: number;
   status: "settled" | "outstanding" | "overpaid" | string;
+  writeoffs: ReconWriteoff[];
 }
 export interface ReconRunSummary {
   id: number;
@@ -620,7 +630,8 @@ export interface ReconRunSummary {
   lag_buffer_days: number;
   status: string;
   created_at: string;
-  total_outstanding_cents: number;
+  total_outstanding_cents: number; // sum of period deltas
+  total_closing_cents: number; // running total owed as of this run
   entity_count: number;
 }
 export interface ReconRunDetail extends ReconRunSummary {
@@ -775,6 +786,22 @@ export const api = {
     getJson<ReconDrillTxn[]>(
       `/api/reconciliation/runs/${runId}/entities/${costCenterId}/transactions`,
     ),
+  // Carry-forward write-offs (§10 slice 2.7): forgive part of a building's
+  // outstanding balance so it stops rolling forward. Returns the updated report.
+  addReconWriteoff: (
+    runId: number,
+    body: { cost_center_id: number; amount_cents: number; reason?: string | null },
+  ) => sendJson<ReconRunDetail>("POST", `/api/reconciliation/runs/${runId}/writeoffs`, body),
+  deleteReconWriteoff: async (id: number) => {
+    const res = await fetch(`/api/reconciliation/writeoffs/${id}`, { method: "DELETE" });
+    if (res.status === 204) return;
+    notifyIfLocked(res);
+    const detail = await res
+      .json()
+      .then((j: { detail?: string }) => j.detail ?? res.statusText)
+      .catch(() => res.statusText);
+    throw new Error(detail);
+  },
   deleteReconRun: async (id: number) => {
     const res = await fetch(`/api/reconciliation/runs/${id}`, { method: "DELETE" });
     if (res.status === 204) return;

@@ -30,21 +30,34 @@ from app.models import (
     CostCenter,
     ReconciliationEntityResult,
     ReconciliationRun,
+    ReconciliationWriteoff,
     SourceFile,
     Transaction,
 )
 
 
 @dataclass
+class WriteoffInfo:
+    id: int
+    amount_cents: int  # positive = amount owed to the family that was forgiven
+    reason: Optional[str]
+    created_at: datetime
+
+
+@dataclass
 class EntityResult:
     cost_center_id: int
     name: str
+    opening_cents: int  # carried in from the previous run
     charges_cents: int
     reimbursements_cents: int
-    outstanding_cents: int  # charges − reimbursements (positive = owed to family)
+    outstanding_cents: int  # period delta = charges − reimbursements (this window)
+    writeoff_cents: int  # forgiven this run
+    closing_cents: int  # opening + outstanding − writeoff (rolls forward)
     charge_count: int
     reimbursement_count: int
-    status: str  # 'settled' | 'outstanding' | 'overpaid'
+    status: str  # 'settled' | 'outstanding' | 'overpaid' — from closing_cents
+    writeoffs: list[WriteoffInfo] = field(default_factory=list)
 
 
 @dataclass
@@ -55,7 +68,8 @@ class RunSummary:
     lag_buffer_days: int
     status: str
     created_at: datetime
-    total_outstanding_cents: int
+    total_outstanding_cents: int  # sum of period deltas
+    total_closing_cents: int  # sum of running balances (what's owed as of this run)
     entity_count: int
 
 
@@ -68,6 +82,7 @@ class RunDetail:
     status: str
     created_at: datetime
     total_outstanding_cents: int
+    total_closing_cents: int
     entities: list[EntityResult] = field(default_factory=list)
 
 
@@ -227,12 +242,13 @@ def compute_and_persist_run(
     lag_buffer_days: int = 0,
     now: Optional[datetime] = None,
 ) -> ReconciliationRun:
-    """Compute the run over the window and persist it + its per-entity results.
-    Buildings with no activity in the window are skipped.
+    """Create (or refresh) the run for ``[window_start, window_end]`` and rebuild
+    the whole run chain so carry-forward stays consistent.
 
-    **Idempotent per window:** re-running an identical ``[window_start,
-    window_end]`` updates that run in place (its results are recomputed) instead
-    of stacking a duplicate — the operator hits "Run reconciliation" repeatedly."""
+    **Idempotent per window:** re-running an identical window updates that run in
+    place instead of stacking a duplicate. Because a run's opening balance depends
+    on earlier runs (and a new/edited run changes every *later* run's opening),
+    every save recomputes all runs in window order via :func:`recompute_all`."""
     if window_end < window_start:
         raise ValueError("window_end is before window_start")
 
@@ -253,23 +269,35 @@ def compute_and_persist_run(
             completed_at=now or datetime.now(),
         )
         s.add(run)
-        s.flush()  # need run.id for the result rows
+        s.flush()  # need run.id before recompute inserts result rows
     else:
-        # Refresh an existing run for this window: drop its old results, recompute.
-        s.query(ReconciliationEntityResult).filter_by(
-            reconciliation_run_id=run.id
-        ).delete(synchronize_session=False)
         run.lag_buffer_days = lag_buffer_days
         run.status = "completed"
         run.completed_at = now or datetime.now()
         s.flush()
 
-    buildings = _buildings(s)
-    building_ids = [b.id for b in buildings]
+    recompute_all(s)
+    return run
+
+
+def _compute_run_results(
+    s: Session, run: ReconciliationRun, opening: dict[int, int]
+) -> dict[int, int]:
+    """Rebuild one run's per-building results given its ``opening`` balances
+    (carried in from the predecessor), and return this run's **closing** balances
+    (nonzero only) to feed the next run.
+
+    A building appears if it has activity this window, a carried-in balance, or a
+    write-off — so a forgotten balance never silently vanishes when a building is
+    idle for a period."""
+    s.query(ReconciliationEntityResult).filter_by(reconciliation_run_id=run.id).delete(
+        synchronize_session=False
+    )
+
+    building_ids = [b.id for b in _buildings(s)]
 
     # One grouped pass decomposes each building's window transactions into charges
-    # (money-out magnitude) and reimbursements (money-in), with counts, instead of
-    # a query per building. Zero-amount rows count toward neither (they can't).
+    # (money-out magnitude) and reimbursements (money-in), with counts.
     agg: dict[int, tuple[int, int, int, int]] = {}
     if building_ids:
         agg = {
@@ -283,32 +311,133 @@ def compute_and_persist_run(
             )
             .filter(
                 Transaction.cost_center_id.in_(building_ids),
-                Transaction.posted_date >= window_start,
-                Transaction.posted_date <= window_end,
+                Transaction.posted_date >= run.window_start,
+                Transaction.posted_date <= run.window_end,
             )
             .group_by(Transaction.cost_center_id)
             .all()
         }
 
-    for b in buildings:
-        charges, reimbursements, charge_count, reimbursement_count = agg.get(b.id, (0, 0, 0, 0))
-        if charge_count == 0 and reimbursement_count == 0:
-            continue  # idle building this window
-        outstanding = charges - reimbursements
+    # Write-offs recorded against this run, summed per building (operator actions).
+    writeoffs = {
+        cc_id: int(total or 0)
+        for cc_id, total in s.query(
+            ReconciliationWriteoff.cost_center_id,
+            func.sum(ReconciliationWriteoff.amount_cents),
+        )
+        .filter(ReconciliationWriteoff.reconciliation_run_id == run.id)
+        .group_by(ReconciliationWriteoff.cost_center_id)
+        .all()
+    }
+
+    # Consider active buildings plus any with a carried balance or a write-off
+    # (a deactivated building can still owe from before).
+    cc_ids = set(building_ids) | {cc for cc, v in opening.items() if v} | set(writeoffs)
+
+    closings: dict[int, int] = {}
+    for cc_id in cc_ids:
+        charges, reimbursements, charge_count, reimbursement_count = agg.get(cc_id, (0, 0, 0, 0))
+        op = int(opening.get(cc_id, 0))
+        wo = writeoffs.get(cc_id, 0)
+        period = charges - reimbursements
+        closing = op + period - wo
+        if charge_count == 0 and reimbursement_count == 0 and op == 0 and wo == 0:
+            continue  # nothing to show for this building this run
         s.add(
             ReconciliationEntityResult(
                 reconciliation_run_id=run.id,
-                cost_center_id=b.id,
+                cost_center_id=cc_id,
+                opening_cents=op,
                 charges_cents=charges,
                 reimbursements_cents=reimbursements,
-                outstanding_cents=outstanding,
+                outstanding_cents=period,
+                writeoff_cents=wo,
+                closing_cents=closing,
                 charge_count=charge_count,
                 reimbursement_count=reimbursement_count,
-                status=_status(outstanding),
+                status=_status(closing),
             )
         )
+        if closing != 0:
+            closings[cc_id] = closing
     s.flush()
-    return run
+    return closings
+
+
+def recompute_all(s: Session) -> None:
+    """Recompute every run's results in window order, folding each building's
+    closing balance forward into the next run's opening.
+
+    A run's predecessor is the already-processed run with the greatest
+    ``window_end`` strictly *before* this run's ``window_start`` — so sequential
+    (e.g. monthly) periods chain cleanly while overlapping windows don't carry a
+    balance twice. Cheap: runs and buildings are few."""
+    runs = (
+        s.query(ReconciliationRun)
+        .order_by(
+            ReconciliationRun.window_start,
+            ReconciliationRun.window_end,
+            ReconciliationRun.id,
+        )
+        .all()
+    )
+    processed: list[tuple[date, dict[int, int]]] = []
+    for run in runs:
+        opening: dict[int, int] = {}
+        best_end: Optional[date] = None
+        for we, closings in processed:
+            if we < run.window_start and (best_end is None or we > best_end):
+                best_end, opening = we, closings
+        result_closings = _compute_run_results(s, run, opening)
+        processed.append((run.window_end, result_closings))
+    s.flush()
+
+
+# ─── Write-offs (§10 slice 2.7) ────────────────────────────────────────────────
+
+
+def add_writeoff(
+    s: Session,
+    run_id: int,
+    cost_center_id: int,
+    amount_cents: int,
+    reason: Optional[str] = None,
+    *,
+    now: Optional[datetime] = None,
+) -> Optional[ReconciliationWriteoff]:
+    """Forgive part of a building's balance in a run so it stops rolling forward.
+    Returns ``None`` if the run doesn't exist; raises ``ValueError`` on a bad
+    target/amount. Triggers a full recompute so later runs re-open correctly."""
+    run = s.get(ReconciliationRun, run_id)
+    if run is None:
+        return None
+    cc = s.get(CostCenter, cost_center_id)
+    if cc is None or cc.is_sentinel or cc.kind != "business":
+        raise ValueError("write-offs apply to a building (a non-sentinel business cost center)")
+    if amount_cents == 0:
+        raise ValueError("write-off amount must be non-zero")
+    wo = ReconciliationWriteoff(
+        reconciliation_run_id=run_id,
+        cost_center_id=cost_center_id,
+        amount_cents=amount_cents,
+        reason=(reason or None),
+        created_at=now or datetime.now(),
+    )
+    s.add(wo)
+    s.flush()
+    recompute_all(s)
+    return wo
+
+
+def remove_writeoff(s: Session, writeoff_id: int) -> bool:
+    """Undo a write-off; the forgiven balance rolls forward again."""
+    wo = s.get(ReconciliationWriteoff, writeoff_id)
+    if wo is None:
+        return False
+    s.delete(wo)
+    s.flush()
+    recompute_all(s)
+    return True
 
 
 def load_run_detail(s: Session, run_id: int) -> Optional[RunDetail]:
@@ -321,20 +450,37 @@ def load_run_detail(s: Session, run_id: int) -> Optional[RunDetail]:
         .filter_by(reconciliation_run_id=run_id)
         .all()
     )
+    # Write-offs for this run, grouped per building (shown + undoable in the UI).
+    wo_by_cc: dict[int, list[WriteoffInfo]] = {}
+    for w in (
+        s.query(ReconciliationWriteoff)
+        .filter_by(reconciliation_run_id=run_id)
+        .order_by(ReconciliationWriteoff.created_at, ReconciliationWriteoff.id)
+        .all()
+    ):
+        wo_by_cc.setdefault(w.cost_center_id, []).append(
+            WriteoffInfo(
+                id=w.id, amount_cents=w.amount_cents, reason=w.reason, created_at=w.created_at
+            )
+        )
     entities = [
         EntityResult(
             cost_center_id=r.cost_center_id,
             name=names.get(r.cost_center_id, "?"),
+            opening_cents=r.opening_cents,
             charges_cents=r.charges_cents,
             reimbursements_cents=r.reimbursements_cents,
             outstanding_cents=r.outstanding_cents,
+            writeoff_cents=r.writeoff_cents,
+            closing_cents=r.closing_cents,
             charge_count=r.charge_count,
             reimbursement_count=r.reimbursement_count,
             status=r.status,
+            writeoffs=wo_by_cc.get(r.cost_center_id, []),
         )
         for r in results
     ]
-    entities.sort(key=lambda e: (-e.outstanding_cents, e.name))  # most-owed first
+    entities.sort(key=lambda e: (-e.closing_cents, e.name))  # most-owed first
     return RunDetail(
         id=run.id,
         window_start=run.window_start,
@@ -343,27 +489,25 @@ def load_run_detail(s: Session, run_id: int) -> Optional[RunDetail]:
         status=run.status,
         created_at=run.created_at,
         total_outstanding_cents=sum(e.outstanding_cents for e in entities),
+        total_closing_cents=sum(e.closing_cents for e in entities),
         entities=entities,
     )
 
 
 def list_runs(s: Session) -> list[RunSummary]:
-    totals = dict(
-        s.query(
+    # One grouped pass gives each run its period total, running (closing) total,
+    # and building count.
+    agg = {
+        rid: (int(out or 0), int(clo or 0), int(n or 0))
+        for rid, out, clo, n in s.query(
             ReconciliationEntityResult.reconciliation_run_id,
             func.sum(ReconciliationEntityResult.outstanding_cents),
-        )
-        .group_by(ReconciliationEntityResult.reconciliation_run_id)
-        .all()
-    )
-    counts = dict(
-        s.query(
-            ReconciliationEntityResult.reconciliation_run_id,
+            func.sum(ReconciliationEntityResult.closing_cents),
             func.count(ReconciliationEntityResult.id),
         )
         .group_by(ReconciliationEntityResult.reconciliation_run_id)
         .all()
-    )
+    }
     runs = (
         s.query(ReconciliationRun)
         .order_by(ReconciliationRun.created_at.desc(), ReconciliationRun.id.desc())
@@ -377,8 +521,9 @@ def list_runs(s: Session) -> list[RunSummary]:
             lag_buffer_days=r.lag_buffer_days,
             status=r.status,
             created_at=r.created_at,
-            total_outstanding_cents=int(totals.get(r.id, 0) or 0),
-            entity_count=int(counts.get(r.id, 0) or 0),
+            total_outstanding_cents=agg.get(r.id, (0, 0, 0))[0],
+            total_closing_cents=agg.get(r.id, (0, 0, 0))[1],
+            entity_count=agg.get(r.id, (0, 0, 0))[2],
         )
         for r in runs
     ]
@@ -426,6 +571,10 @@ def delete_run(s: Session, run_id: int) -> bool:
     s.query(ReconciliationEntityResult).filter_by(reconciliation_run_id=run_id).delete(
         synchronize_session=False
     )
+    s.query(ReconciliationWriteoff).filter_by(reconciliation_run_id=run_id).delete(
+        synchronize_session=False
+    )
     s.delete(run)
     s.flush()
+    recompute_all(s)  # later runs re-open now that this one's gone
     return True

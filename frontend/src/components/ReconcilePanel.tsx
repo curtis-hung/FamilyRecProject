@@ -292,10 +292,10 @@ function DepositAttributionRules({ reloadKey }: { reloadKey: number }) {
 
 // ─── Reconciliation runs + report (chunk B) ────────────────────────────────────
 
-function statusLabel(e: { status: string; outstanding_cents: number }): string {
+function statusLabel(e: { status: string; closing_cents: number }): string {
   if (e.status === "settled") return "settled";
-  if (e.status === "overpaid") return `overpaid ${formatCents(-e.outstanding_cents)}`;
-  return `${formatCents(e.outstanding_cents)} owed`;
+  if (e.status === "overpaid") return `overpaid ${formatCents(-e.closing_cents)}`;
+  return `${formatCents(e.closing_cents)} owed`;
 }
 
 function ReconciliationRuns() {
@@ -366,8 +366,11 @@ function ReconciliationRuns() {
       <h2>Reconciliation runs</h2>
       <p className="panel-help">
         Pick a window and reconcile: for each building, we total the charges you've imported against
-        the reimbursements deposited, and show what's still <strong>outstanding</strong> (owed to the
-        family). Runs are saved so you can revisit them.
+        the reimbursements deposited. Any balance left <strong>rolls forward</strong> into the next
+        run's <strong>opening</strong> — so run consecutive periods (e.g. month by month) and each
+        building's <strong>balance</strong> is the running total still owed. If a balance won't be
+        collected, <strong>write it off</strong> so it stops carrying forward. Runs are saved so you
+        can revisit them.
       </p>
 
       {error && <div className="panel-error">{error}</div>}
@@ -422,7 +425,7 @@ function ReconciliationRuns() {
             <tr>
               <th>Window</th>
               <th className="num">Buildings</th>
-              <th className="num">Outstanding</th>
+              <th className="num">Balance</th>
               <th></th>
             </tr>
           </thead>
@@ -433,7 +436,7 @@ function ReconciliationRuns() {
                   {r.window_start} → {r.window_end}
                 </td>
                 <td className="num">{r.entity_count}</td>
-                <td className="num">{formatCents(r.total_outstanding_cents)}</td>
+                <td className="num">{formatCents(r.total_closing_cents)}</td>
                 <td className="actions">
                   <button className="ghost" onClick={() => view(r.id)}>
                     View
@@ -448,38 +451,61 @@ function ReconciliationRuns() {
         </table>
       )}
 
-      {detail && <RunReport detail={detail} />}
+      {detail && (
+        <RunReport
+          detail={detail}
+          onUpdated={(d) => {
+            setDetail(d);
+            loadRuns(); // the running totals in the runs list change too
+          }}
+          onError={setError}
+        />
+      )}
     </div>
   );
 }
 
-function RunReport({ detail }: { detail: ReconRunDetail }) {
+function RunReport({
+  detail,
+  onUpdated,
+  onError,
+}: {
+  detail: ReconRunDetail;
+  onUpdated: (d: ReconRunDetail) => void;
+  onError: (msg: string) => void;
+}) {
   return (
     <div className="recon-report">
       <h3>
         {detail.window_start} → {detail.window_end}
-        <span className="muted">
-          {" "}
-          · total outstanding {formatCents(detail.total_outstanding_cents)}
-        </span>
+        <span className="muted"> · balance {formatCents(detail.total_closing_cents)}</span>
       </h3>
       {detail.entities.length === 0 ? (
-        <p className="muted">No building activity in this window.</p>
+        <p className="muted">No building activity or carried balance in this window.</p>
       ) : (
-        <table className="ctable">
+        <table className="ctable recon-report-table">
           <thead>
             <tr>
               <th></th>
               <th>Building</th>
+              <th className="num">Opening</th>
               <th className="num">Charges</th>
               <th className="num">Reimbursed</th>
-              <th className="num">Outstanding</th>
+              <th className="num">Written off</th>
+              <th className="num">Balance</th>
               <th>Status</th>
+              <th></th>
             </tr>
           </thead>
           <tbody>
             {detail.entities.map((e) => (
-              <EntityRow key={e.cost_center_id} runId={detail.id} entity={e} />
+              <EntityRow
+                key={e.cost_center_id}
+                runId={detail.id}
+                entity={e}
+                onUpdated={onUpdated}
+                onError={onError}
+              />
             ))}
           </tbody>
         </table>
@@ -491,12 +517,17 @@ function RunReport({ detail }: { detail: ReconRunDetail }) {
 function EntityRow({
   runId,
   entity,
+  onUpdated,
+  onError,
 }: {
   runId: number;
   entity: ReconRunDetail["entities"][number];
+  onUpdated: (d: ReconRunDetail) => void;
+  onError: (msg: string) => void;
 }) {
   const [open, setOpen] = useState(false);
   const [txns, setTxns] = useState<ReconDrillTxn[] | null>(null);
+  const [busy, setBusy] = useState(false);
 
   async function toggle() {
     const next = !open;
@@ -510,6 +541,44 @@ function EntityRow({
     }
   }
 
+  // Write off the whole current balance so it stops rolling forward. One prompt
+  // doubles as confirm + optional reason (cancel = null → abort).
+  async function writeOff() {
+    const reason = window.prompt(
+      `Write off the ${formatCents(entity.closing_cents)} balance for ${entity.name}? It will ` +
+        `no longer roll forward to future runs. Enter an optional reason, or leave blank:`,
+      "",
+    );
+    if (reason === null) return;
+    setBusy(true);
+    try {
+      onUpdated(
+        await api.addReconWriteoff(runId, {
+          cost_center_id: entity.cost_center_id,
+          amount_cents: entity.closing_cents,
+          reason: reason || null,
+        }),
+      );
+    } catch (e) {
+      onError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function undoWriteoff(id: number) {
+    if (!window.confirm("Undo this write-off? The balance rolls forward again.")) return;
+    setBusy(true);
+    try {
+      await api.deleteReconWriteoff(id);
+      onUpdated(await api.getReconRun(runId));
+    } catch (e) {
+      onError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+
   return (
     <>
       <tr className={`recon-entity status-${entity.status}`}>
@@ -519,20 +588,47 @@ function EntityRow({
           </button>
         </td>
         <td>{entity.name}</td>
+        <td className="num">{entity.opening_cents ? formatCents(entity.opening_cents) : "—"}</td>
         <td className="num">{formatCents(entity.charges_cents)}</td>
         <td className="num">{formatCents(entity.reimbursements_cents)}</td>
-        <td className="num">{formatCents(entity.outstanding_cents)}</td>
+        <td className="num">
+          {entity.writeoff_cents ? formatCents(entity.writeoff_cents) : "—"}
+        </td>
+        <td className="num">{formatCents(entity.closing_cents)}</td>
         <td>
           <span className={`recon-badge recon-${entity.status}`}>{statusLabel(entity)}</span>
+        </td>
+        <td className="actions">
+          {entity.closing_cents > 0 && (
+            <button className="ghost" disabled={busy} onClick={writeOff}>
+              Write off
+            </button>
+          )}
         </td>
       </tr>
       {open && (
         <tr>
-          <td colSpan={6} className="recon-drill">
+          <td colSpan={9} className="recon-drill">
+            {entity.writeoffs.length > 0 && (
+              <div className="recon-writeoffs">
+                <strong>Written off in this run</strong>
+                <ul>
+                  {entity.writeoffs.map((w) => (
+                    <li key={w.id}>
+                      {formatCents(w.amount_cents)}
+                      {w.reason ? ` — ${w.reason}` : ""}{" "}
+                      <button className="ghost" disabled={busy} onClick={() => undoWriteoff(w.id)}>
+                        Undo
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
             {txns === null ? (
               <span className="muted">Loading…</span>
             ) : txns.length === 0 ? (
-              <span className="muted">No transactions.</span>
+              <span className="muted">No transactions in this window (balance carried forward).</span>
             ) : (
               <table className="ctable">
                 <thead>

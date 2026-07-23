@@ -41,15 +41,26 @@ class CoverageCheckOut(BaseModel):
     gaps: list[CoverageGapOut]
 
 
+class WriteoffOut(BaseModel):
+    id: int
+    amount_cents: int
+    reason: Optional[str] = None
+    created_at: datetime
+
+
 class EntityResultOut(BaseModel):
     cost_center_id: int
     name: str
+    opening_cents: int
     charges_cents: int
     reimbursements_cents: int
-    outstanding_cents: int
+    outstanding_cents: int  # period delta = charges − reimbursements
+    writeoff_cents: int
+    closing_cents: int  # opening + outstanding − writeoff (the running balance)
     charge_count: int
     reimbursement_count: int
     status: str
+    writeoffs: list[WriteoffOut] = []
 
 
 class RunSummaryOut(BaseModel):
@@ -60,6 +71,7 @@ class RunSummaryOut(BaseModel):
     status: str
     created_at: datetime
     total_outstanding_cents: int
+    total_closing_cents: int
     entity_count: int
 
 
@@ -71,6 +83,7 @@ class RunDetailOut(BaseModel):
     status: str
     created_at: datetime
     total_outstanding_cents: int
+    total_closing_cents: int
     entities: list[EntityResultOut]
 
 
@@ -85,6 +98,23 @@ class DrillTxnOut(BaseModel):
     source: str
 
 
+def _entity_out(e: reconcile.EntityResult) -> EntityResultOut:
+    return EntityResultOut(
+        cost_center_id=e.cost_center_id,
+        name=e.name,
+        opening_cents=e.opening_cents,
+        charges_cents=e.charges_cents,
+        reimbursements_cents=e.reimbursements_cents,
+        outstanding_cents=e.outstanding_cents,
+        writeoff_cents=e.writeoff_cents,
+        closing_cents=e.closing_cents,
+        charge_count=e.charge_count,
+        reimbursement_count=e.reimbursement_count,
+        status=e.status,
+        writeoffs=[WriteoffOut(**vars(w)) for w in e.writeoffs],
+    )
+
+
 def _detail_out(d: reconcile.RunDetail) -> RunDetailOut:
     return RunDetailOut(
         id=d.id,
@@ -94,7 +124,8 @@ def _detail_out(d: reconcile.RunDetail) -> RunDetailOut:
         status=d.status,
         created_at=d.created_at,
         total_outstanding_cents=d.total_outstanding_cents,
-        entities=[EntityResultOut(**vars(e)) for e in d.entities],
+        total_closing_cents=d.total_closing_cents,
+        entities=[_entity_out(e) for e in d.entities],
     )
 
 
@@ -197,4 +228,40 @@ def run_entity_transactions(
 def delete_run(run_id: int, s: Session = Depends(get_session)) -> Response:
     if not reconcile.delete_run(s, run_id):
         raise HTTPException(status_code=404, detail="Reconciliation run not found")
+    return Response(status_code=204)
+
+
+# ─── Write-offs (§10 slice 2.7) ────────────────────────────────────────────────
+
+
+class WriteoffCreate(BaseModel):
+    cost_center_id: int
+    amount_cents: int = Field(gt=0)  # positive = forgive that much owed to the family
+    reason: Optional[str] = None
+
+
+@router.post("/runs/{run_id}/writeoffs", response_model=RunDetailOut, status_code=201)
+def create_writeoff(
+    run_id: int, body: WriteoffCreate, s: Session = Depends(get_session)
+) -> RunDetailOut:
+    """Forgive part of a building's outstanding balance in this run so it stops
+    rolling forward. Recomputes the chain, then returns the updated report."""
+    try:
+        wo = reconcile.add_writeoff(
+            s, run_id, body.cost_center_id, body.amount_cents, body.reason
+        )
+    except ValueError as e:
+        raise HTTPException(status_code=422, detail=str(e)) from e
+    if wo is None:
+        raise HTTPException(status_code=404, detail="Reconciliation run not found")
+    detail = reconcile.load_run_detail(s, run_id)
+    assert detail is not None
+    return _detail_out(detail)
+
+
+@router.delete("/writeoffs/{writeoff_id}", status_code=204)
+def delete_writeoff(writeoff_id: int, s: Session = Depends(get_session)) -> Response:
+    """Undo a write-off; the forgiven balance rolls forward again."""
+    if not reconcile.remove_writeoff(s, writeoff_id):
+        raise HTTPException(status_code=404, detail="Write-off not found")
     return Response(status_code=204)

@@ -2376,6 +2376,17 @@ input.loc-state {
   background: rgba(255, 255, 255, 0.02);
   padding: 8px 12px 12px 36px;
 }
+.recon-writeoffs {
+  margin-bottom: 10px;
+  font-size: 13px;
+}
+.recon-writeoffs ul {
+  margin: 4px 0 0;
+  padding-left: 18px;
+}
+.recon-writeoffs li {
+  margin: 2px 0;
+}
 .recon-badge {
   font-size: 12px;
   padding: 2px 10px;

@@ -228,3 +228,173 @@ def test_unmatched_deposits_lists_only_central_deposits_on_a_sentinel(session):
 
     out = reconcile.unmatched_deposits(session)
     assert len(out) == 1 and out[0].amount_cents == 50000
+
+
+# ─── Chunk C3: carry-forward of outstanding balances + write-offs (§10 2.7) ─────
+
+JUN_START, JUN_END = date(2026, 6, 1), date(2026, 6, 30)
+JUL_START, JUL_END = date(2026, 7, 1), date(2026, 7, 31)
+
+
+def _maple_result(s, run_id):
+    d = reconcile.load_run_detail(s, run_id)
+    return next((e for e in d.entities if e.name == "Maple Court"), None), d
+
+
+def test_outstanding_carries_forward_to_next_run(session):
+    maple = _cc(session, "maple-court")
+    _txn(session, maple, -30000, d=date(2026, 6, 15))  # June: owed 300
+    reconcile.compute_and_persist_run(session, JUN_START, JUN_END)
+    _txn(session, maple, 10000, d=date(2026, 7, 15), account_kind="central")  # July reimb 100
+    july = reconcile.compute_and_persist_run(session, JUL_START, JUL_END)
+
+    e, d = _maple_result(session, july.id)
+    assert e.opening_cents == 30000  # carried from June's closing
+    assert e.outstanding_cents == -10000  # period delta: 0 charges − 100 reimb
+    assert e.closing_cents == 20000  # 300 opening − 100 reimbursed
+    assert e.status == "outstanding"
+    assert d.total_closing_cents == 20000
+    # The runs list shows the running balance, not just the period delta.
+    row = next(r for r in reconcile.list_runs(session) if r.id == july.id)
+    assert row.total_closing_cents == 20000
+
+
+def test_idle_building_with_carried_balance_still_appears(session):
+    maple = _cc(session, "maple-court")
+    _txn(session, maple, -30000, d=date(2026, 6, 15))
+    reconcile.compute_and_persist_run(session, JUN_START, JUN_END)
+    # July has no Maple activity at all — but the 300 owed must not vanish.
+    july = reconcile.compute_and_persist_run(session, JUL_START, JUL_END)
+
+    e, _ = _maple_result(session, july.id)
+    assert e is not None
+    assert e.opening_cents == 30000 and e.charges_cents == 0 and e.reimbursements_cents == 0
+    assert e.charge_count == 0 and e.reimbursement_count == 0
+    assert e.closing_cents == 30000
+
+
+def test_editing_earlier_run_cascades_to_later_opening(session):
+    maple = _cc(session, "maple-court")
+    _txn(session, maple, -30000, d=date(2026, 6, 15))
+    reconcile.compute_and_persist_run(session, JUN_START, JUN_END)
+    july = reconcile.compute_and_persist_run(session, JUL_START, JUL_END)
+    e, _ = _maple_result(session, july.id)
+    assert e.opening_cents == 30000
+
+    # Add another June charge and re-run June → July's opening must follow.
+    _txn(session, maple, -20000, d=date(2026, 6, 20))
+    reconcile.compute_and_persist_run(session, JUN_START, JUN_END)
+    e2, _ = _maple_result(session, july.id)
+    assert e2.opening_cents == 50000 and e2.closing_cents == 50000
+
+
+def test_writeoff_settles_and_stops_carry_forward(session):
+    maple = _cc(session, "maple-court")
+    _txn(session, maple, -30000, d=date(2026, 6, 15))
+    june = reconcile.compute_and_persist_run(session, JUN_START, JUN_END)
+
+    reconcile.add_writeoff(session, june.id, maple.id, 30000, "uncollectible")
+    ej, _ = _maple_result(session, june.id)
+    assert ej.writeoff_cents == 30000 and ej.closing_cents == 0 and ej.status == "settled"
+    assert len(ej.writeoffs) == 1 and ej.writeoffs[0].amount_cents == 30000
+    assert ej.writeoffs[0].reason == "uncollectible"
+
+    # July: nothing carries in, no activity → Maple absent.
+    july = reconcile.compute_and_persist_run(session, JUL_START, JUL_END)
+    ejul, _ = _maple_result(session, july.id)
+    assert ejul is None
+
+
+def test_partial_writeoff_carries_the_remainder(session):
+    maple = _cc(session, "maple-court")
+    _txn(session, maple, -30000, d=date(2026, 6, 15))
+    june = reconcile.compute_and_persist_run(session, JUN_START, JUN_END)
+    reconcile.add_writeoff(session, june.id, maple.id, 10000)  # forgive 100 of 300
+
+    ej, _ = _maple_result(session, june.id)
+    assert ej.writeoff_cents == 10000 and ej.closing_cents == 20000
+
+    july = reconcile.compute_and_persist_run(session, JUL_START, JUL_END)
+    ejul, _ = _maple_result(session, july.id)
+    assert ejul.opening_cents == 20000 and ejul.closing_cents == 20000
+
+
+def test_undo_writeoff_rolls_balance_forward_again(session):
+    maple = _cc(session, "maple-court")
+    _txn(session, maple, -30000, d=date(2026, 6, 15))
+    june = reconcile.compute_and_persist_run(session, JUN_START, JUN_END)
+    wo = reconcile.add_writeoff(session, june.id, maple.id, 30000)
+    july = reconcile.compute_and_persist_run(session, JUL_START, JUL_END)
+    assert _maple_result(session, july.id)[0] is None  # written off → no carry
+
+    assert reconcile.remove_writeoff(session, wo.id) is True
+    ejul, _ = _maple_result(session, july.id)
+    assert ejul.opening_cents == 30000 and ejul.closing_cents == 30000
+
+
+def test_deleting_earlier_run_reopens_downstream(session):
+    maple = _cc(session, "maple-court")
+    _txn(session, maple, -30000, d=date(2026, 6, 15))
+    june = reconcile.compute_and_persist_run(session, JUN_START, JUN_END)
+    july = reconcile.compute_and_persist_run(session, JUL_START, JUL_END)
+    assert _maple_result(session, july.id)[0].opening_cents == 30000
+
+    reconcile.delete_run(session, june.id)
+    # July loses its predecessor; with no July activity, Maple drops off entirely.
+    assert _maple_result(session, july.id)[0] is None
+
+
+def test_overlapping_windows_do_not_carry_a_balance_twice(session):
+    maple = _cc(session, "maple-court")
+    _txn(session, maple, -30000, d=date(2026, 6, 15))
+    reconcile.compute_and_persist_run(session, date(2026, 6, 1), date(2026, 8, 31))  # broad A
+    # B overlaps A (A ends Aug 31 ≥ Jul 1), so A is not B's predecessor.
+    b = reconcile.compute_and_persist_run(session, JUL_START, date(2026, 9, 30))
+    # June's charge is outside B's window and A can't carry → B has no Maple row.
+    assert _maple_result(session, b.id)[0] is None
+
+
+def test_add_writeoff_rejects_sentinel_zero_and_unknown_run(session):
+    maple = _cc(session, "maple-court")
+    needs = _cc(session, "needs-review")  # sentinel building
+    _txn(session, maple, -30000, d=date(2026, 6, 15))
+    june = reconcile.compute_and_persist_run(session, JUN_START, JUN_END)
+
+    with pytest.raises(ValueError):
+        reconcile.add_writeoff(session, june.id, needs.id, 10000)  # sentinel target
+    with pytest.raises(ValueError):
+        reconcile.add_writeoff(session, june.id, maple.id, 0)  # zero amount
+    assert reconcile.add_writeoff(session, 999999, maple.id, 10000) is None  # no such run
+
+
+def test_writeoff_endpoints_update_and_delete(session):
+    from fastapi import HTTPException
+
+    from app.reconcile_api import (
+        RunCreate,
+        WriteoffCreate,
+        create_run,
+        create_writeoff,
+        delete_writeoff,
+    )
+
+    maple = _cc(session, "maple-court")
+    _txn(session, maple, -30000, d=date(2026, 6, 15))
+    run = create_run(
+        RunCreate(window_start=JUN_START, window_end=JUN_END, ignore_coverage=True), session
+    )
+    assert run.total_closing_cents == 30000
+
+    updated = create_writeoff(
+        run.id, WriteoffCreate(cost_center_id=maple.id, amount_cents=30000, reason="bad debt"), session
+    )
+    e = next(x for x in updated.entities if x.name == "Maple Court")
+    assert e.closing_cents == 0 and e.writeoff_cents == 30000 and len(e.writeoffs) == 1
+
+    delete_writeoff(e.writeoffs[0].id, session)  # 204; balance returns
+    back = next(x for x in reconcile.load_run_detail(session, run.id).entities if x.name == "Maple Court")
+    assert back.closing_cents == 30000
+
+    with pytest.raises(HTTPException) as ei:
+        delete_writeoff(999999, session)
+    assert ei.value.status_code == 404
