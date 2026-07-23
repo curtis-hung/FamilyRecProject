@@ -58,6 +58,37 @@ def setup_status(s: Session = Depends(get_session)) -> SetupStatus:
     return SetupStatus(completed=completed, reconciliation_start_date=rsd)
 
 
+class ReconciliationStartDateUpdate(BaseModel):
+    reconciliation_start_date: date
+
+
+@router.put("/api/setup/reconciliation-start-date", response_model=SetupStatus)
+def update_reconciliation_start_date(
+    body: ReconciliationStartDateUpdate, s: Session = Depends(get_session)
+) -> SetupStatus:
+    """Change the reconciliation start date after setup.
+
+    The dashboard building tally is the signed sum of a building's charges since
+    this date (house-rules §8.2 invariant): moving it *earlier* pulls older
+    charges into the tally, *later* excludes them. This only touches the one
+    setting — it doesn't re-run the wizard, seed rules, or change any cost
+    center. Reconciliation *runs* are unaffected (they use their own window)."""
+    rsd = s.get(Setting, RECONCILIATION_START_DATE_KEY)
+    if rsd is None:
+        s.add(
+            Setting(
+                key=RECONCILIATION_START_DATE_KEY,
+                value=body.reconciliation_start_date.isoformat(),
+            )
+        )
+    else:
+        rsd.value = body.reconciliation_start_date.isoformat()
+    s.flush()
+    done_row = s.get(Setting, SETUP_COMPLETED_KEY)
+    completed = bool(done_row and done_row.value == "true")
+    return SetupStatus(completed=completed, reconciliation_start_date=body.reconciliation_start_date)
+
+
 class SetupPersonInput(BaseModel):
     name: str = Field(min_length=1, max_length=80)
     # Optional home location → seeds a geography rule attributing charges in that

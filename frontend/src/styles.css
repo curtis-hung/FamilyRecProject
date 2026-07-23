@@ -463,6 +463,54 @@ input.loc-state {
   flex-direction: column;
   gap: 14px;
 }
+.dash-topbar {
+  grid-column: 1 / -1; /* span both columns above the list + detail */
+  display: flex;
+  gap: 16px;
+  align-items: flex-start;
+  flex-wrap: wrap;
+}
+.dash-window-setting {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 10px 12px;
+}
+.dash-window-label {
+  font-size: 13px;
+  font-weight: 600;
+}
+.recon-start {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 10px 12px;
+}
+.recon-start-row {
+  display: flex;
+  align-items: flex-end;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.recon-start-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 13px;
+}
+.recon-start-field span {
+  font-weight: 600;
+}
+.recon-start-ok {
+  color: #4caf73;
+  font-size: 13px;
+  align-self: center;
+}
+.recon-start-help {
+  margin: 8px 0 0;
+  font-size: 12px;
+}
 .dash-group-title {
   margin: 0 0 6px;
   font-size: 12px;

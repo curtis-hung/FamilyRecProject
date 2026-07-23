@@ -15,6 +15,7 @@ import {
   type EntitySummary,
   type SparkPoint,
 } from "../api";
+import { ReconciliationStartDate } from "./ReconciliationStartDate";
 
 const PALETTE = [
   "#4f8cff", "#e0b341", "#4caf73", "#c77dff", "#ff6b6b",
@@ -89,6 +90,26 @@ export function DashboardsPanel({ active = true }: { active?: boolean }) {
 
   return (
     <div className="panel dash-panel">
+      <div className="dash-topbar">
+        {/* Global dashboard controls: one window applies to whichever entity is
+            open (drives recent activity for both kinds + spend-by-category for
+            people), so you don't re-set it per building. */}
+        <div className="dash-window-setting">
+          <span className="dash-window-label">Window</span>
+          <div className="dash-windows">
+            {WINDOW_OPTIONS.map((w) => (
+              <button
+                key={w.days}
+                className={`preset${w.days === windowDays ? " active" : ""}`}
+                onClick={() => setWindowDays(w.days)}
+              >
+                {w.label}
+              </button>
+            ))}
+          </div>
+        </div>
+        <ReconciliationStartDate onSaved={reload} />
+      </div>
       <aside className="dash-list">
         {error && <div className="panel-error">{error}</div>}
         <DashGroup title="People" items={people} selectedId={selectedId} onSelect={setSelectedId} />
@@ -99,12 +120,7 @@ export function DashboardsPanel({ active = true }: { active?: boolean }) {
         {detail == null ? (
           <p className="muted">{selectedId == null ? "Pick an entity on the left." : "Loading…"}</p>
         ) : (
-          <DashDetail
-            detail={detail}
-            windowDays={windowDays}
-            onWindow={setWindowDays}
-            onChanged={reload}
-          />
+          <DashDetail detail={detail} windowDays={windowDays} onChanged={reload} />
         )}
       </section>
     </div>
@@ -150,12 +166,10 @@ function DashGroup({
 function DashDetail({
   detail,
   windowDays,
-  onWindow,
   onChanged,
 }: {
   detail: EntityDetail;
   windowDays: number;
-  onWindow: (d: number) => void;
   onChanged: () => void;
 }) {
   const win = useMemo(
@@ -181,19 +195,6 @@ function DashDetail({
             <span className="muted"> · last activity {detail.last_activity}</span>
           )}
           <span className="muted"> · {detail.txn_count} transactions</span>
-        </div>
-        {/* One window selector drives spend-by-category (personal) AND recent
-            activity (both kinds). */}
-        <div className="dash-windows">
-          {WINDOW_OPTIONS.map((w) => (
-            <button
-              key={w.days}
-              className={`preset${w.days === windowDays ? " active" : ""}`}
-              onClick={() => onWindow(w.days)}
-            >
-              {w.label}
-            </button>
-          ))}
         </div>
       </header>
 

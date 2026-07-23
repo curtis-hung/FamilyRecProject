@@ -4,6 +4,26 @@ Running log of meaningful decisions and their reasoning. Newest entries at the t
 
 ---
 
+## 2026-07-23 — Dashboards: global window selector (was per-entity)
+
+**Context:** The 30d/90d/1y/All window selector lived inside each entity's detail view, so it *looked* per-building even though the `windowDays` state was already lifted to the panel. The trainer had to re-set it while clicking through buildings.
+
+**Decision:** Moved the selector out of `DashDetail` up to the Dashboards top bar (labeled "Window"), next to the reconciliation-start-date control — one global control that applies to whichever entity is open (drives recent-activity filtering for both kinds + spend-by-category for people). Kept it **per-session view state** (resets to 90d on reload) at the trainer's request — no persistence. Frontend-only; `tsc` + `vite build` clean.
+
+---
+
+## 2026-07-23 — Editable reconciliation start date (post-setup)
+
+**Context:** The dashboard building tally is the signed sum of a building's charges **on/after `reconciliation_start_date`** (§8.2 invariant). That date was only settable in the setup wizard, which never reappears after setup completes — so a building whose charges predate it reads **$0** with no way to fix it. The trainer hit exactly this: Eagle Ridge and Grand Oaks showed $0 (their charges predated the start date) while a building with later charges showed a balance. This is distinct from the reconciliation *run window* (per-run) — the two date controls were being conflated.
+
+**Decision:** Added a way to change the reconciliation start date after setup:
+- **`PUT /api/setup/reconciliation-start-date`** — updates only that one Setting; it does **not** re-run the wizard, seed rules, touch cost centers, or flip the `setup_completed` flag. Reconciliation runs are unaffected (they use their own window).
+- A shared **`ReconciliationStartDate`** editor, rendered in **both** places the trainer chose: the **Dashboards** panel (a full-width top bar, where the "$0" is seen — reloads the summaries on save) and **Set up → People & Buildings**.
+
+**Reasoning:** The start date is a global tally anchor the operator legitimately needs to adjust as they backfill history; leaving it setup-only was a real gap. Keeping it a dedicated single-setting endpoint (vs. re-POSTing the whole setup payload) avoids side effects. Verified: 198 pytest (added: a building charge before the start date reads $0, then moving the date earlier via the endpoint pulls it into the tally; the update leaves `setup_completed` alone), `tsc` + `vite build` clean.
+
+---
+
 ## 2026-07-21 — Fix: location parser dropped locations (geography rules never fired)
 
 **Context:** Trainer's real card ("Rec Test 1 8852") had charges like `BAYOU ROOFING LLC Hobbs NM Hobbs NM` with correctly-configured City/State geography rules that never auto-tagged. Root-caused to two compounding bugs in `app/ingest/location.py`, both of which left `transactions.location_city/location_state` **NULL**, so the geography cascade layer had nothing to match.

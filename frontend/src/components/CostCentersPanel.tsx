@@ -8,6 +8,7 @@
 
 import { useEffect, useState } from "react";
 import { api, type CostCenter } from "../api";
+import { ReconciliationStartDate } from "./ReconciliationStartDate";
 
 export function CostCentersPanel() {
   const [items, setItems] = useState<CostCenter[] | null>(null);
@@ -78,6 +79,10 @@ export function CostCentersPanel() {
         delete).
       </p>
       {error && <div className="panel-error">{error}</div>}
+      <section className="cc-section">
+        <h3>Reconciliation start date</h3>
+        <ReconciliationStartDate />
+      </section>
       <CCSection
         title="People"
         kind="personal"

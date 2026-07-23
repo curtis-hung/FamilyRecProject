@@ -706,6 +706,11 @@ export const api = {
 
   setupStatus: () => getJson<SetupStatus>("/api/setup/status"),
   commitSetup: (body: SetupCommit) => sendJson<SetupStatus>("POST", "/api/setup", body),
+  // Change the reconciliation start date after setup (dashboard tally cutoff).
+  setReconciliationStartDate: (isoDate: string) =>
+    sendJson<SetupStatus>("PUT", "/api/setup/reconciliation-start-date", {
+      reconciliation_start_date: isoDate,
+    }),
 
   listCostCenters: (opts: { include_sentinels?: boolean; only_active?: boolean } = {}) => {
     const qs = new URLSearchParams();

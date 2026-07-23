@@ -179,3 +179,28 @@ def test_cost_center_threshold_patch_set_clear_and_omit(session):
     assert patch_cost_center(b1.id, CostCenterPatch(notes="hi"), session).tally_threshold_cents == 50000
     # …but explicitly passing None clears it.
     assert patch_cost_center(b1.id, CostCenterPatch(tally_threshold_cents=None), session).tally_threshold_cents is None
+
+
+def test_update_reconciliation_start_date_rescopes_building_tally(session):
+    # Reproduces the real-data symptom: a building whose charges predate the
+    # reconciliation start date reads $0 in the dashboard tally; moving the start
+    # date earlier pulls them in.
+    from app.settings_api import (
+        ReconciliationStartDateUpdate,
+        setup_status,
+        update_reconciliation_start_date,
+    )
+
+    _txn(session, "building-1", -50000, date(2026, 1, 15))  # before the 2026-03-01 start
+    before = {e.name: e for e in dashboards.entity_summaries(session, today=TODAY)}
+    assert before["Building 1"].headline_cents == 0  # excluded → $0 (the bug the user hit)
+
+    out = update_reconciliation_start_date(
+        ReconciliationStartDateUpdate(reconciliation_start_date=date(2026, 1, 1)), session
+    )
+    assert out.reconciliation_start_date == date(2026, 1, 1)
+    assert out.completed is False  # changing the date must not flip the setup flag
+
+    after = {e.name: e for e in dashboards.entity_summaries(session, today=TODAY)}
+    assert after["Building 1"].headline_cents == -50000  # now counted
+    assert setup_status(session).reconciliation_start_date == date(2026, 1, 1)
