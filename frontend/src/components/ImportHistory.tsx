@@ -8,12 +8,19 @@ import { api, type ImportHistoryItem } from "../api";
 
 // `onChanged` lets a parent refresh dependent views (e.g. the Reconcile tab's
 // attribution queue) after an upload is deleted.
+//
+// `accountId` scopes the list to a single account's uploads. The Reconcile tab
+// pins the uploader to the central reimbursement account, so passing its id
+// makes this history show only files uploaded *there* — not the credit-card
+// statements imported on the Import tab. When omitted, every upload is shown.
 export function ImportHistory({
   refreshKey,
   onChanged,
+  accountId,
 }: {
   refreshKey: number;
   onChanged?: () => void;
+  accountId?: number | null;
 }) {
   const [items, setItems] = useState<ImportHistoryItem[] | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -55,14 +62,18 @@ export function ImportHistory({
 
   if (error) return <div className="panel-error">{error}</div>;
   if (items === null) return <p className="muted">Loading history…</p>;
-  if (items.length === 0) return <p className="muted">No uploads yet.</p>;
+
+  // Scope to one account when asked (Reconcile tab → central account only).
+  const rows = accountId == null ? items : items.filter((i) => i.account_id === accountId);
+  if (rows.length === 0) return <p className="muted">No uploads yet.</p>;
 
   return (
     <table className="ctable history-table">
       <thead>
         <tr>
           <th>File</th>
-          <th>Account</th>
+          {/* Redundant when every row is the same (pinned) account. */}
+          {accountId == null && <th>Account</th>}
           <th>Coverage</th>
           <th>Imported</th>
           <th>Uploaded</th>
@@ -70,10 +81,10 @@ export function ImportHistory({
         </tr>
       </thead>
       <tbody>
-        {items.map((i) => (
+        {rows.map((i) => (
           <tr key={i.id}>
             <td>{i.filename}</td>
-            <td>{i.account_display_name ?? "—"}</td>
+            {accountId == null && <td>{i.account_display_name ?? "—"}</td>}
             <td className="muted">
               {i.coverage_start && i.coverage_end
                 ? `${i.coverage_start} → ${i.coverage_end}`

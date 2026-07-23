@@ -285,7 +285,13 @@ export function ImportPanel({
 
           <div className="import-history">
             <h3>Import history</h3>
-            <ImportHistory refreshKey={historyKey} onChanged={onImported} />
+            {/* When pinned (Reconcile tab → central account), scope the history to
+                that account so it lists only statements uploaded here. */}
+            <ImportHistory
+              refreshKey={historyKey}
+              onChanged={onImported}
+              accountId={pinned?.id}
+            />
           </div>
         </>
       )}
