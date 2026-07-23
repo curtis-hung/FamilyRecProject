@@ -69,12 +69,21 @@ _WS = re.compile(r"\s+")
 # An optional trailing ZIP (and country) we strip before looking for the state,
 # e.g. "BROOKLYN NY 11201" or "BROOKLYN NY 11201-1234 USA".
 _TRAILING_NOISE = re.compile(r"(?:\s+(?:\d{5}(?:-\d{4})?|USA|US))+\s*$", re.IGNORECASE)
-# City = up to 3 trailing UPPERCASE alphabetic words (apostrophes/periods/hyphens
-# allowed inside a word, e.g. "ST. LOUIS"). Each word is >= 2 chars to avoid
-# grabbing a stray initial.
-_CITY_WORD = r"[A-Z][A-Z.'\-]+"
-_TRAILING_CITY_STATE = re.compile(
-    rf"(?P<city>{_CITY_WORD}(?:\s+{_CITY_WORD}){{0,2}})\s+(?P<state>[A-Z]{{2}})$"
+# City = up to 3 trailing words before the state, in one of two shapes (tried in
+# this order):
+#   1. ALL-CAPS words — the classic bank shape, e.g. "SAN FRANCISCO CA". Each
+#      word is >= 2 chars (apostrophes/periods/hyphens allowed inside).
+#   2. Title-case words — e.g. "Hobbs NM", "New York NY". A Title-case word must
+#      contain a lowercase letter, so the run naturally stops at an ALL-CAPS
+#      merchant token: "BAYOU ROOFING LLC Hobbs NM" yields "Hobbs", not the
+#      merchant. (Mixed-case exports used to parse to nothing at all.)
+_CAPS_WORD = r"[A-Z][A-Z.'\-]+"
+_TITLE_WORD = r"[A-Z][a-z]+(?:['.\-][A-Za-z]+)*"
+_TRAILING_CAPS_CITY_STATE = re.compile(
+    rf"(?P<city>{_CAPS_WORD}(?:\s+{_CAPS_WORD}){{0,2}})\s+(?P<state>[A-Z]{{2}})$"
+)
+_TRAILING_TITLE_CITY_STATE = re.compile(
+    rf"(?P<city>{_TITLE_WORD}(?:\s+{_TITLE_WORD}){{0,2}})\s+(?P<state>[A-Z]{{2}})$"
 )
 # Comma form: "..., City, ST" or "..., City, New York" — the city is the segment
 # right before the final comma+state, which may be mixed case.
@@ -103,34 +112,15 @@ def _clean_city(city: str) -> Optional[str]:
     return c or None
 
 
-def parse_location(
-    description_raw: Optional[str], merchant: Optional[str] = None
-) -> tuple[Optional[str], Optional[str]]:
-    """Extract ``(city, state)`` from a raw description.
-
-    ``state`` is a canonical 2-letter code (or None). ``city`` is the raw
-    extracted string preserved verbatim for case-insensitive variant matching in
-    the rule layer (e.g. ``"BROOKLYN"``). Returns ``(None, None)`` when no
-    recognizable trailing location is found.
-
-    When ``merchant`` is given and the description begins with it (the common
-    case — many banks emit ``"<MERCHANT> <CITY> <ST>"``), the merchant prefix is
-    stripped first. This stops an all-caps merchant name from bleeding into the
-    all-caps city run, e.g. ``("WHOLE FOODS MKT SAN FRANCISCO CA", "WHOLE FOODS
-    MKT")`` → city ``"SAN FRANCISCO"`` instead of ``"MKT SAN FRANCISCO"``.
-    """
-    if not description_raw:
-        return (None, None)
-    text = _WS.sub(" ", description_raw).strip()
-    if merchant:
-        m = _WS.sub(" ", merchant).strip()
-        if m and text.lower().startswith(m.lower()):
-            text = text[len(m):].strip()
-    text = _TRAILING_NOISE.sub("", text).strip()
+def _extract(text: str) -> tuple[Optional[str], Optional[str]]:
+    """Pull a trailing ``(city, state)`` out of one already-noise-stripped
+    string, or ``(None, None)``. Tries the comma form (strongest signal), then an
+    ALL-CAPS city run, then a Title-case run."""
     if not text:
         return (None, None)
 
-    # Comma form first — it's the strongest signal (an explicit delimiter).
+    # Comma form first — an explicit delimiter is the strongest signal, and it
+    # tolerates mixed case and full state names.
     m = _COMMA_CITY_STATE.search(text)
     if m:
         state = normalize_state(m.group("state"))
@@ -138,15 +128,58 @@ def parse_location(
         if state and city:
             # The city segment may still carry a leading merchant; keep only the
             # last 3 words to stay consistent with the space-form cap.
-            words = city.split()
-            return (" ".join(words[-3:]), state)
+            return (" ".join(city.split()[-3:]), state)
 
-    # Space form: trailing 2-letter state preceded by an all-caps city run.
-    m = _TRAILING_CITY_STATE.search(text)
-    if m:
-        state = normalize_state(m.group("state"))
-        city = _clean_city(m.group("city"))
-        if state and city:
-            return (city, state)
+    # Space form: trailing 2-letter state preceded by a city run — ALL-CAPS
+    # first (unchanged behaviour), then Title-case as a fallback for mixed-case
+    # exports.
+    for pattern in (_TRAILING_CAPS_CITY_STATE, _TRAILING_TITLE_CITY_STATE):
+        m = pattern.search(text)
+        if m:
+            state = normalize_state(m.group("state"))
+            city = _clean_city(m.group("city"))
+            if state and city:
+                return (city, state)
 
     return (None, None)
+
+
+def parse_location(
+    description_raw: Optional[str], merchant: Optional[str] = None
+) -> tuple[Optional[str], Optional[str]]:
+    """Extract ``(city, state)`` from a raw description.
+
+    ``state`` is a canonical 2-letter code (or None). ``city`` is the raw
+    extracted string preserved verbatim for case-insensitive variant matching in
+    the rule layer (e.g. ``"BROOKLYN"`` or ``"Hobbs"``). Returns ``(None, None)``
+    when no recognizable trailing location is found.
+
+    When ``merchant`` is given and the description begins with it (many banks
+    emit ``"<MERCHANT> <CITY> <ST>"``), the parser *prefers* the result of
+    dropping that prefix — it stops an all-caps merchant from bleeding into an
+    all-caps city run, e.g. ``("WHOLE FOODS MKT SAN FRANCISCO CA", "WHOLE FOODS
+    MKT")`` → ``"SAN FRANCISCO"`` not ``"MKT SAN FRANCISCO"``.
+
+    But the merchant *guess* can be the whole description (``best_effort_merchant``
+    returns the primary column verbatim), which would strip the location away
+    entirely. So the strip is **non-destructive**: we use it only when it still
+    yields a location, otherwise we parse the full description.
+    """
+    if not description_raw:
+        return (None, None)
+    full = _TRAILING_NOISE.sub("", _WS.sub(" ", description_raw).strip()).strip()
+    if not full:
+        return (None, None)
+
+    # Prefer the merchant-stripped parse when it finds something…
+    if merchant:
+        m = _WS.sub(" ", merchant).strip()
+        if m and full.lower().startswith(m.lower()):
+            stripped = _TRAILING_NOISE.sub("", full[len(m):].strip()).strip()
+            city, state = _extract(stripped)
+            if city and state:
+                return (city, state)
+
+    # …otherwise fall back to the full description (the merchant guess may have
+    # swallowed the location).
+    return _extract(full)

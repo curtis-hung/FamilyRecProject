@@ -199,6 +199,32 @@ def test_ingest_resolves_brooklyn_and_new_york_to_home_person(session):
         assert t.entity_flag == "yellow"
 
 
+def test_ingest_single_column_mixed_case_city_is_tagged(session):
+    # Real-data reproduction: one description column holding
+    # "<ALLCAPS MERCHANT> <Title-case City> <ST>" (so best_effort_merchant is the
+    # whole string). Location must still parse, and a City/State rule must fire.
+    add_geo(
+        session, name="Hobbs", match_city="Hobbs", match_state="NM",
+        cost_center_id=_cc(session, "curtis"), priority=1,
+    )
+    session.commit()
+    acct = session.query(Account).filter_by(last4="1234").first()
+    csv = (
+        "Posted Date,Amount,Description\n"
+        "04/12/2026,-500.00,BAYOU ROOFING LLC Hobbs NM Hobbs NM\n"
+    )
+    mapping = {
+        "transaction_date": "Posted Date", "posted_date": "Posted Date",
+        "amount": "Amount", "description": ["Description"],
+    }
+    run_ingest(session, acct, "s.csv", csv, mapping)
+    t = session.query(Transaction).one()
+    assert (t.location_city, t.location_state) == ("Hobbs", "NM")
+    assert t.entity_source == "geography_rule"
+    assert t.cost_center_id == _cc(session, "curtis")
+    assert t.entity_flag == "yellow"
+
+
 def test_backfill_location_on_recategorize(session):
     # Import BEFORE any geography rule exists → entity falls to sentinel, but the
     # location is parsed and stored at ingest.

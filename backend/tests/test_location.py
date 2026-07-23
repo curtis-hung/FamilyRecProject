@@ -81,3 +81,28 @@ def test_no_location_returns_none():
 def test_two_letter_word_that_is_not_a_state_does_not_match():
     # "GO" is not a state code, so no spurious location.
     assert parse_location("LET'S GO") == (None, None)
+
+
+def test_title_case_city_is_parsed():
+    # Mixed-case exports: the city is Title-case, not ALL-CAPS. These used to
+    # return (None, None) because the space form only accepted an all-caps city.
+    assert parse_location("Hobbs NM") == ("Hobbs", "NM")
+    assert parse_location("Shreveport LA") == ("Shreveport", "LA")
+    assert parse_location("New York NY") == ("New York", "NY")
+
+
+def test_title_case_city_detaches_from_allcaps_merchant():
+    # An ALL-CAPS merchant must not bleed into a Title-case city — the run stops
+    # at the case boundary, so the city is just "Hobbs".
+    assert parse_location("BAYOU ROOFING LLC Hobbs NM") == ("Hobbs", "NM")
+
+
+def test_merchant_guess_of_whole_description_does_not_erase_location():
+    # best_effort_merchant returns the primary column verbatim, so the "merchant"
+    # can be the entire description. Stripping it must be non-destructive: when
+    # nothing is left, fall back to parsing the full text (regression: this used
+    # to return (None, None) and left location NULL, so geography never fired).
+    whole = "BAYOU ROOFING LLC Hobbs NM Hobbs NM"
+    assert parse_location(whole, merchant=whole) == ("Hobbs", "NM")
+    # Two description columns → merchant is the first; the trailing dup still parses.
+    assert parse_location(whole, merchant="BAYOU ROOFING LLC Hobbs NM") == ("Hobbs", "NM")
