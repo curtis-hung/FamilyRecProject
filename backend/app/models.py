@@ -238,6 +238,13 @@ class Transaction(Base):
     # categorization axis — editing it never re-runs the cascade or learns.
     notes: Mapped[Optional[str]] = mapped_column(Text)
 
+    # Set on the per-building child rows a lump-sum deposit was split into
+    # (§10 2.6, migration 0017); NULL for everything else. Points at the snapshot
+    # of the original deposit so the split can be undone.
+    deposit_split_id: Mapped[Optional[int]] = mapped_column(
+        Integer, ForeignKey("deposit_splits.id"), index=True
+    )
+
     dedupe_key: Mapped[str] = mapped_column(String, nullable=False, unique=True)
 
     created_at: Mapped[datetime] = mapped_column(
@@ -584,6 +591,34 @@ class ReconciliationWriteoff(Base):
     )
     amount_cents: Mapped[int] = mapped_column(Integer, nullable=False)
     reason: Mapped[Optional[str]] = mapped_column(String)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime, nullable=False, server_default=func.current_timestamp()
+    )
+
+
+class DepositSplit(Base):
+    """Snapshot of a lump-sum reimbursement deposit that was split across several
+    buildings (docs/architecture.md §10 2.6).
+
+    Splitting replaces the one deposit with N per-building child reimbursement
+    transactions (each pointing back via ``transactions.deposit_split_id``), so
+    reconciliation / dashboards / carry-forward see ordinary per-building
+    reimbursements and need no special-casing. This row preserves the original so
+    the split can be undone — undo deletes the children and recreates the deposit."""
+
+    __tablename__ = "deposit_splits"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    account_id: Mapped[int] = mapped_column(Integer, ForeignKey("accounts.id"), nullable=False)
+    posted_date: Mapped[date] = mapped_column(Date, nullable=False)
+    transaction_date: Mapped[date] = mapped_column(Date, nullable=False)
+    amount_cents: Mapped[int] = mapped_column(Integer, nullable=False)
+    currency: Mapped[str] = mapped_column(String, nullable=False, default="USD")
+    description_raw: Mapped[str] = mapped_column(Text, nullable=False)
+    description_normalized: Mapped[str] = mapped_column(Text, nullable=False)
+    merchant: Mapped[Optional[str]] = mapped_column(String)
+    notes: Mapped[Optional[str]] = mapped_column(Text)
+    dedupe_key: Mapped[str] = mapped_column(String, nullable=False)
     created_at: Mapped[datetime] = mapped_column(
         DateTime, nullable=False, server_default=func.current_timestamp()
     )

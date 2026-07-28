@@ -17,7 +17,7 @@ from fastapi import APIRouter, Depends, HTTPException, Response
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
-from app import reconcile
+from app import deposit_split, reconcile
 from app.db import get_session
 
 router = APIRouter(prefix="/api/reconciliation", tags=["reconciliation"])
@@ -264,4 +264,112 @@ def delete_writeoff(writeoff_id: int, s: Session = Depends(get_session)) -> Resp
     """Undo a write-off; the forgiven balance rolls forward again."""
     if not reconcile.remove_writeoff(s, writeoff_id):
         raise HTTPException(status_code=404, detail="Write-off not found")
+    return Response(status_code=204)
+
+
+# ─── Lump-sum deposit split across buildings (§10 slice 2.6 / C4) ───────────────
+
+
+class SuggestedAllocationOut(BaseModel):
+    cost_center_id: int
+    name: str
+    outstanding_cents: int
+    suggested_cents: int
+
+
+class DepositInfoOut(BaseModel):
+    id: int
+    posted_date: date
+    description_raw: str
+    merchant: Optional[str] = None
+    amount_cents: int
+
+
+class SplitSuggestionOut(BaseModel):
+    deposit: DepositInfoOut
+    allocations: list[SuggestedAllocationOut]
+    unallocated_cents: int
+
+
+class SplitAllocationIn(BaseModel):
+    cost_center_id: int
+    amount_cents: int = Field(gt=0)
+
+
+class SplitCreate(BaseModel):
+    allocations: list[SplitAllocationIn] = Field(min_length=1)
+
+
+class SplitAllocOut(BaseModel):
+    name: str
+    amount_cents: int
+
+
+class SplitInfoOut(BaseModel):
+    id: int
+    posted_date: date
+    description_raw: str
+    merchant: Optional[str] = None
+    amount_cents: int
+    created_at: datetime
+    allocations: list[SplitAllocOut]
+
+
+def _split_info_out(x: deposit_split.SplitInfo) -> SplitInfoOut:
+    return SplitInfoOut(
+        id=x.id,
+        posted_date=x.posted_date,
+        description_raw=x.description_raw,
+        merchant=x.merchant,
+        amount_cents=x.amount_cents,
+        created_at=x.created_at,
+        allocations=[SplitAllocOut(name=n, amount_cents=a) for n, a in x.allocations],
+    )
+
+
+@router.get("/deposits/{txn_id}/split-suggestion", response_model=SplitSuggestionOut)
+def deposit_split_suggestion(txn_id: int, s: Session = Depends(get_session)) -> SplitSuggestionOut:
+    """Suggested oldest-first allocation of a deposit across buildings with an
+    outstanding balance — seeds the split editor."""
+    try:
+        sug = deposit_split.suggest_allocation(s, txn_id)
+    except ValueError as e:
+        raise HTTPException(status_code=422, detail=str(e)) from e
+    return SplitSuggestionOut(
+        deposit=DepositInfoOut(**vars(sug.deposit)),
+        allocations=[SuggestedAllocationOut(**vars(a)) for a in sug.allocations],
+        unallocated_cents=sug.unallocated_cents,
+    )
+
+
+@router.post("/deposits/{txn_id}/split", response_model=SplitInfoOut, status_code=201)
+def create_deposit_split(
+    txn_id: int, body: SplitCreate, s: Session = Depends(get_session)
+) -> SplitInfoOut:
+    """Split one deposit into per-building reimbursements (must sum to the deposit
+    amount). Each building's portion nets its carry-forward running balance."""
+    try:
+        snap = deposit_split.split_deposit(
+            s,
+            txn_id,
+            [deposit_split.Allocation(a.cost_center_id, a.amount_cents) for a in body.allocations],
+        )
+    except ValueError as e:
+        raise HTTPException(status_code=422, detail=str(e)) from e
+    info = next((x for x in deposit_split.list_splits(s) if x.id == snap.id), None)
+    assert info is not None
+    return _split_info_out(info)
+
+
+@router.get("/splits", response_model=list[SplitInfoOut])
+def list_deposit_splits(s: Session = Depends(get_session)) -> list[SplitInfoOut]:
+    return [_split_info_out(x) for x in deposit_split.list_splits(s)]
+
+
+@router.delete("/splits/{split_id}", status_code=204)
+def delete_deposit_split(split_id: int, s: Session = Depends(get_session)) -> Response:
+    """Undo a split — deletes the child rows and restores the original deposit to
+    the attribution queue."""
+    if not deposit_split.unsplit_deposit(s, split_id):
+        raise HTTPException(status_code=404, detail="Split not found")
     return Response(status_code=204)

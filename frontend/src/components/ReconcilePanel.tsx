@@ -16,6 +16,7 @@ import {
   type ReconDrillTxn,
   type ReconRunDetail,
   type ReconRunSummary,
+  type ReconSplitInfo,
   type UnmatchedDeposit,
 } from "../api";
 import { ImportPanel } from "./ImportPanel";
@@ -86,6 +87,7 @@ export function ReconcilePanel() {
       </div>
       <ImportPanel account={central} onImported={bump} />
       <AttributeDeposits reloadKey={reloadKey} onChanged={bump} />
+      <DepositSplits reloadKey={reloadKey} onChanged={bump} />
       <DepositAttributionRules reloadKey={reloadKey} />
       <ReconciliationRuns />
     </div>
@@ -111,6 +113,8 @@ function AttributeDeposits({
   const [buildings, setBuildings] = useState<CostCenter[]>([]);
   const [busy, setBusy] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
+  // The deposit currently being split across buildings (null = none).
+  const [splitting, setSplitting] = useState<UnmatchedDeposit | null>(null);
 
   function load() {
     api.listUnmatchedDeposits().then(setDeposits).catch((e: Error) => setError(e.message));
@@ -165,7 +169,7 @@ function AttributeDeposits({
                 <td>{d.posted_date}</td>
                 <td>{d.merchant ?? d.description_raw}</td>
                 <td className="num pos">{formatCents(d.amount_cents)}</td>
-                <td>
+                <td className="attribute-actions">
                   <select
                     defaultValue=""
                     disabled={busy === d.id}
@@ -178,12 +182,253 @@ function AttributeDeposits({
                       </option>
                     ))}
                   </select>
+                  <button className="ghost" disabled={busy === d.id} onClick={() => setSplitting(d)}>
+                    Split…
+                  </button>
                 </td>
               </tr>
             ))}
           </tbody>
         </table>
       )}
+      {splitting && (
+        <SplitEditor
+          deposit={splitting}
+          buildings={buildings}
+          onCancel={() => setSplitting(null)}
+          onDone={() => {
+            setSplitting(null);
+            onChanged();
+          }}
+        />
+      )}
+    </div>
+  );
+}
+
+// ─── Split one lump-sum deposit across buildings (Chunk C / 2.6) ─────────────────
+
+function SplitEditor({
+  deposit,
+  buildings,
+  onCancel,
+  onDone,
+}: {
+  deposit: UnmatchedDeposit;
+  buildings: CostCenter[];
+  onCancel: () => void;
+  onDone: () => void;
+}) {
+  const [rows, setRows] = useState<{ ccId: number | ""; amount: string }[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    api
+      .depositSplitSuggestion(deposit.id)
+      .then((sug) => {
+        const seeded = sug.allocations.map((a) => ({
+          ccId: a.cost_center_id as number | "",
+          amount: (a.suggested_cents / 100).toFixed(2),
+        }));
+        setRows(seeded.length ? seeded : [{ ccId: "", amount: "" }]);
+      })
+      .catch((e: Error) => setError(e.message))
+      .finally(() => setLoading(false));
+  }, [deposit.id]);
+
+  const allocatedCents = rows.reduce(
+    (sum, r) => sum + Math.round((parseFloat(r.amount) || 0) * 100),
+    0,
+  );
+  const remaining = deposit.amount_cents - allocatedCents;
+
+  function setRow(i: number, patch: Partial<{ ccId: number | ""; amount: string }>) {
+    setRows((rs) => rs.map((r, j) => (j === i ? { ...r, ...patch } : r)));
+  }
+
+  const noDupes = new Set(rows.map((r) => r.ccId)).size === rows.length;
+  const valid =
+    remaining === 0 &&
+    rows.length > 0 &&
+    rows.every((r) => r.ccId !== "" && (parseFloat(r.amount) || 0) > 0) &&
+    noDupes;
+
+  async function apply() {
+    if (!valid) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await api.createDepositSplit(
+        deposit.id,
+        rows.map((r) => ({
+          cost_center_id: Number(r.ccId),
+          amount_cents: Math.round((parseFloat(r.amount) || 0) * 100),
+        })),
+      );
+      onDone();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div className="split-editor">
+      <h3>Split {formatCents(deposit.amount_cents)} across buildings</h3>
+      <p className="panel-help">
+        {deposit.merchant ?? deposit.description_raw}. Divide this deposit among the buildings it
+        reimburses — the amounts must add up to the full deposit. We've suggested covering the
+        oldest outstanding balances first; adjust as needed. Each building's portion then settles its
+        running balance (across months).
+      </p>
+      {error && <div className="panel-error">{error}</div>}
+      {loading ? (
+        <p className="muted">Loading suggestion…</p>
+      ) : (
+        <>
+          <table className="ctable">
+            <thead>
+              <tr>
+                <th>Building</th>
+                <th className="num">Amount</th>
+                <th></th>
+              </tr>
+            </thead>
+            <tbody>
+              {rows.map((r, i) => (
+                <tr key={i}>
+                  <td>
+                    <select
+                      value={r.ccId}
+                      onChange={(e) => setRow(i, { ccId: e.target.value ? Number(e.target.value) : "" })}
+                    >
+                      <option value="">Choose a building…</option>
+                      {buildings.map((b) => (
+                        <option key={b.id} value={b.id}>
+                          {b.name}
+                        </option>
+                      ))}
+                    </select>
+                  </td>
+                  <td className="num">
+                    <input
+                      type="number"
+                      step="0.01"
+                      min="0"
+                      value={r.amount}
+                      onChange={(e) => setRow(i, { amount: e.target.value })}
+                    />
+                  </td>
+                  <td className="actions">
+                    <button
+                      className="ghost"
+                      disabled={rows.length === 1}
+                      onClick={() => setRows((rs) => rs.filter((_, j) => j !== i))}
+                    >
+                      Remove
+                    </button>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+          <div className="split-summary">
+            <button className="ghost" onClick={() => setRows((rs) => [...rs, { ccId: "", amount: "" }])}>
+              + Add building
+            </button>
+            <span className={`split-remaining${remaining === 0 ? " ok" : ""}`}>
+              {remaining === 0
+                ? "Fully allocated ✓"
+                : remaining > 0
+                  ? `${formatCents(remaining)} left to allocate`
+                  : `${formatCents(-remaining)} over the deposit`}
+            </span>
+          </div>
+          {!noDupes && <div className="panel-error">A building is listed more than once.</div>}
+          <div className="mapping-actions">
+            <button className="ghost" onClick={onCancel} disabled={busy}>
+              Cancel
+            </button>
+            <button onClick={apply} disabled={!valid || busy}>
+              {busy ? "Splitting…" : "Split deposit"}
+            </button>
+          </div>
+        </>
+      )}
+    </div>
+  );
+}
+
+// ─── Split deposits list + undo (Chunk C / 2.6) ─────────────────────────────────
+
+function DepositSplits({ reloadKey, onChanged }: { reloadKey: number; onChanged: () => void }) {
+  const [splits, setSplits] = useState<ReconSplitInfo[] | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  function load() {
+    api.listDepositSplits().then(setSplits).catch((e: Error) => setError(e.message));
+  }
+  useEffect(load, [reloadKey]);
+
+  async function undo(id: number) {
+    if (
+      !window.confirm(
+        "Undo this split? The per-building portions are removed and the original deposit returns to " +
+          "the attribution queue.",
+      )
+    )
+      return;
+    setError(null);
+    try {
+      await api.deleteDepositSplit(id);
+      onChanged();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    }
+  }
+
+  if (splits === null || splits.length === 0) return null; // nothing split yet → hide
+
+  return (
+    <div className="panel">
+      <h2>Split deposits</h2>
+      <p className="panel-help">
+        Lump-sum deposits you've divided across buildings. Each building's portion counts as its own
+        reimbursement (and settles that building's running balance). Undo to recombine and send the
+        deposit back to the queue.
+      </p>
+      {error && <div className="panel-error">{error}</div>}
+      <table className="ctable">
+        <thead>
+          <tr>
+            <th>Date</th>
+            <th>Deposit</th>
+            <th className="num">Amount</th>
+            <th>Allocated to</th>
+            <th></th>
+          </tr>
+        </thead>
+        <tbody>
+          {splits.map((sp) => (
+            <tr key={sp.id}>
+              <td>{sp.posted_date}</td>
+              <td>{sp.merchant ?? sp.description_raw}</td>
+              <td className="num pos">{formatCents(sp.amount_cents)}</td>
+              <td>
+                {sp.allocations.map((a) => `${a.name} ${formatCents(a.amount_cents)}`).join(", ")}
+              </td>
+              <td className="actions">
+                <button className="ghost" onClick={() => undo(sp.id)}>
+                  Undo
+                </button>
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
     </div>
   );
 }

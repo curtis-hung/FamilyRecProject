@@ -637,6 +637,33 @@ export interface ReconRunSummary {
 export interface ReconRunDetail extends ReconRunSummary {
   entities: ReconEntityResult[];
 }
+// Lump-sum deposit split across buildings (§10 2.6 / C4).
+export interface ReconSplitSuggestionAlloc {
+  cost_center_id: number;
+  name: string;
+  outstanding_cents: number;
+  suggested_cents: number;
+}
+export interface ReconSplitSuggestion {
+  deposit: {
+    id: number;
+    posted_date: string;
+    description_raw: string;
+    merchant: string | null;
+    amount_cents: number;
+  };
+  allocations: ReconSplitSuggestionAlloc[];
+  unallocated_cents: number;
+}
+export interface ReconSplitInfo {
+  id: number;
+  posted_date: string;
+  description_raw: string;
+  merchant: string | null;
+  amount_cents: number;
+  created_at: string;
+  allocations: { name: string; amount_cents: number }[];
+}
 export interface ReconDrillTxn {
   id: number;
   posted_date: string;
@@ -799,6 +826,27 @@ export const api = {
   ) => sendJson<ReconRunDetail>("POST", `/api/reconciliation/runs/${runId}/writeoffs`, body),
   deleteReconWriteoff: async (id: number) => {
     const res = await fetch(`/api/reconciliation/writeoffs/${id}`, { method: "DELETE" });
+    if (res.status === 204) return;
+    notifyIfLocked(res);
+    const detail = await res
+      .json()
+      .then((j: { detail?: string }) => j.detail ?? res.statusText)
+      .catch(() => res.statusText);
+    throw new Error(detail);
+  },
+  // Lump-sum deposit split across buildings (§10 2.6 / C4).
+  depositSplitSuggestion: (txnId: number) =>
+    getJson<ReconSplitSuggestion>(`/api/reconciliation/deposits/${txnId}/split-suggestion`),
+  createDepositSplit: (
+    txnId: number,
+    allocations: { cost_center_id: number; amount_cents: number }[],
+  ) =>
+    sendJson<ReconSplitInfo>("POST", `/api/reconciliation/deposits/${txnId}/split`, {
+      allocations,
+    }),
+  listDepositSplits: () => getJson<ReconSplitInfo[]>("/api/reconciliation/splits"),
+  deleteDepositSplit: async (id: number) => {
+    const res = await fetch(`/api/reconciliation/splits/${id}`, { method: "DELETE" });
     if (res.status === 204) return;
     notifyIfLocked(res);
     const detail = await res

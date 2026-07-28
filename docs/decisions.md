@@ -4,6 +4,24 @@ Running log of meaningful decisions and their reasoning. Newest entries at the t
 
 ---
 
+## 2026-07-23 — Reconciliation Chunk C4: lump-sum deposit split across buildings (2.6)
+
+**Context:** One reimbursement deposit can cover multiple buildings (a management company's single check for several properties) and/or multiple months. Trainer confirmed **both happen**. C3 carry-forward already nets a single-building lump sum across months (the deposit reduces the running balance), so the remaining gap is the **multi-building split** — today a deposit attaches to one building only.
+
+**Decisions:**
+- **Split = replace one deposit with N per-building child reimbursements** (migration **0017**: a `deposit_splits` snapshot table + `transactions.deposit_split_id`). Each child is an ordinary building-tagged reimbursement (`source='csv_central'`, green, `entity_source='deposit_split'`), so reconciliation, dashboards, and carry-forward need **zero special-casing** — each building's portion nets that building's carry-forward running balance, which already spans months. This **composes C4 with C3** to cover "both."
+- **Chose child rows over an allocation table** precisely for that minimal blast radius (no `deposit_allocations` table that every aggregation path would have to read).
+- **Exact allocation:** the split must sum to the deposit amount (no reimbursement money created or lost), each portion targets a distinct active building; validated server-side (422 otherwise).
+- **Undoable:** the original is snapshotted, so Undo deletes the children and restores the deposit to the attribution queue (Needs-Review). The first child keeps the original `dedupe_key` so a re-import still dedupes.
+- **Oldest-first suggestion:** `suggest_allocation` covers the buildings the family is owed by, ordered by their oldest outstanding charge, until the deposit is exhausted — seeds the editor; any remainder beyond total owed is surfaced for the operator to place.
+- **Central-protection holds:** children are `source='csv_central'`, so "Re-run rules" skips them (0016 guard) and they never re-enter the unmatched-deposits queue.
+- **Migration note:** the `deposit_split_id` column is added **without** an inline FK (SQLite can't ALTER-ADD a constrained column without a full table rebuild, which would risk the STORED `flag_color_effective` generated column). SQLite doesn't enforce FKs by default; the model keeps the `ForeignKey` for the ORM.
+- **UI:** a "Split…" action in the Reconcile tab's "Deposits to attribute" queue opens an editor (pre-filled oldest-first, add/remove buildings, live "remaining", apply only when fully allocated); a "Split deposits" list shows past splits with Undo.
+
+**Reasoning:** delivers the one genuinely new capability (multi-building) while reusing C3 for the multi-period dimension. Endpoints: `GET …/deposits/{id}/split-suggestion`, `POST …/deposits/{id}/split`, `GET …/splits`, `DELETE …/splits/{id}`. Verified: **207 pytest** (9 new), migration chain applied to head **0017** on a scratch DB, `tsc` + `vite build` clean. **Chunk C (reconciliation) is now feature-complete — C1–C4.**
+
+---
+
 ## 2026-07-23 — Dashboards: global window selector (was per-entity)
 
 **Context:** The 30d/90d/1y/All window selector lived inside each entity's detail view, so it *looked* per-building even though the `windowDays` state was already lifted to the panel. The trainer had to re-set it while clicking through buildings.
