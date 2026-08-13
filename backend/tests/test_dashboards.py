@@ -204,3 +204,42 @@ def test_update_reconciliation_start_date_rescopes_building_tally(session):
     after = {e.name: e for e in dashboards.entity_summaries(session, today=TODAY)}
     assert after["Building 1"].headline_cents == -50000  # now counted
     assert setup_status(session).reconciliation_start_date == date(2026, 1, 1)
+
+
+def test_entity_detail_custom_range_scopes_personal_spend_and_recent(session):
+    _txn(session, "curtis", -10000, date(2026, 2, 10), cat_slug="groceries")
+    _txn(session, "curtis", -20000, date(2026, 5, 10), cat_slug="travel")
+
+    d = dashboards.entity_detail(
+        session, _cc(session, "curtis"), today=TODAY,
+        range_start=date(2026, 2, 1), range_end=date(2026, 2, 28),
+    )
+    assert d.custom_window is not None
+    assert d.custom_window.total_cents == 10000  # only the Feb charge
+    assert [c.name for c in d.custom_window.by_category] == ["Groceries"]
+    assert [r.posted_date for r in d.recent] == [date(2026, 2, 10)]  # recent scoped too
+
+
+def test_entity_detail_custom_range_business_scopes_recent_not_tally(session):
+    _txn(session, "building-1", -30000, date(2026, 2, 10))  # before recon start (2026-03-01)
+    _txn(session, "building-1", -40000, date(2026, 5, 10))
+
+    d = dashboards.entity_detail(
+        session, _cc(session, "building-1"), today=TODAY,
+        range_start=date(2026, 5, 1), range_end=date(2026, 5, 31),
+    )
+    assert d.custom_window is None  # business has no spend-by-category
+    assert [r.posted_date for r in d.recent] == [date(2026, 5, 10)]  # recent scoped to May
+    assert d.tally_cents == -40000  # tally still since recon start, unaffected by the range
+
+
+def test_get_dashboard_endpoint_accepts_range(session):
+    from app.dashboards_api import get_dashboard
+
+    _txn(session, "curtis", -10000, date(2026, 2, 10), cat_slug="groceries")
+    _txn(session, "curtis", -20000, date(2026, 5, 10), cat_slug="travel")
+    out = get_dashboard(
+        _cc(session, "curtis"), range_start=date(2026, 2, 1), range_end=date(2026, 2, 28), s=session
+    )
+    assert out.custom_window is not None and out.custom_window.total_cents == 10000
+    assert len(out.recent) == 1

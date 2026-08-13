@@ -71,6 +71,7 @@ class EntityDetailOut(BaseModel):
     cumulative: list[SparkPointOut]
     windows: list[WindowSpendOut]
     recent: list[RecentTxnOut]
+    custom_window: Optional[WindowSpendOut] = None
 
 
 @router.get("", response_model=list[EntitySummaryOut])
@@ -90,9 +91,26 @@ def list_dashboards(s: Session = Depends(get_session)) -> list[EntitySummaryOut]
     ]
 
 
+def _window_out(w: dashboards.WindowSpend) -> WindowSpendOut:
+    return WindowSpendOut(
+        days=w.days,
+        label=w.label,
+        total_cents=w.total_cents,
+        by_category=[CategorySpendOut(name=c.name, spend_cents=c.spend_cents) for c in w.by_category],
+    )
+
+
 @router.get("/{cost_center_id}", response_model=EntityDetailOut)
-def get_dashboard(cost_center_id: int, s: Session = Depends(get_session)) -> EntityDetailOut:
-    d = dashboards.entity_detail(s, cost_center_id)
+def get_dashboard(
+    cost_center_id: int,
+    range_start: Optional[date] = None,
+    range_end: Optional[date] = None,
+    s: Session = Depends(get_session),
+) -> EntityDetailOut:
+    """Entity detail. Pass ``range_start`` + ``range_end`` to scope recent activity
+    (and, for a person, spend-by-category) to a specific window instead of the
+    preset 30d/90d/1y/All."""
+    d = dashboards.entity_detail(s, cost_center_id, range_start=range_start, range_end=range_end)
     if d is None:
         raise HTTPException(status_code=404, detail="Cost center not found (or is a sentinel)")
     return EntityDetailOut(
@@ -106,15 +124,7 @@ def get_dashboard(cost_center_id: int, s: Session = Depends(get_session)) -> Ent
         tally_threshold_cents=d.tally_threshold_cents,
         tally_flagged=d.tally_flagged,
         cumulative=[SparkPointOut(date=p.date, cents=p.cents) for p in d.cumulative],
-        windows=[
-            WindowSpendOut(
-                days=w.days,
-                label=w.label,
-                total_cents=w.total_cents,
-                by_category=[CategorySpendOut(name=c.name, spend_cents=c.spend_cents) for c in w.by_category],
-            )
-            for w in d.windows
-        ],
+        windows=[_window_out(w) for w in d.windows],
         recent=[
             RecentTxnOut(
                 id=r.id,
@@ -126,4 +136,5 @@ def get_dashboard(cost_center_id: int, s: Session = Depends(get_session)) -> Ent
             )
             for r in d.recent
         ],
+        custom_window=_window_out(d.custom_window) if d.custom_window else None,
     )

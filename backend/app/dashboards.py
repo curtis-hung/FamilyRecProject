@@ -91,6 +91,9 @@ class EntityDetail:
     cumulative: list[SparkPoint] = field(default_factory=list)  # business sparkline
     windows: list[WindowSpend] = field(default_factory=list)  # personal by-category
     recent: list[RecentTxn] = field(default_factory=list)
+    # Set only when the caller asked for a specific date range: spend-by-category
+    # over that range (personal). `recent` is then scoped to the same range.
+    custom_window: Optional[WindowSpend] = None
 
 
 def _recon_start(s: Session) -> Optional[date]:
@@ -177,7 +180,14 @@ def entity_summaries(s: Session, today: Optional[date] = None) -> list[EntitySum
     return out
 
 
-def entity_detail(s: Session, cost_center_id: int, today: Optional[date] = None) -> Optional[EntityDetail]:
+def entity_detail(
+    s: Session,
+    cost_center_id: int,
+    today: Optional[date] = None,
+    *,
+    range_start: Optional[date] = None,
+    range_end: Optional[date] = None,
+) -> Optional[EntityDetail]:
     today = today or date.today()
     cc = s.get(CostCenter, cost_center_id)
     if cc is None or cc.is_sentinel:
@@ -239,10 +249,33 @@ def entity_detail(s: Session, cost_center_id: int, today: Optional[date] = None)
             )
             windows.append(WindowSpend(days, label, sum(c.spend_cents for c in cats), cats))
 
-    # Return the most-recent activity all-time (capped); the dashboard's window
-    # selector (30d / 90d / 1y / All) filters this client-side so "recent" tracks
-    # the same window as spend-by-category.
-    recent = sorted(txns, key=lambda t: (t.posted_date, t.id), reverse=True)[:200]
+    # Optional custom date range (the dashboard's "Custom" window): spend-by-category
+    # over the range (personal), and scope `recent` to it. Computed from the txns
+    # already in memory, so no extra query. An inverted range matches nothing.
+    custom_window: Optional[WindowSpend] = None
+    recent_src = txns
+    if range_start is not None and range_end is not None:
+        recent_src = [t for t in txns if range_start <= t.posted_date <= range_end]
+        if cc.kind == "personal":
+            by = {}
+            for t in recent_src:
+                if t.amount_cents < 0:
+                    by[t.category_id] = by.get(t.category_id, 0) + _spend_out(t.amount_cents)
+            cats = sorted(
+                (CategorySpend(cat_names.get(cid, "?"), v) for cid, v in by.items()),
+                key=lambda c: -c.spend_cents,
+            )
+            custom_window = WindowSpend(
+                -1,
+                f"{range_start.isoformat()} → {range_end.isoformat()}",
+                sum(c.spend_cents for c in cats),
+                cats,
+            )
+
+    # Most-recent activity (capped). Without a range this is all-time and the
+    # preset window (30d / 90d / 1y / All) filters it client-side; with a range
+    # it's already scoped above.
+    recent = sorted(recent_src, key=lambda t: (t.posted_date, t.id), reverse=True)[:200]
     recent_out = [
         RecentTxn(
             id=t.id,
@@ -269,4 +302,5 @@ def entity_detail(s: Session, cost_center_id: int, today: Optional[date] = None)
         cumulative=cumulative,
         windows=windows,
         recent=recent_out,
+        custom_window=custom_window,
     )
