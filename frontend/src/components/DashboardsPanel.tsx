@@ -39,11 +39,75 @@ function windowCutoffIso(windowDays: number): string | null {
   return d.toISOString().slice(0, 10);
 }
 
+function isoToday(): string {
+  return new Date().toISOString().slice(0, 10);
+}
+
+// Presets (30d/90d/1y/All) + a Custom date range. Global state (in the panel), so
+// the choice carries across entities. Custom mode reveals two date inputs and
+// re-fetches the detail scoped to the range.
+function WindowPicker({
+  windowDays,
+  range,
+  onWindowDays,
+  onRange,
+}: {
+  windowDays: number;
+  range: { start: string; end: string } | null;
+  onWindowDays: (d: number) => void;
+  onRange: (r: { start: string; end: string } | null) => void;
+}) {
+  return (
+    <div className="dash-window-picker">
+      <div className="dash-windows">
+        {WINDOW_OPTIONS.map((w) => (
+          <button
+            key={w.days}
+            className={`preset${!range && w.days === windowDays ? " active" : ""}`}
+            onClick={() => {
+              onRange(null);
+              onWindowDays(w.days);
+            }}
+          >
+            {w.label}
+          </button>
+        ))}
+        <button
+          className={`preset${range ? " active" : ""}`}
+          onClick={() => onRange(range ?? { start: windowCutoffIso(90)!, end: isoToday() })}
+        >
+          Custom
+        </button>
+      </div>
+      {range && (
+        <div className="dash-custom-range">
+          <input
+            type="date"
+            value={range.start}
+            max={range.end || undefined}
+            onChange={(e) => onRange({ ...range, start: e.target.value })}
+          />
+          <span className="muted">→</span>
+          <input
+            type="date"
+            value={range.end}
+            min={range.start || undefined}
+            onChange={(e) => onRange({ ...range, end: e.target.value })}
+          />
+        </div>
+      )}
+    </div>
+  );
+}
+
 export function DashboardsPanel({ active = true }: { active?: boolean }) {
   const [summaries, setSummaries] = useState<EntitySummary[] | null>(null);
   const [selectedId, setSelectedId] = useState<number | null>(null);
   const [detail, setDetail] = useState<EntityDetail | null>(null);
   const [windowDays, setWindowDays] = useState(90);
+  // A custom date range (null = use the preset windowDays). Global like windowDays,
+  // so it persists as you click between entities.
+  const [range, setRange] = useState<{ start: string; end: string } | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -63,15 +127,18 @@ export function DashboardsPanel({ active = true }: { active?: boolean }) {
       return;
     }
     setDetail(null);
-    api.getDashboard(selectedId).then(setDetail).catch((e: Error) => setError(e.message));
-  }, [selectedId]);
+    api
+      .getDashboard(selectedId, range ?? undefined)
+      .then(setDetail)
+      .catch((e: Error) => setError(e.message));
+  }, [selectedId, range]);
 
   // Re-fetch the summary list (flag dots) and the open detail (banner) after a
   // threshold change so both reflect it immediately.
   async function reload() {
     try {
       setSummaries(await api.listDashboards());
-      if (selectedId != null) setDetail(await api.getDashboard(selectedId));
+      if (selectedId != null) setDetail(await api.getDashboard(selectedId, range ?? undefined));
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     }
@@ -91,23 +158,6 @@ export function DashboardsPanel({ active = true }: { active?: boolean }) {
   return (
     <div className="panel dash-panel">
       <div className="dash-topbar">
-        {/* Global dashboard controls: one window applies to whichever entity is
-            open (drives recent activity for both kinds + spend-by-category for
-            people), so you don't re-set it per building. */}
-        <div className="dash-window-setting">
-          <span className="dash-window-label">Window</span>
-          <div className="dash-windows">
-            {WINDOW_OPTIONS.map((w) => (
-              <button
-                key={w.days}
-                className={`preset${w.days === windowDays ? " active" : ""}`}
-                onClick={() => setWindowDays(w.days)}
-              >
-                {w.label}
-              </button>
-            ))}
-          </div>
-        </div>
         <ReconciliationStartDate onSaved={reload} />
       </div>
       <aside className="dash-list">
@@ -120,7 +170,14 @@ export function DashboardsPanel({ active = true }: { active?: boolean }) {
         {detail == null ? (
           <p className="muted">{selectedId == null ? "Pick an entity on the left." : "Loading…"}</p>
         ) : (
-          <DashDetail detail={detail} windowDays={windowDays} onChanged={reload} />
+          <DashDetail
+            detail={detail}
+            windowDays={windowDays}
+            range={range}
+            onWindowDays={setWindowDays}
+            onRange={setRange}
+            onChanged={reload}
+          />
         )}
       </section>
     </div>
@@ -166,24 +223,38 @@ function DashGroup({
 function DashDetail({
   detail,
   windowDays,
+  range,
+  onWindowDays,
+  onRange,
   onChanged,
 }: {
   detail: EntityDetail;
   windowDays: number;
+  range: { start: string; end: string } | null;
+  onWindowDays: (d: number) => void;
+  onRange: (r: { start: string; end: string } | null) => void;
   onChanged: () => void;
 }) {
-  const win = useMemo(
-    () => detail.windows.find((w) => w.days === windowDays) ?? detail.windows[0],
-    [detail, windowDays],
-  );
   const business = detail.kind === "business";
-  const winLabel = WINDOW_OPTIONS.find((w) => w.days === windowDays)?.label ?? "";
 
-  // Recent activity now follows the same window selector as spend-by-category.
+  // Which spend window (personal) + recent list to show: a custom range (the
+  // backend already scoped it) or a preset (filtered client-side).
+  const win = useMemo(
+    () =>
+      range
+        ? (detail.custom_window ?? undefined)
+        : (detail.windows.find((w) => w.days === windowDays) ?? detail.windows[0]),
+    [detail, windowDays, range],
+  );
+  const winLabel = range
+    ? `${range.start} → ${range.end}`
+    : (WINDOW_OPTIONS.find((w) => w.days === windowDays)?.label ?? "");
+
   const recentFiltered = useMemo(() => {
+    if (range) return detail.recent; // backend scoped it to the range already
     const cutoff = windowCutoffIso(windowDays);
     return cutoff ? detail.recent.filter((r) => r.posted_date >= cutoff) : detail.recent;
-  }, [detail.recent, windowDays]);
+  }, [detail.recent, windowDays, range]);
 
   return (
     <>
@@ -196,6 +267,14 @@ function DashDetail({
           )}
           <span className="muted"> · {detail.txn_count} transactions</span>
         </div>
+        {/* Window control sits next to the name (not the panel top) so it's in
+            view without scrolling. State is global — it carries across entities. */}
+        <WindowPicker
+          windowDays={windowDays}
+          range={range}
+          onWindowDays={onWindowDays}
+          onRange={onRange}
+        />
       </header>
 
       {business ? (

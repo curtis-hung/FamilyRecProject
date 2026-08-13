@@ -58,6 +58,19 @@ function buildGridTheme() {
   });
 }
 
+// Workspace row-height ("zoom"): drag the toolbar handle up/down to resize every
+// row; the choice is saved per browser. Text stays 13px — this is a density
+// control (fit more rows / read more easily), not a full page zoom.
+const ROW_HEIGHT_KEY = "workspace.rowHeight";
+const DEFAULT_ROW_HEIGHT = 42;
+const MIN_ROW_HEIGHT = 28;
+const MAX_ROW_HEIGHT = 80;
+
+function loadRowHeight(): number {
+  const v = Number(localStorage.getItem(ROW_HEIGHT_KEY));
+  return v >= MIN_ROW_HEIGHT && v <= MAX_ROW_HEIGHT ? v : DEFAULT_ROW_HEIGHT;
+}
+
 function FlagCell(params: ICellRendererParams<Transaction, FlagColor>) {
   const v = params.value ?? "green";
   return <span className={`flag-pill flag-${v}`} title={v} />;
@@ -160,6 +173,40 @@ export function TransactionsGrid({ active = true }: { active?: boolean }) {
   const cancelAiRef = useRef(false);
   const gridRef = useRef<AgGridReact<Transaction>>(null);
   const gridContext = useMemo(() => ({ onWhy: (id: number) => setWhyId(id) }), []);
+
+  // Row height ("zoom"): drag the toolbar handle up/down to resize rows.
+  const [rowHeight, setRowHeight] = useState<number>(loadRowHeight);
+  useEffect(() => {
+    // Re-measure existing rows when the height changes (throttled to one frame so
+    // dragging stays smooth even with many rows loaded).
+    const id = requestAnimationFrame(() => gridRef.current?.api?.resetRowHeights());
+    return () => cancelAnimationFrame(id);
+  }, [rowHeight]);
+
+  function startRowResize(e: React.MouseEvent) {
+    e.preventDefault();
+    const startY = e.clientY;
+    const startH = rowHeight;
+    let latest = startH;
+    const onMove = (ev: MouseEvent) => {
+      latest = Math.max(MIN_ROW_HEIGHT, Math.min(MAX_ROW_HEIGHT, startH + (ev.clientY - startY)));
+      setRowHeight(latest);
+    };
+    const onUp = () => {
+      window.removeEventListener("mousemove", onMove);
+      window.removeEventListener("mouseup", onUp);
+      document.body.classList.remove("row-resizing");
+      localStorage.setItem(ROW_HEIGHT_KEY, String(latest)); // persist on release
+    };
+    document.body.classList.add("row-resizing"); // ns-resize cursor + no text select
+    window.addEventListener("mousemove", onMove);
+    window.addEventListener("mouseup", onUp);
+  }
+
+  function resetRowHeight() {
+    setRowHeight(DEFAULT_ROW_HEIGHT);
+    localStorage.setItem(ROW_HEIGHT_KEY, String(DEFAULT_ROW_HEIGHT));
+  }
 
   // Rows actually shown in the grid — optionally collapsed to one per merchant.
   const displayRows = useMemo(
@@ -625,6 +672,16 @@ export function TransactionsGrid({ active = true }: { active?: boolean }) {
         <button className="ghost" onClick={() => loadRows().catch(() => {})}>
           Refresh
         </button>
+        <span
+          className="row-resize-handle"
+          role="separator"
+          aria-label="Drag to resize rows"
+          title="Drag up or down to resize the rows · double-click to reset"
+          onMouseDown={startRowResize}
+          onDoubleClick={resetRowHeight}
+        >
+          ↕ Rows
+        </span>
       </div>
 
       {error && <div className="panel-error">{error}</div>}
@@ -664,6 +721,7 @@ export function TransactionsGrid({ active = true }: { active?: boolean }) {
           <AgGridReact<Transaction>
             ref={gridRef}
             theme={gridTheme}
+            rowHeight={rowHeight}
             rowData={displayRows}
             columnDefs={columnDefs}
             defaultColDef={defaultColDef}

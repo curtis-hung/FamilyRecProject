@@ -458,6 +458,11 @@ input.loc-state {
   gap: 16px;
   align-items: start;
 }
+/* Dashboards use the full content width (override .panel's 720px cap) — the
+   detail column + activity tables benefit from the room. */
+.panel.dash-panel {
+  max-width: none;
+}
 .dash-list {
   display: flex;
   flex-direction: column;
@@ -583,8 +588,10 @@ input.loc-state {
 .dash-tally-row {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 16px;
+  /* flex-start (not space-between) so the tally + sparkline stay together on the
+     left instead of drifting apart when the panel is full-width. */
+  justify-content: flex-start;
+  gap: 32px;
   flex-wrap: wrap;
 }
 /* C2: per-building threshold banner + editor */
@@ -685,6 +692,20 @@ input.loc-state {
   display: flex;
   gap: 6px;
   flex-wrap: wrap;
+}
+.dash-window-picker {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 6px;
+}
+.dash-custom-range {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.dash-custom-range input {
+  padding: 4px 6px;
 }
 .dash-total {
   margin: 8px 0;
@@ -955,6 +976,68 @@ input.loc-state {
 .ctable .actions {
   width: 110px;
   text-align: right;
+}
+/* List panels (Categories, learned deposit rules): internal scroll with a
+   sticky, sortable header + a search toolbar. */
+.list-scroll {
+  max-height: 58vh;
+  overflow-y: auto;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+.list-scroll .ctable th {
+  position: sticky;
+  top: 0;
+  background: var(--panel);
+  z-index: 1;
+}
+.col-sort {
+  background: none;
+  border: none;
+  color: inherit;
+  font: inherit;
+  font-weight: 600;
+  padding: 0;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.col-sort:hover,
+.col-sort.active {
+  color: var(--text);
+}
+.col-sort-arrow {
+  font-size: 10px;
+  opacity: 0.4;
+}
+.col-sort.active .col-sort-arrow {
+  opacity: 1;
+}
+.drag-disabled {
+  opacity: 0.25;
+  cursor: not-allowed;
+}
+.list-reset {
+  white-space: nowrap;
+}
+.list-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.list-search {
+  flex: 1;
+  max-width: 280px;
+  /* Match the "Add a category…" input exactly. */
+  font: inherit;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--field-bg);
+  color: var(--text);
+  -webkit-appearance: none; /* strip the native type="search" pill + chrome */
+  appearance: none;
 }
 .editable {
   cursor: pointer;
@@ -1940,6 +2023,26 @@ input.loc-state {
 }
 .grid-toolbar .muted {
   flex: 1;
+}
+/* Drag up/down to resize the grid rows (double-click resets). */
+.row-resize-handle {
+  cursor: ns-resize;
+  user-select: none;
+  padding: 6px 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  color: var(--muted);
+  font-size: 13px;
+  white-space: nowrap;
+}
+.row-resize-handle:hover {
+  color: var(--text);
+  border-color: var(--accent);
+}
+body.row-resizing,
+body.row-resizing * {
+  cursor: ns-resize !important;
+  user-select: none;
 }
 
 .grid-empty {

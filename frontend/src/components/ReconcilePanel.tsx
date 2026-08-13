@@ -20,6 +20,7 @@ import {
   type UnmatchedDeposit,
 } from "../api";
 import { ImportPanel } from "./ImportPanel";
+import { SortHeader, cycleSort, type SortState } from "./common/TableSort";
 
 function isoToday(): string {
   return new Date().toISOString().slice(0, 10);
@@ -435,10 +436,32 @@ function DepositSplits({ reloadKey, onChanged }: { reloadKey: number; onChanged:
 
 // ─── Learned deposit → building rules (Chunk C) ─────────────────────────────────
 
+type DepSortKey = "payer" | "building" | "matched";
+
+function sortDepEntries(
+  entries: DepositMapEntry[],
+  sort: SortState<DepSortKey>,
+): DepositMapEntry[] {
+  if (!sort) return entries;
+  const dir = sort.dir === "asc" ? 1 : -1;
+  const cmp: Record<DepSortKey, (a: DepositMapEntry, b: DepositMapEntry) => number> = {
+    payer: (a, b) => a.payer_key.localeCompare(b.payer_key),
+    building: (a, b) => a.cost_center_name.localeCompare(b.cost_center_name),
+    matched: (a, b) => a.match_count - b.match_count,
+  };
+  return entries.slice().sort((a, b) => dir * cmp[sort.key](a, b));
+}
+
 function DepositAttributionRules({ reloadKey }: { reloadKey: number }) {
   const [entries, setEntries] = useState<DepositMapEntry[] | null>(null);
   const [buildings, setBuildings] = useState<CostCenter[]>([]);
   const [error, setError] = useState<string | null>(null);
+  const [sort, setSort] = useState<SortState<DepSortKey>>(null);
+  const [search, setSearch] = useState("");
+
+  function toggleSort(key: DepSortKey) {
+    setSort((cur) => cycleSort(cur, key, key === "matched" ? "desc" : "asc"));
+  }
 
   function load() {
     api.listDepositMap().then(setEntries).catch((e: Error) => setError(e.message));
@@ -479,6 +502,18 @@ function DepositAttributionRules({ reloadKey }: { reloadKey: number }) {
 
   if (entries === null) return null;
 
+  const q = search.trim().toLowerCase();
+  const filtersActive = sort !== null || q !== "";
+  const shown = sortDepEntries(
+    entries.filter(
+      (e) =>
+        !q ||
+        e.payer_key.toLowerCase().includes(q) ||
+        e.cost_center_name.toLowerCase().includes(q),
+    ),
+    sort,
+  );
+
   return (
     <div className="panel">
       <h2>Learned deposit attributions</h2>
@@ -486,7 +521,7 @@ function DepositAttributionRules({ reloadKey }: { reloadKey: number }) {
         When you assign a reimbursement deposit to a building in the workspace, we remember the payer
         so future deposits from them attribute automatically — even when the statement shows the
         management company's name instead of the building's. Uncertain deposits still wait on{" "}
-        <strong>Needs-Review</strong>. Re-point or forget a rule here.
+        <strong>Needs-Review</strong>. Search or click a column to sort; re-point or forget a rule here.
       </p>
       {error && <div className="panel-error">{error}</div>}
       {entries.length === 0 ? (
@@ -495,41 +530,83 @@ function DepositAttributionRules({ reloadKey }: { reloadKey: number }) {
           it'll show up here.
         </p>
       ) : (
-        <table className="ctable">
-          <thead>
-            <tr>
-              <th>Deposit payer (matched text)</th>
-              <th>Building</th>
-              <th className="num">Matched</th>
-              <th></th>
-            </tr>
-          </thead>
-          <tbody>
-            {entries.map((e) => (
-              <tr key={e.id}>
-                <td>{e.payer_key}</td>
-                <td>
-                  <select
-                    value={e.cost_center_id}
-                    onChange={(ev) => repoint(e.id, Number(ev.target.value))}
-                  >
-                    {buildings.map((b) => (
-                      <option key={b.id} value={b.id}>
-                        {b.name}
-                      </option>
-                    ))}
-                  </select>
-                </td>
-                <td className="num">{e.match_count}</td>
-                <td className="actions">
-                  <button className="ghost" onClick={() => forget(e.id)}>
-                    Forget
-                  </button>
-                </td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
+        <>
+          <div className="list-toolbar">
+            <input
+              type="search"
+              className="list-search"
+              placeholder="Search payer or building…"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+            />
+            {filtersActive && (
+              <button
+                className="ghost list-reset"
+                onClick={() => {
+                  setSort(null);
+                  setSearch("");
+                }}
+              >
+                Clear
+              </button>
+            )}
+          </div>
+          <div className="list-scroll">
+            <table className="ctable">
+              <thead>
+                <tr>
+                  <SortHeader
+                    label="Deposit payer (matched text)"
+                    sortKey="payer"
+                    sort={sort}
+                    onSort={toggleSort}
+                  />
+                  <SortHeader label="Building" sortKey="building" sort={sort} onSort={toggleSort} />
+                  <SortHeader
+                    label="Matched"
+                    sortKey="matched"
+                    sort={sort}
+                    onSort={toggleSort}
+                    className="num"
+                  />
+                  <th></th>
+                </tr>
+              </thead>
+              <tbody>
+                {shown.map((e) => (
+                  <tr key={e.id}>
+                    <td>{e.payer_key}</td>
+                    <td>
+                      <select
+                        value={e.cost_center_id}
+                        onChange={(ev) => repoint(e.id, Number(ev.target.value))}
+                      >
+                        {buildings.map((b) => (
+                          <option key={b.id} value={b.id}>
+                            {b.name}
+                          </option>
+                        ))}
+                      </select>
+                    </td>
+                    <td className="num">{e.match_count}</td>
+                    <td className="actions">
+                      <button className="ghost" onClick={() => forget(e.id)}>
+                        Forget
+                      </button>
+                    </td>
+                  </tr>
+                ))}
+                {shown.length === 0 && (
+                  <tr>
+                    <td colSpan={4} className="muted">
+                      No rules match your search.
+                    </td>
+                  </tr>
+                )}
+              </tbody>
+            </table>
+          </div>
+        </>
       )}
     </div>
   );

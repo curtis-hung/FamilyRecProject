@@ -4,6 +4,41 @@ Running log of meaningful decisions and their reasoning. Newest entries at the t
 
 ---
 
+## 2026-07-28 — Workspace grid: drag-to-resize row height ("zoom")
+
+**Context:** Trainer wanted to "zoom" the Workspace rows to fit more on screen / scroll faster, without the browser's global zoom blowing up the whole app.
+
+**Decision:** Added a **↕ Rows** handle in the grid toolbar — press and drag up/down to set the grid's uniform row height live (drag down = taller), double-click to reset, clamped 28–80px (default 42). The chosen height is persisted in `localStorage` (`workspace.rowHeight`) per the trainer's request. Implemented via AG Grid's `rowHeight` prop + `api.resetRowHeights()` (throttled to one `requestAnimationFrame` during drag). Text stays 13px — this is a density control, not a font zoom. **Columns were already drag-resizable** (`defaultColDef.resizable`), so this completes the Excel-style "resize cells" pair. Rows share one height in a data grid, so per-row drag (true Excel) isn't possible — a uniform row-height control is the practical equivalent (confirmed with the trainer before building).
+
+**Reasoning:** delivers the "fit more rows, move up/down quickly" outcome with a discoverable handle; scoped to the grid, not global zoom. `tsc` + `vite build` clean.
+
+---
+
+## 2026-07-28 — Categories tab: internal scroll + sortable columns
+
+**Context:** With many categories the tab became one long page scroll, and there was no way to reorder the *view* (only the saved manual drag order).
+
+**Decision:** Wrapped the list in an internal scroll (`max-height` + `overflow-y`, sticky header) so the page doesn't grow unbounded. Made the column headers clickable to sort — **Name** (A→Z / Z→A), a new **Tagged** column (most / least tagged), **Status** (active / inactive first); a third click on a column returns to manual order. Added a **name search** box that filters the list. Both a column sort **and** an active search **pause drag** (mirrors the Rules tab's search-pauses-drag rule, since a filtered/sorted view can't be manually reordered coherently); a **"Manual order"** button clears both to re-enable dragging. Frontend-only — all the data (name/count/active) was already loaded.
+
+**Reasoning:** ergonomics for a growing category list without disturbing the manual `sort_order` (still the pickers' order). `tsc` + `vite build` clean.
+
+**Follow-up (same day):** extracted the sort header + click-cycle helper into `components/common/TableSort.tsx` and generalized the scroll/search CSS to `.list-*` (from `.cat-*`), then applied the same treatment to the Reconcile tab's **Learned deposit attributions** panel — search (payer or building), sortable **Payer / Building / Matched** columns, and internal scroll. That panel has no manual drag order, so there's no drag/sort tension there; a **Clear** button resets sort + search.
+
+---
+
+## 2026-07-28 — Dashboards UX: window next to entity, custom date range, full-width
+
+**Context:** Follow-up trainer feedback on the dashboards.
+
+**Decisions:**
+- **Window selector moved next to the entity name** (detail header), keeping the state **global** (in the panel) so it still carries across entities — the 2026-07-23 top-bar placement meant scrolling up to change it. (Supersedes that placement *for the window only*; the reconciliation-start-date control stays in the top bar.)
+- **Custom date range** added alongside 30d/90d/1y/All: a "Custom" button reveals from/to date inputs and re-fetches the detail scoped to that range. `entity_detail` gained optional `range_start`/`range_end` (computed from the already-loaded transactions — no extra query): for a person it returns a `custom_window` (spend-by-category over the range), and for both kinds it scopes `recent` to the range (so ranges older than the top-200 all-time list are reachable). Presets stay client-side/instant (one fetch); only custom triggers a refetch.
+- **Dashboards go full-width** (`.panel.dash-panel { max-width: none }`, overriding `.panel`'s 720px cap). Changed `.dash-tally-row` to cluster left (was `space-between`) so the tally + sparkline don't drift apart when wide.
+
+**Reasoning:** ergonomics for the daily dashboard loop. Verified: **210 pytest** (3 new: custom-range scopes personal spend + recent, business scopes recent-not-tally, endpoint accepts range), `tsc` + `vite build` clean.
+
+---
+
 ## 2026-07-23 — Reconciliation Chunk C4: lump-sum deposit split across buildings (2.6)
 
 **Context:** One reimbursement deposit can cover multiple buildings (a management company's single check for several properties) and/or multiple months. Trainer confirmed **both happen**. C3 carry-forward already nets a single-building lump sum across months (the deposit reduces the running balance), so the remaining gap is the **multi-building split** — today a deposit attaches to one building only.

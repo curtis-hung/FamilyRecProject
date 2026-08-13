@@ -386,6 +386,7 @@ export interface EntityDetail {
   cumulative: SparkPoint[];
   windows: WindowSpend[];
   recent: DashboardRecentTxn[];
+  custom_window: WindowSpend | null; // set when fetched with a custom date range
 }
 
 // Flag dock (slice 1A.10).
@@ -1050,7 +1051,12 @@ export const api = {
     sendJson<AiSettings>("PUT", "/api/ai/settings", patch),
 
   listDashboards: () => getJson<EntitySummary[]>("/api/dashboards"),
-  getDashboard: (id: number) => getJson<EntityDetail>(`/api/dashboards/${id}`),
+  getDashboard: (id: number, range?: { start: string; end: string }) =>
+    getJson<EntityDetail>(
+      range
+        ? `/api/dashboards/${id}?range_start=${range.start}&range_end=${range.end}`
+        : `/api/dashboards/${id}`,
+    ),
 
   getDock: () => getJson<DockData>("/api/dock"),
   snoozeDock: (entryKey: string, until: string) =>

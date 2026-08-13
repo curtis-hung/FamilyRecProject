@@ -11,6 +11,22 @@ import { useEffect, useState } from "react";
 import { SortableList, SortableRow, DragHandle, type DragProps } from "./common/SortableList";
 import { confirmCascadeDelete } from "./common/confirmDelete";
 import { api, type Category } from "../api";
+import { SortHeader, cycleSort, type SortState } from "./common/TableSort";
+
+type SortKey = "name" | "count" | "status";
+
+// Client-side sort of the non-sentinel categories. null = the saved manual
+// (drag) order — the order categories appear in pickers.
+function sortRows(rows: Category[], sort: SortState<SortKey>): Category[] {
+  if (sort === null) return rows.slice().sort((a, b) => a.sort_order - b.sort_order);
+  const dir = sort.dir === "asc" ? 1 : -1;
+  const cmp: Record<SortKey, (a: Category, b: Category) => number> = {
+    name: (a, b) => a.name.localeCompare(b.name),
+    count: (a, b) => a.transaction_count - b.transaction_count,
+    status: (a, b) => Number(b.is_active) - Number(a.is_active), // asc = active first
+  };
+  return rows.slice().sort((a, b) => dir * cmp[sort.key](a, b));
+}
 
 export function CategoriesPanel() {
   const [rows, setRows] = useState<Category[] | null>(null);
@@ -18,6 +34,14 @@ export function CategoriesPanel() {
   const [error, setError] = useState<string | null>(null);
   const [savingId, setSavingId] = useState<number | null>(null);
   const [reassigningId, setReassigningId] = useState<number | null>(null);
+  const [sort, setSort] = useState<SortState<SortKey>>(null); // null = manual (drag) order
+  const [search, setSearch] = useState("");
+
+  // First click sorts (name/status A→Z, tagged most-first), a second reverses, a
+  // third returns to the manual drag order.
+  function toggleSort(key: SortKey) {
+    setSort((cur) => cycleSort(cur, key, key === "count" ? "desc" : "asc"));
+  }
 
   async function reload() {
     setRows(await api.listCategories({ include_sentinels: true }));
@@ -128,22 +152,43 @@ export function CategoriesPanel() {
     );
   }
 
-  const nonSentinelOrdered = rows
-    .filter((r) => !r.is_sentinel)
-    .slice()
-    .sort((a, b) => a.sort_order - b.sort_order);
-  const sentinels = rows.filter((r) => r.is_sentinel);
+  const q = search.trim().toLowerCase();
+  const searchActive = q !== "";
+  const matches = (c: Category) => c.name.toLowerCase().includes(q);
+  const nonSentinel = rows.filter((r) => !r.is_sentinel && (!searchActive || matches(r)));
+  const displayRows = sortRows(nonSentinel, sort);
+  const sentinels = rows.filter((r) => r.is_sentinel && (!searchActive || matches(r)));
+  // Reassign targets are the full active set — never filtered by the search.
   const activeTargets = rows.filter((r) => r.is_active);
+  // Drag reorder only makes sense over the full list in manual order.
+  const dragEnabled = sort === null && !searchActive;
+
+  const renderRow = (c: Category, drag?: DragProps) => (
+    <CategoryRow
+      key={c.id}
+      drag={drag}
+      row={c}
+      busy={savingId === c.id}
+      reassigning={reassigningId === c.id}
+      reassignTargets={activeTargets.filter((t) => t.id !== c.id)}
+      onRename={(name) => rename(c.id, name)}
+      onToggleActive={(active) => toggleActive(c.id, active)}
+      onDelete={() => remove(c)}
+      onStartReassign={() => setReassigningId(c.id)}
+      onCancelReassign={() => setReassigningId(null)}
+      onReassign={(toId) => reassign(c, toId)}
+    />
+  );
 
   return (
     <div className="panel">
       <h2>Categories</h2>
       <p className="panel-help">
-        Drag a row to reorder. Click a name to rename. <strong>Reassign all</strong> moves
-        every transaction tagged with this category to another one — useful for emptying
-        the sentinel "Uncategorized" in bulk, or for consolidating an old category before
-        deleting it. <strong>Delete</strong> on a category with transactions will offer
-        to also delete those transactions; otherwise pick "Reassign all" first.
+        <strong>Drag</strong> a row to set the manual order (used in category pickers). Or{" "}
+        <strong>search</strong> / click a <strong>column header</strong> to sort — searching or
+        sorting pauses drag; hit <strong>Manual order</strong> to re-enable it. Click a name to
+        rename. <strong>Reassign all</strong> moves every transaction tagged with a category to
+        another — useful for emptying the sentinel "Uncategorized", or consolidating before a delete.
       </p>
 
       <form className="add-form" onSubmit={addCategory}>
@@ -159,57 +204,78 @@ export function CategoriesPanel() {
 
       {error && <div className="panel-error">{error}</div>}
 
-      <table className="ctable">
-        <thead>
-          <tr>
-            <th></th>
-            <th>Name</th>
-            <th>Status</th>
-            <th></th>
-          </tr>
-        </thead>
-        <tbody>
-          <SortableList ids={nonSentinelOrdered.map((r) => r.id)} onReorder={handleReorder}>
-            {nonSentinelOrdered.map((c) => (
-              <SortableRow key={c.id} id={c.id}>
-                {(drag) => (
-                  <CategoryRow
-                    drag={drag}
-                    row={c}
-                    busy={savingId === c.id}
-                    reassigning={reassigningId === c.id}
-                    reassignTargets={activeTargets.filter((t) => t.id !== c.id)}
-                    onRename={(name) => rename(c.id, name)}
-                    onToggleActive={(active) => toggleActive(c.id, active)}
-                    onDelete={() => remove(c)}
-                    onStartReassign={() => setReassigningId(c.id)}
-                    onCancelReassign={() => setReassigningId(null)}
-                    onReassign={(toId) => reassign(c, toId)}
-                  />
-                )}
-              </SortableRow>
+      <div className="list-toolbar">
+        <input
+          type="search"
+          className="list-search"
+          placeholder="Search categories…"
+          value={search}
+          onChange={(e) => setSearch(e.target.value)}
+        />
+        {!dragEnabled && (
+          <button
+            className="ghost list-reset"
+            onClick={() => {
+              setSort(null);
+              setSearch("");
+            }}
+          >
+            ↕ Manual order (drag)
+          </button>
+        )}
+      </div>
+
+      <div className="list-scroll">
+        <table className="ctable">
+          <thead>
+            <tr>
+              <th></th>
+              <SortHeader label="Name" sortKey="name" sort={sort} onSort={toggleSort} />
+              <SortHeader label="Tagged" sortKey="count" sort={sort} onSort={toggleSort} className="num" />
+              <SortHeader label="Status" sortKey="status" sort={sort} onSort={toggleSort} />
+              <th></th>
+            </tr>
+          </thead>
+          <tbody>
+            {dragEnabled ? (
+              <SortableList ids={displayRows.map((r) => r.id)} onReorder={handleReorder}>
+                {displayRows.map((c) => (
+                  <SortableRow key={c.id} id={c.id}>
+                    {(drag) => renderRow(c, drag)}
+                  </SortableRow>
+                ))}
+              </SortableList>
+            ) : (
+              displayRows.map((c) => renderRow(c))
+            )}
+            {sentinels.map((c) => (
+              <SentinelRow
+                key={c.id}
+                row={c}
+                busy={savingId === c.id}
+                reassigning={reassigningId === c.id}
+                reassignTargets={activeTargets.filter((t) => t.id !== c.id)}
+                onStartReassign={() => setReassigningId(c.id)}
+                onCancelReassign={() => setReassigningId(null)}
+                onReassign={(toId) => reassign(c, toId)}
+              />
             ))}
-          </SortableList>
-          {sentinels.map((c) => (
-            <SentinelRow
-              key={c.id}
-              row={c}
-              busy={savingId === c.id}
-              reassigning={reassigningId === c.id}
-              reassignTargets={activeTargets.filter((t) => t.id !== c.id)}
-              onStartReassign={() => setReassigningId(c.id)}
-              onCancelReassign={() => setReassigningId(null)}
-              onReassign={(toId) => reassign(c, toId)}
-            />
-          ))}
-        </tbody>
-      </table>
+            {displayRows.length === 0 && sentinels.length === 0 && (
+              <tr>
+                <td colSpan={5} className="muted">
+                  {searchActive ? "No categories match your search." : "No categories yet."}
+                </td>
+              </tr>
+            )}
+          </tbody>
+        </table>
+      </div>
     </div>
   );
 }
 
 interface CategoryRowProps {
-  drag: DragProps;
+  drag?: DragProps; // absent when a column sort is active (drag paused)
   row: Category;
   busy: boolean;
   reassigning: boolean;
@@ -233,9 +299,15 @@ function CategoryRow(props: CategoryRowProps) {
   }
 
   return (
-    <tr ref={drag.setNodeRef} style={drag.style} className={!row.is_active ? "inactive" : undefined}>
+    <tr ref={drag?.setNodeRef} style={drag?.style} className={!row.is_active ? "inactive" : undefined}>
       <td className="drag-cell">
-        <DragHandle {...drag.handleProps} />
+        {drag ? (
+          <DragHandle {...drag.handleProps} />
+        ) : (
+          <span className="drag-disabled" title="Sorting is active — use Manual order to drag">
+            ↕
+          </span>
+        )}
       </td>
       <td>
         {editing ? (
@@ -253,14 +325,16 @@ function CategoryRow(props: CategoryRowProps) {
             }}
           />
         ) : (
-          <>
-            <span className="editable" onClick={() => setEditing(true)} title="Click to rename">
-              {row.name}
-            </span>
-            {row.transaction_count > 0 && (
-              <em className="count-badge"> {row.transaction_count} tagged</em>
-            )}
-          </>
+          <span className="editable" onClick={() => setEditing(true)} title="Click to rename">
+            {row.name}
+          </span>
+        )}
+      </td>
+      <td className="num">
+        {row.transaction_count > 0 ? (
+          row.transaction_count
+        ) : (
+          <span className="muted">—</span>
         )}
       </td>
       <td className="status">{row.is_active ? "Active" : "Inactive"}</td>
@@ -328,8 +402,12 @@ function SentinelRow({
       <td>
         <span className="muted">{row.name}</span>
         <em className="badge"> sentinel</em>
-        {row.transaction_count > 0 && (
-          <em className="count-badge"> {row.transaction_count} tagged</em>
+      </td>
+      <td className="num">
+        {row.transaction_count > 0 ? (
+          row.transaction_count
+        ) : (
+          <span className="muted">—</span>
         )}
       </td>
       <td className="status">{row.is_active ? "Active" : "Inactive"}</td>
