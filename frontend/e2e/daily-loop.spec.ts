@@ -1,0 +1,170 @@
+// The operator's daily loop, end to end in a real browser (decision 2026-10-05):
+// first launch → import a card statement (catching reversed signs) → see it in
+// the grid → building balance on the dashboard → import the reimbursement
+// statement → run a reconciliation. Each test builds on the previous one's data,
+// so they run in order against one throwaway database (playwright.config.ts).
+//
+// Setup the UI isn't testing here (adding accounts, tagging two charges) goes
+// through the same HTTP API the UI uses, to keep the tests short and focused.
+
+import { expect, test, type Page } from "@playwright/test";
+
+test.describe.configure({ mode: "serial" });
+
+const PASSPHRASE = "e2e test passphrase";
+const BUILDING = "Maple Court";
+
+// A card export that writes charges as POSITIVE numbers (the payment negative) —
+// exactly the case the "amount style" setting exists for.
+const CARD_CSV = [
+  "Date,Description,Amount",
+  "09/02/2026,STARBUCKS STORE 1234,5.25",
+  "09/03/2026,WHOLE FOODS MKT,82.34",
+  "09/05/2026,SHELL OIL,40.00",
+  "09/08/2026,DELTA AIR LINES,345.10",
+  "09/10/2026,PAYMENT THANK YOU,-500.00",
+].join("\n");
+
+// The central (reimbursement) account: one deposit naming the building.
+const CENTRAL_CSV = ["Date,Description,Amount", `09/20/2026,ACH DEPOSIT ${BUILDING} REIMB,100.00`].join(
+  "\n",
+);
+
+// One page for the whole run, so the unlocked session carries between tests.
+let page: Page;
+test.beforeAll(async ({ browser }) => {
+  page = await browser.newPage();
+});
+test.afterAll(async () => {
+  await page.close();
+});
+
+async function api<T>(method: string, path: string, data?: unknown): Promise<T> {
+  const res = await page.request.fetch(path, { method, data });
+  expect(res.ok(), `${method} ${path} → ${res.status()} ${await res.text()}`).toBeTruthy();
+  return (await res.json()) as T;
+}
+
+function nav(name: string) {
+  return page.getByRole("navigation", { name: "Primary" }).getByRole("button", { name, exact: true });
+}
+
+async function dropFile(name: string, csv: string) {
+  await page
+    .locator('input[type="file"]')
+    .setInputFiles({ name, mimeType: "text/csv", buffer: Buffer.from(csv) });
+}
+
+test("first launch: create the encrypted database and finish setup", async () => {
+  await page.goto("/");
+  await expect(page.getByRole("heading", { name: "Set a passphrase" })).toBeVisible();
+  const pw = page.locator('input[type="password"]');
+  await pw.nth(0).fill(PASSPHRASE);
+  await pw.nth(1).fill(PASSPHRASE);
+  await page.getByRole("button", { name: "Create database" }).click();
+
+  // Setup wizard: keep the defaults, add one building.
+  await page.getByRole("button", { name: "Next" }).click(); // → Buildings
+  await page.getByPlaceholder("Building name (e.g. Building 1)").fill(BUILDING);
+  while (await page.getByRole("button", { name: "Next" }).isVisible()) {
+    await page.getByRole("button", { name: "Next" }).click();
+  }
+  await page.getByRole("button", { name: "Finish setup" }).click();
+  await expect(nav("Workspace")).toBeVisible();
+});
+
+test("card import: reversed signs are flagged, then fixed with the amount style", async () => {
+  // Count every charge from January, so the September statement lands in the tally.
+  await api("PUT", "/api/setup/reconciliation-start-date", {
+    reconciliation_start_date: "2026-01-01",
+  });
+  await api("POST", "/api/accounts", {
+    display_name: "Positive-charge card",
+    bank: "generic",
+    last4: "4242",
+  });
+
+  await nav("Import").click();
+  await dropFile("card.csv", CARD_CSV);
+  const form = page.locator(".mapping");
+  await expect(form).toBeVisible();
+
+  // The suggested style is "money out is negative", so these charges would
+  // import as money IN — the preview warns.
+  await expect(form.locator(".sign-warning")).toContainText("4 of 5 rows are money IN");
+
+  await form.getByLabel(/Amount style/).selectOption("positive_out");
+  await expect(form.locator(".sign-warning")).toHaveCount(0);
+  await expect(form.locator(".live-preview")).toContainText("-$82.34");
+
+  await form.getByRole("button", { name: "Import", exact: true }).click();
+  await expect(page.locator(".result-toast")).toContainText("Imported 5 new rows");
+});
+
+test("workspace grid shows the imported charges as money out", async () => {
+  await nav("Workspace").click();
+  const grid = page.locator(".ag-root");
+  await expect(grid.getByText("WHOLE FOODS MKT").first()).toBeVisible();
+  await expect(grid.getByText("-$82.34").first()).toBeVisible();
+  await expect(grid.getByText("$500.00").first()).toBeVisible(); // the payment, money in
+});
+
+test("dashboard: the building's running tally sums its charges", async () => {
+  // Tag two charges to the building (the grid edit path, via its API).
+  const ccs = await api<{ id: number; name: string }[]>("GET", "/api/cost-centers");
+  const building = ccs.find((c) => c.name === BUILDING);
+  expect(building, "building created by the setup wizard").toBeTruthy();
+  const list = await api<{ rows: { id: number; description_raw: string }[] }>(
+    "GET",
+    "/api/transactions?flag=all",
+  );
+  for (const desc of ["WHOLE FOODS MKT", "DELTA AIR LINES"]) {
+    const t = list.rows.find((r) => r.description_raw === desc);
+    expect(t, desc).toBeTruthy();
+    await api("PATCH", `/api/transactions/${t!.id}`, { cost_center_id: building!.id });
+  }
+
+  await nav("Dashboards").click();
+  await page.locator(".dash-list").getByText(BUILDING).click();
+  await expect(page.locator(".dash-tally")).toHaveText("-$427.44"); // 82.34 + 345.10 owed
+});
+
+test("reconcile: a named deposit is attributed and a run reports the balance", async () => {
+  await api("POST", "/api/accounts/central", { display_name: "Family Reimbursement" });
+
+  await nav("Reconcile").click();
+  await dropFile("central.csv", CENTRAL_CSV);
+  const form = page.locator(".mapping");
+  await expect(form).toBeVisible();
+  await form.getByRole("button", { name: "Import", exact: true }).click();
+  await expect(page.locator(".result-toast")).toContainText("Imported 1 new row");
+
+  const runForm = page.locator(".recon-runform");
+  await runForm.getByLabel("From").fill("2026-09-01");
+  await runForm.getByLabel("To").fill("2026-09-30");
+  await runForm.getByRole("button", { name: "Run reconciliation" }).click();
+
+  // The statements don't cover all of September, so the coverage gate asks first.
+  await expect(page.locator(".recon-coverage-gate")).toBeVisible();
+  await page.getByRole("button", { name: "Run anyway" }).click();
+
+  // $427.44 charged − $100.00 reimbursed = $327.44 still owed by the building.
+  const report = page.locator(".recon-report");
+  await expect(report).toContainText(BUILDING);
+  await expect(report).toContainText("balance $327.44");
+});
+
+test("a remembered layout can be undone and re-mapped", async () => {
+  // Re-upload the card file: its layout is remembered, so it imports straight
+  // away (all 5 rows are duplicates now) — no mapping form.
+  await nav("Import").click();
+  await dropFile("card.csv", CARD_CSV);
+  await expect(page.locator(".result-toast")).toContainText("Imported 0 new rows; 5 skipped");
+
+  // "Undo & re-map" reopens the form with the remembered mapping, amount style included.
+  page.once("dialog", (d) => d.accept());
+  await page.getByRole("button", { name: "Undo & re-map" }).click();
+  const form = page.locator(".mapping");
+  await expect(form).toContainText("Fix the mapping for this layout");
+  await expect(form.getByLabel(/Amount style/)).toHaveValue("positive_out");
+});

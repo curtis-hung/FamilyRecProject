@@ -52,3 +52,8 @@ secrets.enc
 
 # macOS app-data path used during dev (rare to surface in repo, but safe)
 "Library/Application Support/FamilyOfficeRecon/"
+
+# Playwright (browser end-to-end tests)
+frontend/test-results/
+frontend/playwright-report/
+frontend/blob-report/

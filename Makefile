@@ -12,7 +12,7 @@ PY := $(VENV)/bin/python
 PIP := $(VENV)/bin/pip
 UVICORN := $(VENV)/bin/uvicorn
 
-.PHONY: help setup backend-setup frontend-setup dev backend frontend clean reset-dev-db typecheck test
+.PHONY: help setup backend-setup frontend-setup dev backend frontend clean reset-dev-db typecheck test e2e
 
 help:
 	@echo "Reconciling Tool — make targets"
@@ -23,6 +23,7 @@ help:
 	@echo "  frontend        Run only the frontend (vite on :5173)"
 	@echo "  typecheck       Run frontend TS check + backend ruff lint"
 	@echo "  test            Run backend pytest suite (adapter sign-convention + ingest)"
+	@echo "  e2e             Run browser end-to-end tests (Playwright) on a throwaway DB"
 	@echo "  reset-dev-db    Delete the local dev DB so the next boot triggers the create-passphrase flow"
 	@echo "  clean           Remove venv, node_modules, build artefacts"
 	@echo ""
@@ -41,6 +42,7 @@ backend-setup:
 frontend-setup:
 	@command -v npm >/dev/null 2>&1 || { echo "ERROR: npm not found. Install Node.js."; exit 1; }
 	cd $(FRONTEND_DIR) && npm install
+	cd $(FRONTEND_DIR) && npx playwright install chromium
 
 dev:
 	@test -x $(UVICORN) || { echo "Backend venv missing. Run 'make setup' first."; exit 1; }
@@ -64,6 +66,13 @@ typecheck:
 test:
 	@test -x $(VENV)/bin/pytest || { echo "pytest missing. Run 'make setup' (installs backend[dev])."; exit 1; }
 	$(VENV)/bin/pytest -q $(BACKEND_DIR)/tests
+
+# Browser end-to-end tests: Playwright boots its own backend (throwaway encrypted
+# DB, port 8765) and Vite (port 5174), so a running `make dev` is unaffected.
+# First time only: `cd frontend && npx playwright install chromium`.
+e2e:
+	@test -x $(UVICORN) || { echo "Backend venv missing. Run 'make setup' first."; exit 1; }
+	cd $(FRONTEND_DIR) && npx playwright test
 
 reset-dev-db:
 	@DATA_DIR="$$HOME/Library/Application Support/FamilyOfficeRecon"; \

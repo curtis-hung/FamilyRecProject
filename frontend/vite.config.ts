@@ -8,7 +8,9 @@ export default defineConfig({
     strictPort: true,
     proxy: {
       "/api": {
-        target: "http://127.0.0.1:8000",
+        // RECON_API_URL lets the browser tests (`make e2e`) point the UI at their
+        // own backend on a throwaway DB, leaving a running `make dev` alone.
+        target: process.env.RECON_API_URL ?? "http://127.0.0.1:8000",
         changeOrigin: false,
       },
     },
