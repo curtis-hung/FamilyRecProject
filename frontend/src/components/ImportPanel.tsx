@@ -22,6 +22,7 @@ import {
   fileToBase64,
   formatCents,
   type Account,
+  type AmountStyle,
   type ColumnMapping,
   type ImportPreview,
   type ImportResult,
@@ -34,7 +35,8 @@ import { LivePreview, useDebouncedPreview } from "./common/LivePreview";
 type Phase =
   | { kind: "idle" }
   | { kind: "previewing" }
-  | { kind: "mapping"; preview: ImportPreview }
+  // `initial` pre-fills the form (the mapping being corrected by "Undo & re-map").
+  | { kind: "mapping"; preview: ImportPreview; initial?: ColumnMapping }
   | { kind: "importing" }
   | { kind: "result"; result: ImportResult };
 
@@ -62,6 +64,9 @@ export function ImportPanel({
   // plus any "force-import as new", which each create a NEW source_file). Undo
   // must delete all of them, else forced rows are orphaned.
   const importedFileIdsRef = useRef<Set<number>>(new Set());
+  // The file's preview (headers etc.), kept so "Undo & re-map" can reopen the
+  // mapping form after a saved layout was auto-applied.
+  const previewRef = useRef<ImportPreview | null>(null);
 
   useEffect(() => {
     if (pinned) return; // pinned to a specific account — nothing to fetch
@@ -81,24 +86,43 @@ export function ImportPanel({
     setError(null);
   }
 
-  async function undoImport() {
+  // Delete every source_file this result session created (initial + any forced
+  // rows). Returns false if nothing was undone (declined, or an error).
+  async function deleteSessionImports(message: string): Promise<boolean> {
     const ids = [...importedFileIdsRef.current];
-    if (ids.length === 0) return;
-    if (
-      !window.confirm(
-        "Undo this import? It removes the rows that were just imported (e.g. if you " +
-          "picked the wrong account). You can re-import the file afterward.",
-      )
-    )
-      return;
+    if (ids.length > 0 && !window.confirm(message)) return false;
     try {
-      // Delete every source_file this session created (initial + any forced rows).
       for (const id of ids) await api.deleteImport(id);
+      importedFileIdsRef.current = new Set();
       setHistoryKey((k) => k + 1);
-      reset();
+      onImported?.();
+      return true;
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
+      return false;
     }
+  }
+
+  async function undoImport() {
+    const ok = await deleteSessionImports(
+      "Undo this import? It removes the rows that were just imported (e.g. if you " +
+        "picked the wrong account). You can re-import the file afterward.",
+    );
+    if (ok) reset();
+  }
+
+  // Wrong columns or signs on a remembered layout: remove what was just imported
+  // and reopen the mapping form pre-filled with the mapping that was used. Saving
+  // from there overwrites the remembered mapping for this layout.
+  async function undoAndRemap() {
+    const preview = previewRef.current;
+    const used = importMappingRef.current;
+    if (!preview || !used) return;
+    const ok = await deleteSessionImports(
+      "Undo this import and fix the column mapping? The rows just imported are removed; " +
+        "you'll re-import with the corrected mapping.",
+    );
+    if (ok) setPhase({ kind: "mapping", preview, initial: used });
   }
 
   async function handleFile(file: File) {
@@ -116,6 +140,7 @@ export function ImportPanel({
     setPhase({ kind: "previewing" });
     try {
       const preview = await api.previewImport(accountId, file.name, content, contentB64);
+      previewRef.current = preview;
       if (preview.saved_mapping) {
         // Known layout → auto-apply and import.
         await doImport(preview.saved_mapping, false);
@@ -264,7 +289,9 @@ export function ImportPanel({
 
           {phase.kind === "mapping" && accountId != null && fileRef.current && (
             <MappingForm
+              key={phase.initial ? "remap" : "new"}
               preview={phase.preview}
+              initial={phase.initial}
               accountId={accountId}
               content={fileRef.current.content}
               contentB64={fileRef.current.contentB64}
@@ -279,6 +306,7 @@ export function ImportPanel({
               mapping={importMappingRef.current}
               onForce={(mapping, key) => forceImport(mapping, key, phase.result)}
               onUndo={undoImport}
+              onRemap={previewRef.current ? undoAndRemap : undefined}
               onDone={reset}
             />
           )}
@@ -301,8 +329,15 @@ export function ImportPanel({
 
 // ─── Column-mapping form ────────────────────────────────────────────────────────
 
+const AMOUNT_STYLES: { value: AmountStyle; label: string }[] = [
+  { value: "signed", label: "One column — money out is negative (e.g. -82.34)" },
+  { value: "positive_out", label: "One column — money out is positive (charges are 82.34)" },
+  { value: "debit_credit", label: "Two columns — Debit (money out) and Credit (money in)" },
+];
+
 function MappingForm({
   preview,
+  initial,
   accountId,
   content,
   contentB64,
@@ -310,29 +345,39 @@ function MappingForm({
   onSubmit,
 }: {
   preview: ImportPreview;
+  initial?: ColumnMapping;
   accountId: number;
   content: string;
   contentB64: string | null;
   onCancel: () => void;
   onSubmit: (mapping: ColumnMapping, save: boolean) => void;
 }) {
-  const suggestion = preview.suggested_mapping;
+  const suggestion = initial ?? preview.suggested_mapping;
   const [txDate, setTxDate] = useState(suggestion?.transaction_date ?? "");
   const [postedDate, setPostedDate] = useState(suggestion?.posted_date ?? "");
+  const [amountStyle, setAmountStyle] = useState<AmountStyle>(
+    suggestion?.amount_style ?? "signed",
+  );
   const [amount, setAmount] = useState(suggestion?.amount ?? "");
+  const [debit, setDebit] = useState(suggestion?.debit ?? "");
+  const [credit, setCredit] = useState(suggestion?.credit ?? "");
   const [description, setDescription] = useState<string[]>(suggestion?.description ?? []);
   const [reference, setReference] = useState(suggestion?.reference ?? "");
   const [notes, setNotes] = useState(suggestion?.notes ?? "");
   const [save, setSave] = useState(true);
 
   const headers = preview.headers;
-  const valid = txDate && amount && description.length > 0;
+  const twoCols = amountStyle === "debit_credit";
+  const valid = txDate && (twoCols ? debit && credit : amount) && description.length > 0;
 
   function buildMapping(): ColumnMapping {
     return {
       transaction_date: txDate,
       posted_date: postedDate || txDate,
-      amount,
+      amount_style: amountStyle,
+      amount: twoCols ? null : amount,
+      debit: twoCols ? debit : null,
+      credit: twoCols ? credit : null,
       description,
       reference: reference || null,
       notes: notes || null,
@@ -343,7 +388,7 @@ function MappingForm({
   // changes, but only once the required fields are set.
   const { preview: livePreview, loading } = useDebouncedPreview(
     () => (valid ? api.previewImportRows(accountId, content, contentB64, buildMapping()) : null),
-    [txDate, postedDate, amount, description.join("|"), reference, notes],
+    [txDate, postedDate, amountStyle, amount, debit, credit, description.join("|"), reference, notes],
   );
 
   function toggleDesc(col: string) {
@@ -358,8 +403,10 @@ function MappingForm({
   return (
     <div className="mapping">
       <p className="panel-help">
-        New layout for this card ({preview.bank_display}). Tell us which column is which —
-        we'll remember it next time. The preview below updates as you map. If the file has a
+        {initial ? "Fix the mapping for this layout" : "New layout for this card"} (
+        {preview.bank_display}). Tell us which column is which — we'll remember it next time.
+        Check the <strong>Amount style</strong>: in the preview, charges should show red (money
+        out) and payments/refunds green (money in). The preview below updates as you map. If the file has a
         per-charge <strong>reference / transaction ID</strong>, map it: it lets two real same-day,
         same-amount charges (e.g. two subway rides) both import while still skipping true
         re-uploads.
@@ -374,7 +421,29 @@ function MappingForm({
           onChange={setPostedDate}
           allowNone
         />
-        <ColPicker label="Amount" required value={amount} headers={headers} onChange={setAmount} />
+        <label className="mapping-field">
+          <span>
+            Amount style <em className="req">*</em>
+          </span>
+          <select
+            value={amountStyle}
+            onChange={(e) => setAmountStyle(e.target.value as AmountStyle)}
+          >
+            {AMOUNT_STYLES.map((o) => (
+              <option key={o.value} value={o.value}>
+                {o.label}
+              </option>
+            ))}
+          </select>
+        </label>
+        {twoCols ? (
+          <>
+            <ColPicker label="Debit (money out)" required value={debit} headers={headers} onChange={setDebit} />
+            <ColPicker label="Credit (money in)" required value={credit} headers={headers} onChange={setCredit} />
+          </>
+        ) : (
+          <ColPicker label="Amount" required value={amount} headers={headers} onChange={setAmount} />
+        )}
         <ColPicker
           label="Reference / transaction ID (optional)"
           value={reference}
@@ -434,12 +503,14 @@ function ResultView({
   mapping,
   onForce,
   onUndo,
+  onRemap,
   onDone,
 }: {
   result: ImportResult;
   mapping: ColumnMapping;
   onForce: (mapping: ColumnMapping, key: string) => void;
   onUndo: () => void;
+  onRemap?: () => void;
   onDone: () => void;
 }) {
   const [showSkipped, setShowSkipped] = useState(false);
@@ -456,6 +527,17 @@ function ResultView({
         {result.mapping_saved && <span className="muted"> Mapping saved.</span>}
       </div>
 
+      {result.sign_warning && (
+        <div className="sign-warning">
+          ⚠️ {result.sign_warning}
+          {onRemap && (
+            <button className="ghost" onClick={onRemap}>
+              Undo &amp; fix the mapping
+            </button>
+          )}
+        </div>
+      )}
+
       <div className="result-links">
         {result.imported > 0 && (
           <button className="ghost" onClick={() => setShowImported((v) => !v)}>
@@ -470,6 +552,11 @@ function ResultView({
         {result.source_file_id != null && result.imported > 0 && (
           <button className="ghost danger" onClick={onUndo}>
             Undo import
+          </button>
+        )}
+        {onRemap && !result.sign_warning && (
+          <button className="ghost" onClick={onRemap} title="Wrong columns or signs? Undo and fix the mapping">
+            Undo &amp; re-map
           </button>
         )}
         <button onClick={onDone}>Import another</button>

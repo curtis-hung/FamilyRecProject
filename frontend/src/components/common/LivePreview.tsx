@@ -71,6 +71,7 @@ export function LivePreview({
   }
   return (
     <div className="live-preview">
+      {preview.sign_warning && <div className="sign-warning">⚠️ {preview.sign_warning}</div>}
       <div className="live-preview-head">
         <strong>Preview</strong> — first {preview.rows.length} row
         {preview.rows.length === 1 ? "" : "s"} as they'll import

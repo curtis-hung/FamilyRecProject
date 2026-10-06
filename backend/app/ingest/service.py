@@ -32,7 +32,7 @@ from sqlalchemy.orm import Session
 
 from app import categorizer
 from app.ingest.adapters import get_adapter
-from app.ingest.adapters.base import REQUIRED_FIELDS, FieldMapping
+from app.ingest.adapters.base import REQUIRED_FIELDS, FieldMapping, amount_columns
 from app.ingest.location import parse_location
 from app.ingest.normalize import (
     best_effort_merchant,
@@ -113,6 +113,31 @@ class ImportResult:
     source_file_id: int | None = None
     signature: str | None = None
     mapping_saved: bool = False
+    sign_warning: str | None = None  # see sign_check()
+
+
+# ─── Sign sanity check ─────────────────────────────────────────────────────────
+
+# A credit-card statement is mostly charges (money out) with a few payments and
+# refunds (money in). If most rows land as money IN, the file almost certainly
+# writes charges as positive and the amount style is wrong — which would make
+# every charge look like a reimbursement. Not applied to the central (bank)
+# account, where deposits legitimately dominate.
+_SIGN_CHECK_MIN_ROWS = 4
+
+
+def sign_check(account: Account, amounts: list[int]) -> str | None:
+    """A plain-language warning when a card file's signs look reversed, else None."""
+    if account.kind != "credit_card" or len(amounts) < _SIGN_CHECK_MIN_ROWS:
+        return None
+    money_in = sum(1 for a in amounts if a > 0)
+    if money_in * 2 <= len(amounts):
+        return None
+    return (
+        f"{money_in} of {len(amounts)} rows are money IN. On a credit card most rows "
+        "should be charges (money out), so this file probably writes charges as "
+        'positive numbers. Check "Amount style" — try "Money out is positive".'
+    )
 
 
 # ─── CSV parsing ───────────────────────────────────────────────────────────────
@@ -205,17 +230,21 @@ def _description_columns(mapping: FieldMapping) -> list[str]:
     return []
 
 
-def validate_mapping(mapping: FieldMapping, headers: list[str]) -> None:
-    """Raise ValueError if the mapping is missing a required field or points at
-    a column that isn't in the header row."""
+def validate_mapping(
+    mapping: FieldMapping, headers: list[str], default_style: str = "signed"
+) -> None:
+    """Raise ValueError if the mapping is missing a required field, names an
+    unknown amount style, or points at a column that isn't in the header row.
+    `default_style` is the adapter's style for mappings saved without one."""
     header_set = set(headers)
     for fld in REQUIRED_FIELDS:
         if not mapping.get(fld):
             raise ValueError(f"Mapping is missing required field: {fld}")
+    _, amount_cols = amount_columns(mapping, default_style)
     cols = [
         mapping["transaction_date"],
         mapping.get("posted_date") or mapping["transaction_date"],
-        mapping["amount"],
+        *amount_cols,
         *_description_columns(mapping),
     ]
     ref = mapping.get("reference")
@@ -237,7 +266,7 @@ def _normalize_row(
     tx_date = parse_date(raw[mapping["transaction_date"]])
     posted_col = mapping.get("posted_date") or mapping["transaction_date"]
     posted = parse_date(raw[posted_col])
-    amount_cents = adapter.amount_to_cents(raw[mapping["amount"]])
+    amount_cents = adapter.row_amount_cents(mapping, raw)
 
     desc_cols = _description_columns(mapping)
     parts = [raw.get(c, "").strip() for c in desc_cols]
@@ -310,6 +339,7 @@ class NormalizedPreview:
     rows: list[PreviewRow]
     row_errors: list[ErrorRow]
     mapping_error: str | None = None
+    sign_warning: str | None = None  # computed over the whole file, not just `rows`
 
 
 def preview_normalized_rows(
@@ -326,9 +356,18 @@ def preview_normalized_rows(
     adapter = get_adapter(account.bank)
     try:
         headers, rows = parse_csv(content)
-        validate_mapping(mapping, headers)
+        validate_mapping(mapping, headers, adapter.default_amount_style)
     except ValueError as e:
         return NormalizedPreview(rows=[], row_errors=[], mapping_error=str(e))
+
+    # The sign check looks at every row's amount (cheap — no cascade), so a file
+    # whose first rows happen to be payments doesn't mislead it.
+    amounts: list[int] = []
+    for raw in rows:
+        try:
+            amounts.append(adapter.row_amount_cents(mapping, raw))
+        except (ValueError, KeyError):
+            continue
 
     rules = categorizer.load_rules(s)
     learned = categorizer.load_learned_map(s)
@@ -359,7 +398,9 @@ def preview_normalized_rows(
         out_rows.append(
             PreviewRow(nr, cat_names.get(r.category_id, "?"), cc_names.get(r.cost_center_id, "?"))
         )
-    return NormalizedPreview(rows=out_rows, row_errors=errors)
+    return NormalizedPreview(
+        rows=out_rows, row_errors=errors, sign_warning=sign_check(account, amounts)
+    )
 
 
 # ─── Ingest ────────────────────────────────────────────────────────────────────
@@ -388,7 +429,7 @@ def run_ingest(
 
     adapter = get_adapter(account.bank)
     headers, rows = parse_csv(content)
-    validate_mapping(mapping, headers)
+    validate_mapping(mapping, headers, adapter.default_amount_style)
     sig = header_signature(headers)
     force = set(force_keys or [])
 
@@ -587,4 +628,5 @@ def run_ingest(
         source_file_id=source_file.id,
         signature=sig,
         mapping_saved=mapping_saved,
+        sign_warning=sign_check(account, [nr.amount_cents for _, nr in normalized]),
     )

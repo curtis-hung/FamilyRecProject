@@ -51,6 +51,8 @@ def test_suggest_mapping_for_bofa_layout():
     assert mapping == {
         "transaction_date": "Posted Date",
         "posted_date": "Posted Date",
+        # BofA writes charges negative already → the plain "signed" style.
+        "amount_style": "signed",
         "amount": "Amount",
         # Address is preserved in the description so the location parser (1A.7)
         # can use it later without re-modeling it now.

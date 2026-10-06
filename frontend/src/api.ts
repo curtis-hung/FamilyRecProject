@@ -57,11 +57,21 @@ export interface Bank {
   display: string;
 }
 
+// How a statement writes money in vs money out (saved with the mapping):
+//   signed       one Amount column; money out is negative (BofA, most banks)
+//   positive_out one Amount column; money out is POSITIVE (many card issuers)
+//   debit_credit separate Debit (money out) and Credit (money in) columns
+export type AmountStyle = "signed" | "positive_out" | "debit_credit";
+
 // A column mapping: which CSV column feeds each normalized field.
 export interface ColumnMapping {
   transaction_date: string;
   posted_date: string | null;
-  amount: string;
+  // Absent on mappings saved before amount styles existed → the bank's default.
+  amount_style?: AmountStyle | null;
+  amount: string | null;
+  debit?: string | null;
+  credit?: string | null;
   description: string[];
   // The bank's per-transaction id, when the file has one. Distinguishes a real
   // duplicate charge (e.g. two same-fare subway rides) from re-importing a file.
@@ -110,6 +120,8 @@ export interface ImportResult {
   source_file_id: number | null;
   signature: string | null;
   mapping_saved: boolean;
+  // Set when a credit-card file is mostly money IN — its signs are probably reversed.
+  sign_warning?: string | null;
 }
 
 // One dry-run normalized preview row (what import *would* produce, no writes) —
@@ -134,6 +146,8 @@ export interface NormalizedPreview {
   // A mapping-level problem (missing required field / column not in file); when
   // set, `rows` is empty and this explains why.
   mapping_error: string | null;
+  // Credit-card files only: the signs look reversed (see ImportResult).
+  sign_warning?: string | null;
 }
 
 export interface Transaction {

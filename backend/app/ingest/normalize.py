@@ -4,9 +4,9 @@ These functions are bank-agnostic. Bank-specific behavior (sign convention,
 suggested column mapping) lives in the adapters under `app/ingest/adapters/`.
 
 Sign convention (docs/house-rules.md): money out is stored negative, money in
-positive. Each adapter is responsible for handing `parse_amount_cents` a string
-that already carries the correct sign for *its* bank, or for flipping it; this
-module only does the string→signed-int-cents arithmetic.
+positive. How a given file expresses direction is the mapping's `amount_style`
+(see `AMOUNT_STYLES`); `amount_from_cell` / `amount_from_debit_credit` turn a
+row's amount cells into the internal convention.
 """
 
 from __future__ import annotations
@@ -41,20 +41,31 @@ def parse_date(raw: str) -> date:
     raise ValueError(f"Unrecognized date format: {raw!r}")
 
 
-def parse_amount_cents(raw: str) -> int:
-    """Parse a money cell into signed integer cents.
+_CR_DR_SUFFIX = re.compile(r"\s*(CR|DR)\.?$", re.IGNORECASE)
 
-    Handles `$`, thousands commas, surrounding whitespace, a leading/trailing
-    sign, and accounting-style parentheses for negatives — e.g. `($82.34)`,
-    `-$82.34`, and `-82.34` all parse to -8234.
 
-    The sign in the returned value is exactly the sign present in the string;
-    flipping to the internal convention (if a bank needs it) is the adapter's
-    job, done before calling this.
+def parse_amount_marked(raw: str) -> tuple[int, str | None]:
+    """Parse a money cell into ``(signed cents, marker)``.
+
+    Handles `$`, thousands commas, surrounding whitespace, a leading or
+    trailing sign, and accounting-style parentheses for negatives — e.g.
+    `($82.34)`, `-$82.34`, `-82.34`, and `82.34-` all parse to -8234.
+
+    Some banks write the direction as a suffix instead of a sign: `82.34 DR`
+    (debit = money out) / `82.34 CR` (credit = money in). The suffix is
+    returned as ``marker`` ("DR" / "CR", else None) so the caller can treat it
+    as authoritative — it says the direction outright, regardless of how the
+    rest of the file signs its amounts (see `amount_from_cell`).
     """
     cell = raw.strip()
     if cell == "":
         raise ValueError("Empty amount cell")
+
+    marker = None
+    m = _CR_DR_SUFFIX.search(cell)
+    if m:
+        marker = m.group(1).upper()
+        cell = cell[: m.start()].strip()
 
     negative = False
     if cell.startswith("(") and cell.endswith(")"):
@@ -67,6 +78,9 @@ def parse_amount_cents(raw: str) -> int:
     if cell.startswith("-"):
         negative = not negative
         cell = cell[1:]
+    elif cell.endswith("-"):  # trailing minus, e.g. "82.34-"
+        negative = not negative
+        cell = cell[:-1]
 
     try:
         value = Decimal(cell)
@@ -74,7 +88,59 @@ def parse_amount_cents(raw: str) -> int:
         raise ValueError(f"Unrecognized amount: {raw!r}") from e
 
     cents = int((value * 100).quantize(Decimal("1")))
-    return -cents if negative else cents
+    return (-cents if negative else cents), marker
+
+
+def parse_amount_cents(raw: str) -> int:
+    """Parse a money cell into signed integer cents — the sign exactly as
+    written in the string (a CR/DR suffix is stripped but not applied; use
+    `amount_from_cell` for the internal convention)."""
+    return parse_amount_marked(raw)[0]
+
+
+# How a file expresses money in vs money out (decision log 2026-10-05). Saved
+# per account + layout on the column mapping, so each bank's convention is a
+# setting the operator picks in the import form, not code.
+#   signed        one amount column; money out is negative (BofA, most banks)
+#   positive_out  one amount column; money out is POSITIVE (e.g. many card issuers)
+#   debit_credit  two columns: a Debit (money out) and a Credit (money in) column
+AMOUNT_STYLES = ("signed", "positive_out", "debit_credit")
+
+
+def amount_from_cell(raw: str, *, money_out_positive: bool) -> int:
+    """One amount column → internal convention (money out negative).
+
+    A CR/DR suffix wins over the file's sign style: DR is always money out and
+    CR always money in."""
+    cents, marker = parse_amount_marked(raw)
+    if marker == "DR":
+        return -abs(cents)
+    if marker == "CR":
+        return abs(cents)
+    return -cents if money_out_positive else cents
+
+
+def amount_from_debit_credit(debit_raw: str, credit_raw: str) -> int:
+    """Separate Debit / Credit columns → internal convention.
+
+    Exactly one side should carry a non-zero value. Banks differ on whether the
+    debit column is written positive or negative, so magnitudes are used: a
+    debit is always money out (negative), a credit always money in (positive).
+    A blank or zero cell counts as empty."""
+
+    def magnitude(cell: str) -> int:
+        return abs(parse_amount_marked(cell)[0]) if cell and cell.strip() else 0
+
+    debit, credit = magnitude(debit_raw), magnitude(credit_raw)
+    if debit and credit:
+        raise ValueError(
+            f"Row has both a debit ({debit_raw.strip()}) and a credit ({credit_raw.strip()})"
+        )
+    if debit:
+        return -debit
+    if credit:
+        return credit
+    raise ValueError("Row has neither a debit nor a credit amount")
 
 
 def best_effort_merchant(primary_description: str) -> str | None:

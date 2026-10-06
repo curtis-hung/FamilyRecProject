@@ -594,6 +594,19 @@ input.loc-state {
   gap: 32px;
   flex-wrap: wrap;
 }
+/* Import: "signs look reversed" warning (preview + result) */
+.sign-warning {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  border: 1px solid var(--flag-yellow);
+  background: rgba(224, 179, 65, 0.1);
+  border-radius: var(--r-md);
+  padding: 8px 12px;
+  margin: 8px 0;
+  font-size: 14px;
+}
 /* C2: per-building threshold banner + editor */
 .dash-tally-banner {
   border: 1px solid rgba(217, 83, 79, 0.55);

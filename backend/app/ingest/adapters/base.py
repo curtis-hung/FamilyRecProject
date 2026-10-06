@@ -19,12 +19,16 @@ not pass that test is not registered.
 
 from __future__ import annotations
 
-from app.ingest.normalize import parse_amount_cents
+from app.ingest.normalize import AMOUNT_STYLES, amount_from_cell, amount_from_debit_credit
 
 # A field mapping is { normalized_field: csv_column_name(s) }.
 #   transaction_date: str            (required)
 #   posted_date:      str | None     (optional; defaults to transaction_date)
-#   amount:           str            (required)
+#   amount_style:     str | None     (one of normalize.AMOUNT_STYLES; when absent —
+#                                     e.g. a mapping saved before 2026-10-05 — the
+#                                     adapter's default applies)
+#   amount:           str            (required unless amount_style = debit_credit)
+#   debit, credit:    str            (required when amount_style = debit_credit)
 #   description:      list[str]      (required; ≥1 column, joined with a space)
 #   reference:        str | None     (optional; the bank's per-transaction id —
 #                                     when set, it disambiguates legitimate
@@ -33,7 +37,23 @@ from app.ingest.normalize import parse_amount_cents
 #                                     the transaction's editable notes field)
 FieldMapping = dict[str, object]
 
-REQUIRED_FIELDS = ("transaction_date", "amount", "description")
+REQUIRED_FIELDS = ("transaction_date", "description")
+
+
+def amount_columns(mapping: FieldMapping, default_style: str) -> tuple[str, list[str]]:
+    """The mapping's amount style + the column(s) it reads. Raises ValueError
+    when the style is unknown or its columns aren't mapped."""
+    style = mapping.get("amount_style") or default_style
+    if style not in AMOUNT_STYLES:
+        raise ValueError(f"Unknown amount style: {style!r}")
+    if style == "debit_credit":
+        debit, credit = mapping.get("debit"), mapping.get("credit")
+        if not debit or not credit:
+            raise ValueError("Mapping is missing required field: debit and credit columns")
+        return style, [str(debit), str(credit)]
+    if not mapping.get("amount"):
+        raise ValueError("Mapping is missing required field: amount")
+    return style, [str(mapping["amount"])]
 
 
 class IngestAdapter:
@@ -41,8 +61,14 @@ class IngestAdapter:
     bank_key: str = ""
     #: human-readable bank name shown in the UI
     bank_display: str = ""
-    #: True if the bank stores charges as positive (so we flip to go negative)
+    #: True if the bank stores charges as positive (so we flip to go negative).
+    #: Only the *default* amount style for a new layout — the saved mapping's
+    #: `amount_style` is what an import actually uses.
     flip_sign: bool = False
+
+    @property
+    def default_amount_style(self) -> str:
+        return "positive_out" if self.flip_sign else "signed"
 
     def suggest_mapping(self, headers: list[str]) -> FieldMapping | None:
         """Best-guess mapping from a header row, or None if nothing fits.
@@ -58,6 +84,9 @@ class IngestAdapter:
         amount_col = next(
             (orig for low, orig in lower.items() if "amount" in low or low == "amt"), None
         )
+        # Separate Debit / Credit columns (common on bank and some card exports).
+        debit_col = next((orig for low, orig in lower.items() if low.startswith("debit")), None)
+        credit_col = next((orig for low, orig in lower.items() if low.startswith("credit")), None)
         desc_col = next(
             (
                 orig
@@ -80,14 +109,18 @@ class IngestAdapter:
             (orig for low, orig in lower.items() if low in ("notes", "note", "comment", "comments")),
             None,
         )
-        if not (date_col and amount_col and desc_col):
+        split = bool(debit_col and credit_col) and not amount_col
+        if not (date_col and desc_col and (amount_col or split)):
             return None
         mapping: FieldMapping = {
             "transaction_date": date_col,
             "posted_date": date_col,
-            "amount": amount_col,
             "description": [desc_col],
         }
+        if split:
+            mapping.update(amount_style="debit_credit", debit=debit_col, credit=credit_col)
+        else:
+            mapping.update(amount_style=self.default_amount_style, amount=amount_col)
         if ref_col:
             mapping["reference"] = ref_col
         if notes_col:
@@ -95,6 +128,13 @@ class IngestAdapter:
         return mapping
 
     def amount_to_cents(self, raw: str) -> int:
-        """Parse an amount cell into signed cents in the internal convention."""
-        cents = parse_amount_cents(raw)
-        return -cents if self.flip_sign else cents
+        """Parse an amount cell into signed cents under this bank's default style."""
+        return amount_from_cell(raw, money_out_positive=self.flip_sign)
+
+    def row_amount_cents(self, mapping: FieldMapping, raw: dict[str, str]) -> int:
+        """A CSV row's amount in the internal convention, per the mapping's
+        `amount_style` (falling back to this adapter's default)."""
+        style, cols = amount_columns(mapping, self.default_amount_style)
+        if style == "debit_credit":
+            return amount_from_debit_credit(raw.get(cols[0], ""), raw.get(cols[1], ""))
+        return amount_from_cell(raw[cols[0]], money_out_positive=(style == "positive_out"))

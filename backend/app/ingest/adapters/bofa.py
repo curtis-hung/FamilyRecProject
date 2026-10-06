@@ -8,9 +8,10 @@ Sign convention: BofA credit-card exports already store **purchases as
 negative** and **payments/credits as positive**, which matches our internal
 convention exactly (money out negative, money in positive). So `flip_sign` is
 False — the adapter parses the amount through as-is. The sign-convention unit
-test (tests/test_bofa_adapter.py) pins this behavior; if a real statement ever
-comes in with charges positive, flipping is a one-line change here plus a test
-update.
+test (tests/test_bofa_adapter.py) pins this behavior. `flip_sign` only sets the
+*suggested* amount style for a new layout; if a statement ever comes in with
+charges positive, the operator picks "money out is positive" in the import form
+(saved with that card's mapping) — no code change.
 
 BofA gives only a single "Posted Date" (no separate transaction date), so the
 suggested mapping points both date fields at it. "Payee" is the merchant and
@@ -52,6 +53,7 @@ class BankOfAmericaAdapter(IngestAdapter):
         mapping: FieldMapping = {
             "transaction_date": date_col,
             "posted_date": date_col,
+            "amount_style": self.default_amount_style,
             "amount": amount_col,
             "description": description,
         }

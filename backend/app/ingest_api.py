@@ -23,7 +23,7 @@ with no extra backend dependency.
 from __future__ import annotations
 
 from datetime import date, datetime, timedelta
-from typing import Optional
+from typing import Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
@@ -55,10 +55,19 @@ class UploadBody(BaseModel):
     content_b64: Optional[str] = None  # base64 .xlsx — converted to CSV server-side
 
 
+AmountStyle = Literal["signed", "positive_out", "debit_credit"]
+
+
 class MappingIn(BaseModel):
     transaction_date: str
     posted_date: Optional[str] = None
-    amount: str
+    # How the file writes money in vs out (decision 2026-10-05). None → the
+    # bank adapter's default. `amount` is used by the one-column styles;
+    # `debit` + `credit` by "debit_credit". Checked in validate_mapping.
+    amount_style: Optional[AmountStyle] = None
+    amount: Optional[str] = None
+    debit: Optional[str] = None
+    credit: Optional[str] = None
     description: list[str] = Field(min_length=1)
     reference: Optional[str] = None
     notes: Optional[str] = None
@@ -71,7 +80,10 @@ class PreviewMappingIn(BaseModel):
 
     transaction_date: str = ""
     posted_date: Optional[str] = None
+    amount_style: Optional[AmountStyle] = None
     amount: str = ""
+    debit: Optional[str] = None
+    credit: Optional[str] = None
     description: list[str] = Field(default_factory=list)
     reference: Optional[str] = None
     notes: Optional[str] = None
@@ -129,6 +141,7 @@ class ImportResultOut(BaseModel):
     source_file_id: Optional[int]
     signature: Optional[str]
     mapping_saved: bool
+    sign_warning: Optional[str] = None
 
 
 class NormalizedPreviewRowOut(BaseModel):
@@ -149,6 +162,7 @@ class NormalizedPreviewOut(BaseModel):
     rows: list[NormalizedPreviewRowOut]
     row_errors: list[ErrorRowOut]
     mapping_error: Optional[str] = None
+    sign_warning: Optional[str] = None
 
 
 # ─── Helpers ───────────────────────────────────────────────────────────────────
@@ -260,6 +274,7 @@ def preview_import_rows(
         ],
         row_errors=[ErrorRowOut(line=e.line, reason=e.reason) for e in result.row_errors],
         mapping_error=result.mapping_error,
+        sign_warning=result.sign_warning,
     )
 
 
@@ -301,6 +316,7 @@ def run_import(
         source_file_id=result.source_file_id,
         signature=result.signature,
         mapping_saved=result.mapping_saved,
+        sign_warning=result.sign_warning,
     )
 
 
