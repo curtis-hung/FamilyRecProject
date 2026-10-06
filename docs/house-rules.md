@@ -19,7 +19,7 @@ The internal normalized schema uses one consistent sign convention regardless of
 - **Money out** (credit card charges, debits) is stored as a **negative** amount.
 - **Money in** (deposits, reimbursements, refunds, credits) is stored as a **positive** amount.
 
-CSV normalization is responsible for translating each bank's convention into this internal one. Once normalized, all downstream logic (running tallies, reconciliation, dashboards) uses the same convention.
+CSV normalization is responsible for translating each bank's convention into this internal one — via the saved column mapping's **amount style** (money out negative / money out positive / separate Debit + Credit columns), which the operator picks and sees in the live preview. Never assume a file's convention silently. Once normalized, all downstream logic (running tallies, reconciliation, dashboards) uses the same convention.
 
 ## The running-tally invariant
 
@@ -96,13 +96,14 @@ Family members live in different cities (parents in CA, kids in NY and NC). The 
 
 - The SQLite database stays encrypted at rest using SQLCipher.
 - No secrets or API keys in source code or committed files. Use a local config or environment file, and document how to set it.
+- **Bank-data providers (Phase 3) are inbound-only.** The app may send a bank-feed provider only its own app credentials, per-connection access tokens, and provider account ids — never transaction data, names, tags, rules, or Claude output. Bank logins happen only inside the provider's connect widget; the app never sees or stores a bank password. Access tokens never ship in `seed.db`. Adding a provider or sending it anything more requires asking the user first. (Decision 2026-10-05.)
 
 ## Architecture and phasing
 
 - Local-first, single machine. Developed on Mac, with Docker as the documented portability path. No remote hosting or multi-user auth.
 - Stack: FastAPI (Python) backend, SQLite + SQLCipher, React frontend, pandas for data work.
 - Build in phases. Do not begin a phase until the previous one is tested and approved by the user.
-- The ingestion layer is a clean abstraction. All downstream logic operates on a single internal normalized transaction schema, regardless of source. Phase 3 will add Teller as an automated source without changing downstream code.
+- The ingestion layer is a clean abstraction. All downstream logic operates on a single internal normalized transaction schema, regardless of source. Phase 3 will add an automated bank-feed source (Teller primary; see `docs/decisions.md` 2026-10-05) without changing downstream code.
 - Do not build browser automation against bank websites under any circumstances.
 
 ## Working style
@@ -110,4 +111,6 @@ Family members live in different cities (parents in CA, kids in NY and NC). The 
 - Explain changes in plain language. The user is learning.
 - Prefer fewer, well-explained changes over many opaque ones.
 - When unsure, ask rather than guess.
-- At the end of every session, update `docs/current-status.md`. Log new decisions to `docs/decisions.md` (newest first).
+- At the end of every session, update `docs/current-status.md` — keep it to **one page** (phase + gates, in progress, next, verification owed, known issues); move finished-slice detail to `docs/changelog.md`. Log new decisions to `docs/decisions.md` (newest first) and keep its index of decisions in force current.
+- **Verification debt gate:** no new feature slice starts while more than 5 items are open in `current-status.md`'s "Verification owed" list. Bug fixes, and work that closes items (including browser end-to-end tests), are exempt.
+- Small UX requests go in `docs/backlog.md` and are done in polish batches, not mid-slice.

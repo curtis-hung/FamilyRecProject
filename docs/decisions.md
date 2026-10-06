@@ -2,6 +2,78 @@
 
 Running log of meaningful decisions and their reasoning. Newest entries at the top. Superseded decisions are kept (not deleted) and clearly marked. Consult this log before re-opening settled questions.
 
+## Index — decisions in force (read this first)
+
+A one-screen summary of what currently holds; each line names the entry with the full reasoning. Update this index whenever an entry adds, changes, or supersedes one of these.
+
+- **Scope & phasing:** local-first, single machine (2026-05) · Phase 1A Mac app → Phase 2 reconciliation (pulled ahead, 2026-06-21) → Phase 1B Windows packaging/handoff → Phase 3 bank feeds after handoff (2026-10-05 Phase 3 audit) · phase gates are recorded in `current-status.md` (2026-10-05 project management).
+- **Data model:** three-axis tagging, never untagged (2026-06-02) · cost centers are tags, not actors (2026-06-02) · sentinels are real values (2026-06-04) · two sub-flags, category + entity (2026-06-04) · sign convention money-out negative (2026-06-02), applied per saved mapping's **amount style** (2026-10-05).
+- **Ingestion:** stdlib csv + JSON upload (2026-06-05) · dedupe key with reference/occurrence discriminator (2026-06-05) · live preview + notes column (2026-07-13) · `.xlsx` accepted, robust parsing (2026-07-13) · amount styles + reversed-sign warning (2026-10-05).
+- **Categorization:** category cascade before entity cascade; geography is a rule kind (2026-06-04) · rules may set one axis (2026-06-09) · learned map is category-only, global, confidence by repetition (2026-06-09) · card default is a soft prior (2026-06-04) · Claude API last, scrubbed payload, opt-in at ingest (2026-06-13) · sentinel colours by kind (2026-06-08) · stale-categorization queue dropped (2026-06-14).
+- **Workspace & UI:** AG Grid is the daily workspace (2026-06-04) · one manual-override backend path (2026-06-08) · shared list primitives (2026-06-05) · rule reorder is display-only (2026-06-21).
+- **Reconciliation:** period-based per entity (2026-06-02) · one central account (2026-06-02) · idempotent runs + coverage gating (2026-07-13) · learnable deposit→building map (2026-07-14) · per-building threshold (2026-07-15) · carry-forward + write-offs (2026-07-18) · lump-sum split as child rows (2026-07-23) · editable reconciliation start date (2026-07-23).
+- **Distribution:** Tauri + Python sidecar + Windows MSI, first-launch rekey (2026-06-04) · two-track build with `build/seed.db` (2026-06-04) · trainer (Mac) vs operator (Windows) (2026-06-04).
+- **Bank feeds (Phase 3, not started):** Teller primary, SimpleFIN fallback, Plaid rejected; cutover date per account; posted-only; provider category deferred (2026-10-05 Phase 3 audit) · never browser automation (2026-05).
+- **Ways of working:** short `current-status.md` + `changelog.md` + verification ledger + backlog; browser end-to-end tests are the UI's safety net (2026-10-05 project management).
+
+---
+
+## 2026-10-05 — Project management: one-page status, changelog, verification ledger, gates, backlog, browser tests
+
+**Context:** A review of how the project is run (asked by the trainer before considering a "let Claude loose" loop) found: `current-status.md` had grown to ~300 lines of slice history — too long to read in one pass at the start of every session, and partly stale (e.g. "migrations run to 0009"; the README still said "slice 1A.1"); about a dozen slices carried a scattered "not yet clicked through in a browser" note with no single list; phase gates were implied, not recorded (Phase 2 began before the 1A live-in gate was formally closed); small UX requests were interleaved with phase work; and the 860-line decision log had no summary.
+
+**Decisions:**
+- **`docs/current-status.md` is one page:** phase + gates, in progress, next steps, verification owed, known issues, notes for next session. The per-slice history moved verbatim to **`docs/changelog.md`** (newest first), which sessions consult only when needed.
+- **Verification ledger:** the "Verification owed" checklist in `current-status.md` is the single list of click-throughs the trainer still owes. **Rule:** no new feature slice starts while more than 5 items are open (bug fixes and the tests that close items are exempt).
+- **Phase gates are recorded** in a small table (gate, status, date approved). Nothing is marked approved without the trainer saying so.
+- **`docs/backlog.md`** collects small UX requests; they're done in occasional polish batches, so phase work doesn't drift.
+- **Browser end-to-end tests (Playwright)** cover the daily loop against a throwaway encrypted DB (`make e2e`; 6 tests: first launch + setup wizard, card import with the reversed-sign warning, grid, building tally, central import → reconciliation run, undo & re-map). The backend runs on port 8765 and Vite on 5174 (via a `RECON_API_URL` proxy override), so a running `make dev` is unaffected. They are what makes the UI checkable without a human, and the precondition for any unattended "gauntlet" loop.
+- **Spike before planning:** risky technology (PyInstaller + SQLCipher on Windows, Tauri, a bank-feed widget inside the Tauri webview) gets a throwaway proof first, before slices are planned around it.
+- **An index of decisions in force** sits at the top of this log.
+
+**Reasoning:** keep each session's required reading small and current; make "what's owed" and "what's approved" explicit; give the UI an automated check. No change to the house rules' substance; CLAUDE.md's reading list gains the backlog and changelog pointers.
+
+---
+
+## 2026-10-05 — Bank statement styles: sign convention per saved mapping ("amount style")
+
+**Context:** Only two ingestion adapters exist (Bank of America and Generic), and both take the file's signs as written. Many card issuers export charges as **positive** numbers, and some banks use **separate Debit / Credit columns**. A positive-charge card set up as "Generic" would have stored every charge as money *in*, silently making building tallies look overpaid; the CSV import had no control to fix it (only the Historical import had a per-sheet flip-sign toggle). `CR`/`DR` suffixes and trailing minus signs (`82.34-`) were also unreadable.
+
+**Decisions:**
+- **The column mapping gains an `amount_style`:** `signed` (one column, money out negative), `positive_out` (one column, money out positive), or `debit_credit` (two columns; magnitudes are used, so a bank that writes debits as negative still works). Chosen in the import form and **saved with that card's mapping**, so it's a per-card setting, not code (house rule: nothing bank-specific hardcoded in the categorizer; adapters stay for *suggestions*).
+- **The adapter supplies only the default** (`flip_sign` → suggested style). Mappings saved before this change have no style → the adapter default → identical behaviour. No migration (mappings are stored as JSON).
+- **`CR`/`DR` suffixes are authoritative** (DR = money out, CR = money in, whatever the file's style); a trailing minus is negative.
+- **Reversed-sign warning:** for **credit-card** accounts, if more than half of a file's rows (min. 4) come out as money in, the live preview and the import result say so in plain language, and the result offers **"Undo & fix the mapping"**, which removes the just-imported rows and reopens the form pre-filled (saving overwrites the remembered mapping). An **"Undo & re-map"** button is also available on every import result, for a remembered layout that turns out wrong. The central account is exempt (deposits legitimately dominate).
+- **Refines architecture §2.3:** the sign-convention test is per **amount style** (plus BofA's adapter test); a recorded sample file per real bank the family uses should be added to `backend/tests/` as one is obtained (anonymized).
+- **Not changed:** the Historical import keeps its per-sheet flip-sign toggle (dev/training tool).
+
+**Reasoning:** sign errors are the most damaging silent failure in this app (they invert every tally). Making the convention an explicit, visible, saved choice, plus a check that catches the common mistake, covers any bank without a new adapter per bank. Verified: 224 pytest (14 new in `test_amount_styles.py`), `tsc` + `vite build` clean, and the browser tests exercise the warning → fix → import path and the re-map path.
+
+---
+
+## 2026-10-05 — Phase 3 (bank feeds) plan audit: 13 decisions
+
+**Context:** The trainer asked what's needed to auto-download bank data (Plaid or similar). The Phase 3 plan was a sketch (2026-05 entry + architecture §11/§11.1). Checking it against the code found real problems: §11 claimed a feed row would "dedupe cleanly" against an earlier CSV import — false (the key hashes the description and the bank's reference number, which differ between a CSV and a feed); the `TransactionSource` interface it describes doesn't exist; five call sites decide "is this a central-account row?" by `source == 'csv_central'`, so feed rows on the central account would silently lose central protection; §12 still described a separate `secrets.enc` file (secrets moved into the DB in 1A.9); and pending transactions, coverage gating, sync triggers, reconnects, signs, and seed handoff weren't covered.
+
+**Decisions:**
+- **D1 — When:** Phase 3 stays **after** the 1B handoff. Start gate: the operator has run v1 (CSV-only) through at least one full monthly reconciliation on real data.
+- **D2 — Provider:** **Teller stays primary**; **SimpleFIN Bridge** is the documented fallback (~$15/yr, up to 25 institutions, about once-a-day refresh, ≤24 requests/day); **Plaid is rejected** (production access is aimed at companies with per-connection pricing — heavy for a local family app). New schema/code uses provider-neutral `feed_*` names. Pricing and coverage of the family's actual banks are **re-verified at kickoff** — the 2026-05 "free tier (100 connections)" claim could not be confirmed on 2026-10-05.
+- **D3 — New outside party:** a bank-data provider is allowed as an **inbound-only** source. The app sends it only its own credentials (app certificate/key, per-connection access tokens) and provider account ids — never transaction data, names, tags, or Claude output. Bank logins happen inside the provider's widget; the app never sees or stores bank passwords. Accepted trade-off: the provider has read access to linked accounts. Written into the house rules' Security section.
+- **D4 — CSV↔feed duplicates:** a **cutover date per account** (`accounts.feed_start_date`; suggested = the day after the account's last CSV `coverage_end`, operator confirms). Feed rows before it are dropped. Feed rows dedupe on `sha1("feed", account_id, provider, provider_txn_id)`. A CSV row on/after the cutover gets a **probable-duplicate** check (same account, same amount, date within ±3 days of an unmatched feed row) → shown in the existing *View skipped → Force-import* panel.
+- **D5 — Pending:** import **posted transactions only**; each sync re-fetches an overlap (last `coverage_end` − 10 days) to catch late posts — provider-id dedupe makes the overlap safe.
+- **D6 — Signs:** one adapter per provider with a sign-convention test from a **recorded real response**, per account type (card and depository). Nothing assumed from docs.
+- **D7 — Coverage:** each successful sync writes a `source_files` row (`"<Provider> sync <date>"`, payload sha256, `coverage_start` ≥ cutover, `coverage_end` = sync date − a **settle margin**, default 3 days, editable in Settings). An empty successful sync still records coverage; a failed sync records nothing. `reconcile.coverage_gaps()` and the coverage timeline work unchanged.
+- **D8 — Ingest seam:** drop §11's `TransactionSource` class hierarchy; instead extract `run_ingest`'s post-parse half into one shared `ingest_normalized_rows(...)` used by both the CSV path and the feed path.
+- **D9 — Central rows:** `transactions.source` means **provenance only**; central-account behaviour (deposit-split eligibility, "Re-run rules" protection, the unmatched-deposit queue, deposit-map teaching) keys on **`account.kind == 'central'`**. Switched in the same slice as D8.
+- **D10 — Sync + reconnect:** **"Sync now"** plus **auto-sync on unlock** if the last sync is older than 24h (setting); no background scheduler, no webhooks (local-first: no public endpoint). A connection needing re-login → `needs_reauth` → a **red** flag-dock entry; a linked account whose last good sync is older than N days (default 7) → red dock entry.
+- **D11 — Screens:** Settings → *Bank connections* (provider credentials write-only; Connect / Reconnect / Disconnect; status + last synced); each provider account is **linked explicitly** (suggested by last4, never auto-linked; one-to-one) and the cutover is set there; Accounts tab shows a 🔗 badge. **Kickoff spike:** confirm the provider's connect widget runs inside the Tauri webview; fallback is the system browser + localhost callback.
+- **D12 — Provider category layer: deferred.** Store the raw category from day one (rename the always-NULL `teller_category_raw` → `feed_category_raw`), but no cascade layer in the first cut; after a month of data, measure how often it agrees with what the operator confirmed, then decide.
+- **D13 — Seed / disconnect:** `seed_export` strips feed connections + access tokens (they belong to whoever logged in); the provider *app* credentials may be pre-populated like the Anthropic key; disconnect revokes the token and **keeps** imported rows, and the account falls back to CSV (the cutover + D4 check still protect it).
+
+**Phase 3 slices:** 3.0 kickoff spike (re-verify provider + coverage, capture fixtures, widget-in-Tauri check) → 3.1 ingest seam + central-by-account-kind refactor (no behaviour change) → 3.2 provider adapter + sign tests + migration (`feed_connections`; `accounts.feed_provider` / `feed_account_id` / `feed_start_date`; `feed_category_raw` rename) → 3.3 sync engine (posted-only, overlap, provider-id dedupe, cutover, coverage, probable-duplicate check) → 3.4 UI + dock + seed-export strip → 3.5 category-layer review.
+
+**Supersedes:** architecture §11's `TransactionSource` hierarchy and its "dedupes cleanly" claim; §11.1's "Teller becomes cascade layer 4" (now a deferred candidate); and the 2026-05 entry's "free tier (100 connections)" claim (to be re-verified). Architecture §2, §2.2, §3.1, §3.5, §11, §11.1, §12, §13.4 and the house rules were updated to match.
+
 ---
 
 ## 2026-07-28 — Workspace grid: drag-to-resize row height ("zoom")
@@ -814,6 +886,8 @@ The sentinel `Uncategorized` participates in bulk reassign (as a source) but nev
 **Decision:** Phase 1 and 2 use manual CSV upload only, with strong UX (drag-and-drop, per-account remembered column mappings, duplicate detection, gap detection). Phase 3 adds Teller as an additional automated source for major US banks (BofA, Chase, Citi, etc.). The ingestion layer is architected as a clean abstraction so Teller slots in without touching downstream code.
 
 **Reasoning:** Get a working system on real data first. Adopt Teller once the data model and rules engine are proven. Free tier (100 connections) is sufficient for family use. Browser automation explicitly ruled out for security and reliability reasons.
+
+> **Partly superseded 2026-10-05** (Phase 3 plan audit): Teller is still primary, but SimpleFIN Bridge is the documented fallback, Plaid is rejected, the "100 free connections" claim is to be re-verified at Phase 3 kickoff, and Phase 3 starts only after the 1B handoff.
 
 ---
 

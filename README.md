@@ -1,6 +1,6 @@
 # Reconciling Tool
 
-Family-office expense reconciliation tool. Local-first, single-machine. Currently in Phase 1A (slice 1A.1) — see `docs/current-status.md`. Phase 1A is the working app on Mac; Phase 1B (Windows distribution) follows after Phase 1A has been lived in on real data.
+Family-office expense reconciliation tool. Local-first, single-machine. Phase 1A (the working app on Mac) and Phase 2 (reconciliation) are built; Phase 1B (Windows packaging and handoff) is next. See `docs/current-status.md` for where things stand.
 
 Read `docs/architecture.md` for the system design and `docs/house-rules.md` for the non-negotiables.
 
@@ -43,6 +43,8 @@ Subsequent runs prompt for the same passphrase to unlock the existing DB.
 | `make backend` | run just the backend |
 | `make frontend` | run just the frontend |
 | `make typecheck` | TS check + ruff lint (if installed) |
+| `make test` | backend pytest suite |
+| `make e2e` | browser end-to-end tests (Playwright) against a throwaway encrypted DB |
 | `make reset-dev-db` | delete the local dev DB (next boot triggers the create-passphrase flow) |
 | `make clean` | remove venv, node_modules, build artefacts |
 
@@ -57,4 +59,4 @@ docs/           house-rules, decisions, architecture, current-status
 
 ## Where the project is right now
 
-Slice 1A.1 just lays the foundation: encrypted DB, passphrase unlock, two servers wired together. There are no domain tables, no transactions, no rules yet. Those come in slice 1A.2 onward. See `docs/architecture.md` §9 (split into §9A Phase 1A and §9B Phase 1B) for the full slice list and `docs/current-status.md` for what's next.
+See `docs/current-status.md` (one page: phase gates, verification owed, next steps). The slice-by-slice history is in `docs/changelog.md`.

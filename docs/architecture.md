@@ -6,6 +6,8 @@ This document captures the agreed system design for the Family Office Expense Re
 
 Revised and approved 2026-06-04. Phase 1A build begins at slice 1A.1 (Section 9A); Phase 1B (slices 1B.1–1B.3) follows only after Phase 1A has been lived in on real data for several weeks.
 
+Later revisions are logged in `docs/decisions.md`; the largest since approval: Phase 2 reconciliation pulled ahead of 1B packaging (2026-06-21); amount styles for bank sign conventions (§2.3, 2026-10-05); the Phase 3 bank-feed plan rewritten after an audit (§11, 2026-10-05). Current phase and gates: `docs/current-status.md`.
+
 ## Interpretive refinements from the planning session
 
 Five refinements adopted explicitly during planning, called out where they appear in the relevant sections:
@@ -96,7 +98,7 @@ A single `transactions` table holds every line from every source.
 | `category_flag` | TEXT | `'green'` \| `'yellow'` \| `'red'` |
 | `entity_flag` | TEXT | `'green'` \| `'yellow'` \| `'red'` |
 | `flag_color_effective` | TEXT GENERATED | max of the two; the dock and per-row UI use this |
-| `categorizer_source` | TEXT | one of: `'recurring_expectation'`, `'one_off_rule'`, `'learned_vendor_map'`, `'teller_category'` (Phase 3), `'geography_rule'`, `'card_default'`, `'claude_api'`, `'historical_seed'`, `'manual_user'`, `'sentinel'` |
+| `categorizer_source` | TEXT | one of: `'recurring_expectation'`, `'one_off_rule'`, `'learned_vendor_map'`, `'feed_category'` (Phase 3, deferred — §11.1), `'geography_rule'`, `'card_default'`, `'claude_api'`, `'historical_seed'`, `'manual_user'`, `'sentinel'` |
 | `categorizer_ref_id` | INTEGER | id of the matched rule / expectation / lookup row; NULL for API/manual/sentinel |
 | `categorizer_explanation` | TEXT | for API/heuristic sources, the short rationale string; for rule-based, NULL |
 | `categorizer_confidence` | REAL | 0.0–1.0; used to gate green/yellow/red on the category axis |
@@ -104,13 +106,15 @@ A single `transactions` table holds every line from every source.
 | `entity_ref_id` | INTEGER | |
 | `entity_explanation` | TEXT | |
 | `entity_confidence` | REAL | |
-| `source` | TEXT | `'csv_credit_card'`, `'csv_central'`, `'excel_historical'`, `'manual'`, `'teller'` (Phase 3) |
+| `source` | TEXT | **Provenance only** — how the row arrived: `'csv_credit_card'`, `'csv_central'`, `'excel_historical'`, `'manual'`, `'bank_feed'` (Phase 3). Behaviour that depends on the account (e.g. central-account handling) keys on `accounts.kind`, not on this column (decision 2026-10-05, D9). |
 | `source_file_id` | FK source_files | which CSV / Excel file produced this row |
-| `teller_category_raw` | TEXT | Phase 3 only; Teller's raw category string for diagnostic purposes. Never displayed as the user-facing category. |
+| `teller_category_raw` → `feed_category_raw` | TEXT | Phase 3 only (renamed in the Phase 3 migration; always NULL until then): the bank-feed provider's raw category string, stored for diagnostics and the §11.1 evaluation. Never displayed as the user-facing category. |
 | `dedupe_key` | TEXT UNIQUE | see below |
 | `created_at`, `updated_at` | TIMESTAMP | |
 
 **Dedupe key.** A SHA-1 of `(account_id, posted_date, amount_cents, description_normalized, discriminator)`. UNIQUE at the DB level. Re-importing the same CSV is a no-op. The `discriminator` distinguishes a genuine duplicate charge from a file re-import (decision log 2026-06-05): it is the bank's per-transaction **reference number** when the CSV provides one (mapped via the column mapping's optional `reference` field), else the row's **occurrence index among identical rows within the same file** (`#0`, `#1`, …). This means two genuinely distinct same-day/same-amount/same-merchant charges (e.g. two equal subway fares) both import, while re-uploading the same statement still dedupes. The earlier behavior — "the second identical row is treated as a duplicate" — is superseded; the `Force-import as new` affordance below remains for the rare case of forcing a copy beyond what the file itself contains.
+
+**Dedupe across sources (Phase 3, decision 2026-10-05 D4).** The key above cannot match a CSV row to the same charge delivered by a bank feed (the description text and reference/id differ). So: bank-feed rows use their own key, `sha1("feed", account_id, provider, provider_txn_id)`; each feed-linked account has a **cutover date** (`accounts.feed_start_date`) — feed rows before it are dropped, so CSV covers history and the feed covers what follows; and a CSV row dated on/after the cutover gets a **probable-duplicate** check (same account, same amount, date within ±3 days of an unmatched feed row), surfacing in the same *View skipped → Force-import* panel.
 
 **Dedupe visibility (mandatory).** Silent dedupe is unacceptable — a dropped row is indistinguishable from no row, and the operator should never lose a row they intended to import without being told. Every CSV upload therefore produces an explicit result toast:
 
@@ -136,11 +140,17 @@ Every category listing includes a `transaction_count` for the panel to surface "
 
 ### 2.2 Source files
 
-A `source_files` table tracks every uploaded CSV/Excel: `id`, `account_id` (NULL for Excel), `filename`, `sha256`, `uploaded_at`, `coverage_start`, `coverage_end`, `row_count`. Used by Phase 2's CSV-coverage gating and by Phase 1's "what have I imported?" view.
+A `source_files` table tracks every uploaded CSV/Excel: `id`, `account_id` (NULL for Excel), `filename`, `sha256`, `uploaded_at`, `coverage_start`, `coverage_end`, `row_count`. Used by Phase 2's CSV-coverage gating and by Phase 1's "what have I imported?" view. In Phase 3 each successful bank-feed sync also writes a row (`filename = "<Provider> sync <date>"`, `coverage_end` = sync date − a configurable settle margin), so coverage gating and the coverage timeline work unchanged for fed accounts (decision 2026-10-05 D7).
 
 ### 2.3 Sign convention enforcement
 
-Each ingestion adapter (one per bank) is responsible for translating that bank's CSV conventions into signed integer cents. A unit test per adapter asserts: "for a known sample CSV, charges land negative and credits land positive." Adapters that don't pass are not registered.
+How a file writes money in vs money out is the saved column mapping's **amount style** (decision 2026-10-05), chosen in the import form and remembered per card + layout:
+
+- `signed` — one amount column, money out already negative (Bank of America, most banks);
+- `positive_out` — one amount column, money out written positive (many card issuers);
+- `debit_credit` — separate Debit (money out) and Credit (money in) columns; magnitudes are used.
+
+A `CR`/`DR` suffix is authoritative (DR = out, CR = in) and a trailing minus (`82.34-`) is negative. Each ingestion adapter supplies only the *suggested* style for a new layout (`flip_sign`); a mapping saved without a style uses that default. Unit tests assert "charges land negative and credits land positive" **for every amount style** (`tests/test_amount_styles.py`) and for each registered adapter; a recorded, anonymized sample file per real bank the family uses is added as one is obtained. Because a wrong style inverts every tally, a credit-card file in which most rows come out as money in triggers a plain-language warning in the live preview and the import result, with an *Undo & fix the mapping* action.
 
 ### 2.4 Costco / Amazon item annotations — out of scope for Phase 1
 
@@ -161,7 +171,7 @@ For each newly ingested transaction, the categorizer runs **two sequential casca
 1. **Recurring expectations** — match on vendor pattern + amount range + (optional) account constraint. If exactly one matches, `category` is filled from the expectation. Source = `'recurring_expectation'`, confidence 1.0, green.
 2. **One-off rules** — explicit user-authored rules; same match grammar plus optional location and category-pre-conditions (the category cascade ignores the category condition since category isn't decided yet — but the rule may still match on vendor/amount/account/location). On match, sets category.
 3. **Learned vendor → category map** — auto-grown from confirmed transactions, keyed on `(merchant_normalized, account_id?)`. On match, green if confidence ≥ 0.9, else yellow. Source = `'learned_vendor_map'`.
-4. **Teller category hint** (Phase 3 only; absent in Phase 1/2) — if the transaction was ingested via Teller and Teller's category guess maps cleanly to one of our canonical categories, use it. Source = `'teller_category'`, confidence yellow-tier (0.65–0.85) depending on how clean the mapping is. Teller's raw category string is always stored on the transaction in `teller_category_raw` for diagnostic purposes; the user-facing category is always one of ours, never Teller's raw value. See Section 11 for the integration hook.
+4. **Bank-feed category hint** (Phase 3 candidate — **deferred**, decision 2026-10-05 D12; absent today) — if the transaction came from a bank feed and the provider's category maps cleanly to one of our canonical categories, use it. Source = `'feed_category'`, confidence yellow-tier (0.65–0.85). The provider's raw category is stored in `feed_category_raw` from Phase 3 day one regardless; whether this layer is built is decided by the §11.1 evaluation. The user-facing category is always one of ours.
 5. **Claude API fallback** — scrubbed payload (merchant text, amount, date, optional location) → category proposal. May propose a new category (stored `is_active = false` until approved). Source = `'claude_api'`, flag by confidence.
 6. **Sentinel** — falls through to `Uncategorized` with red flag.
 
@@ -236,7 +246,7 @@ Exceptions:
 
 **Across layers (inter-kind precedence).** When two layers of the same cascade could each fill the same axis, the higher-precedence layer wins. The cascade order itself (Sections 3.1 and 3.2) encodes this, but the rule is worth stating explicitly so it isn't lost when someone reads the layers in isolation:
 
-- *Category cascade:* recurring expectation > one-off rule > learned vendor map > Teller category (Phase 3) > Claude API.
+- *Category cascade:* recurring expectation > one-off rule > learned vendor map > (bank-feed category — Phase 3, deferred) > Claude API.
 - *Entity cascade:* recurring expectation > one-off rule > geography rule > card default > Claude API.
 
 Concrete examples that the implementation must honor:
@@ -543,7 +553,7 @@ Year-to-year sheet variation is expected. The wizard treats each sheet independe
 
 After steps 1–6 complete, the trainer exports the resulting DB to the repo's canonical build-input location: **`build/seed.db`** (still encrypted under the dev passphrase, gitignored). This artefact is bundled verbatim into the Windows installer per Section 13. The operator's first launch re-encrypts it under their own passphrase.
 
-The export step is also responsible for *slimming* the trainer's working DB into the shippable seed: it strips historical transactions, transaction_events, source_files, and annotations — keeping only categories, rules, recurring expectations, geography rules, the learned vendor map, the seeded cost centers (sentinels + people + buildings), the canonical settings rows, and the secrets store (with the operator's API key). The trainer's working DB at `~/Library/Application Support/FamilyOfficeRecon/db.sqlite` is untouched; the slim copy goes to `build/seed.db`.
+The export step is also responsible for *slimming* the trainer's working DB into the shippable seed: it strips historical transactions, transaction_events, source_files, and annotations — keeping only categories, rules, recurring expectations, geography rules, the learned vendor map, the seeded cost centers (sentinels + people + buildings), the canonical settings rows, and the secrets store (with the operator's API key). From Phase 3 it also strips bank-feed connections and their access tokens (they belong to whoever logged in to the bank); provider *app* credentials may stay, like the API key (decision 2026-10-05 D13). The trainer's working DB at `~/Library/Application Support/FamilyOfficeRecon/db.sqlite` is untouched; the slim copy goes to `build/seed.db`.
 
 ---
 
@@ -694,28 +704,48 @@ Sketched at coarser granularity — fine slicing happens at the start of Phase 2
 
 ---
 
-## 11. Phase 3 architecture readiness
+## 11. Phase 3 — automatic bank feeds
 
-The Phase 1/2 ingestion layer must support Phase 3 Teller integration without downstream changes. The hooks:
+Revised by the 2026-10-05 Phase 3 plan audit (decision log, D1–D13). Phase 3 replaces manual CSV download with an automatic feed from a bank-data provider, without changing downstream logic (categorizer, reconciliation, dashboards). **It starts only after the Phase 1B handoff**, once the operator has run v1 through at least one full monthly reconciliation on real data (D1).
 
-- **Ingestion is an interface, not a function.** A `TransactionSource` abstract class with one method, `normalized_rows(raw_input) -> Iterable[NormalizedTransaction]`. Today's implementations: `CsvCreditCardSource`, `CsvCentralSource`, `ExcelHistoricalSource`. Phase 3 adds `TellerSource`. Everything downstream (categorizer, dedupe, dashboards) operates only on `NormalizedTransaction`.
-- **Source field in the schema** — already in Section 2; new value `'teller'` requires no migration.
-- **Account identity is decoupled from source.** An account row exists per card regardless of how its data arrives. Phase 3 simply adds a `teller_account_id` column to `accounts` (additive migration) and a config row mapping a Teller account to one of our `accounts.id`.
-- **Dedupe via `dedupe_key`** — already source-agnostic. If Teller delivers a charge that was previously CSV-imported, it dedupes cleanly.
-- **No bank-specific logic in the categorizer.** Already true by design; reaffirmed.
-- **Secrets handling** — the same encrypted secrets store used for the Anthropic API key gets one more entry for the Teller API key.
+**Provider (D2).** Teller is primary; SimpleFIN Bridge is the documented fallback; Plaid is rejected for this app. New schema and code use provider-neutral `feed_*` names so a fallback is a new adapter, not a redesign. Pricing and coverage of the family's actual banks are re-verified at kickoff (slice 3.0).
 
-### 11.1 Teller category as a cascade layer
+**What crosses the network (D3).** Inbound only. The app sends the provider its own app credentials, per-connection access tokens, and provider account ids — never transaction data, names, tags, or Claude output. Bank logins happen inside the provider's connect widget; the app never sees or stores bank passwords. See §12 and the house rules' Security section.
 
-Teller delivers its own category guess per transaction. Throwing it away would waste a useful signal; trusting it blindly would couple the user-facing categorization to a third-party taxonomy we don't control. The chosen middle path:
+**Ingest seam (D8).** Not a `TransactionSource` class hierarchy (the earlier sketch). `run_ingest` already takes injected `classify` / `source` / `post_classify`; its post-parse half (classify → dedupe → insert → `source_files`) is extracted into one shared `ingest_normalized_rows(...)`. The CSV path is *parse + map → rows → shared function*; the feed path is *provider adapter → rows → shared function*. Both share normalize / location / merchant / cascade / dedupe, so they can't drift.
 
-- **Teller's raw category string is always stored** on the transaction in `teller_category_raw` (§2). This is diagnostic only — the operator never sees it as the active category.
-- **Teller's category becomes a new cascade layer** sitting between the learned vendor map and the Claude API fallback in the category cascade (§3.1, layer 4). It is **not authoritative** — it loses to any earlier layer (recurring expectations, one-off rules, learned vendor map). It fires only when the earlier layers haven't decided.
-- **Mapping logic.** A Teller-to-canonical-category lookup (built in Phase 3 from observation of Teller's actual category strings) maps each Teller category to either:
-  - A canonical category — confidence yellow-tier (0.65–0.85 depending on how clean the mapping is). The mapping table lives in the DB, editable from a Settings UI, so the operator can refine it.
-  - No mapping — the layer abstains and the cascade continues to Claude API.
-- **Why yellow-tier confidence and not green.** Teller's categories are produced by a third party using rules we can't audit. Treating them as authoritative would re-introduce the same trust problem that motivated the learned vendor map in the first place. Yellow-flagging the transaction tells the operator "this came from Teller; spot-check it" — and once they confirm it, the learned vendor map captures the merchant→category pair and future identical transactions go green via the learned-map layer, not Teller.
-- **The Teller layer is absent in Phase 1 and Phase 2.** The cascade in those phases has only five effective layers; Teller becomes layer 4 once Phase 3 introduces it. The migration that adds `teller_category_raw` is additive — Phase 1/2 transactions simply have NULL in that column.
+**Central-account rows (D9).** `transactions.source` is provenance only. Central behaviour — deposit-split eligibility, protection from "Re-run rules", the unmatched-deposit queue, deposit-map teaching — keys on `accounts.kind == 'central'` (today it checks `source == 'csv_central'` in five places, which feed rows would bypass). Switched in slice 3.1.
+
+**Accounts and linking (D4, D11).** An account row exists per card regardless of how its data arrives. A provider account is linked to an existing account **explicitly** by the operator (suggested by last4, never auto-linked; one-to-one). Additive migration: `accounts.feed_provider`, `accounts.feed_account_id`, `accounts.feed_start_date` (the cutover), and a `feed_connections` table (provider, status incl. `needs_reauth`, last successful sync).
+
+**Dedupe and cutover (D4).** See §2 "Dedupe across sources": provider-id key for feed rows, a per-account cutover date (suggested = the day after the account's last CSV `coverage_end`), and a probable-duplicate check on CSV rows after the cutover.
+
+**Posted only (D5).** Pending transactions are ignored until they post. Each sync re-fetches an overlap window (last `coverage_end` − 10 days) to catch late posts; provider-id dedupe makes the overlap safe.
+
+**Signs (D6).** One adapter per provider, with sign-convention tests built from **recorded real responses**, per account type (card and depository/central). Nothing is assumed from provider docs.
+
+**Coverage (D7).** Each successful sync writes a `source_files` row with `coverage_end` = sync date − a settle margin (default 3 days, editable in Settings). An empty successful sync still records coverage; a failed sync records nothing. `reconcile.coverage_gaps()` and the coverage timeline are unchanged.
+
+**Sync trigger and reconnect (D10).** A "Sync now" button plus auto-sync on unlock when the last sync is older than 24h (setting). No background scheduler and no webhooks — local-first means no public endpoint. A connection needing re-login, or a linked account with no good sync in N days (default 7), raises a **red** flag-dock entry.
+
+**Secrets and handoff (D13).** Provider app credentials and access tokens live in the encrypted `secrets` table. The seed export strips connections and access tokens; provider app credentials may be pre-populated like the Anthropic key. Disconnect revokes the token and keeps imported rows; the account falls back to CSV, still protected by the cutover + probable-duplicate check.
+
+**Slices.**
+- **3.0 Kickoff spike (no app code):** re-verify provider pricing and coverage for the family's banks; capture sample responses as test fixtures; confirm the connect widget runs inside the Tauri webview (fallback: system browser + localhost callback).
+- **3.1 Refactor:** `ingest_normalized_rows` seam + central-by-account-kind. No behaviour change; guarded by the existing tests.
+- **3.2 Provider adapter:** adapter + sign tests; migration (`feed_connections`, the three `accounts.feed_*` columns, rename `teller_category_raw` → `feed_category_raw`); secrets entries.
+- **3.3 Sync engine:** posted-only, overlap re-fetch, provider-id dedupe, cutover, coverage with settle margin, CSV probable-duplicate check.
+- **3.4 UI + dock:** Settings → Bank connections, linking + cutover, Sync now, auto-sync on unlock, needs-reauth / stale red dock entries, Accounts-tab 🔗 badge, seed-export strip.
+- **3.5 Category-layer review:** decide §11.1 from the data.
+
+### 11.1 Provider category as a *candidate* cascade layer (deferred)
+
+Bank-feed providers deliver their own category guess per transaction. Throwing it away would waste a signal; trusting it blindly would couple the user-facing categorization to a third-party taxonomy we don't control. **Decision 2026-10-05 (D12): deferred.**
+
+- **Stored from day one.** The raw string goes in `feed_category_raw` (diagnostic only; the operator never sees it as the active category).
+- **No cascade layer in the first cut.** Rules, the learned vendor map, and the Claude fallback already categorize; a mapping table + Settings UI is real work.
+- **Evaluation (slice 3.5).** After about a month of feed data, measure how often a clean mapping of the provider's category would have matched the category the operator confirmed. Build the layer only if it would have saved meaningful review work.
+- **If built**, the earlier design holds: the layer sits between the learned vendor map and the Claude fallback, is never authoritative (yellow-tier 0.65–0.85), and maps provider categories through a DB-stored, UI-editable lookup table. Once the operator confirms such a row, the learned vendor map captures the merchant→category pair, and future rows go green via the learned map, not the provider.
 
 ---
 
@@ -726,7 +756,7 @@ What lives on each machine, what goes where, and what gets scrubbed before it le
 **Stays on the operator's Windows machine, always:**
 - The full SQLite database (`%APPDATA%\FamilyOfficeRecon\db.sqlite`, encrypted at rest with SQLCipher).
 - Every raw CSV the operator uploads (`%APPDATA%\FamilyOfficeRecon\source_files\`; never transmitted).
-- The encrypted secrets store (`%APPDATA%\FamilyOfficeRecon\secrets.enc`) holding the Anthropic key (and the Teller key in Phase 3), unlocked by the same passphrase as the DB.
+- The secrets (the Anthropic key, and in Phase 3 the bank-feed provider's app credentials and access tokens), stored in the encrypted DB's `secrets` table (decision 2026-06-13, slice 1A.9 — not a separate file), unlocked by the same passphrase as the DB.
 - Family member names, building names, account display names, last4s.
 - The full transaction list including descriptions, amounts, dates, categories, cost-center tags, learned vendor map, all rules, recurring expectations, and geography rules.
 - Local logs (`%LOCALAPPDATA%\FamilyOfficeRecon\logs\`).
@@ -740,7 +770,7 @@ What lives on each machine, what goes where, and what gets scrubbed before it le
 - **Does not contain raw historical transactions, transaction descriptions, family member names other than the seeded sentinels and identities the operator already knows, or anything else that would be sensitive outside this household.** Specifically: the trainer's working DB has historical transactions (Section 8); the sealed `seed.db` strips those out, keeping only categories, rules, learned-map, geography rules, and the canonical cost-center list with sentinels. This is a deliberate slim-down step in slice 1B.1's "export" action.
 - Encrypted under a known dev passphrase shipped with the installer. The installer prompts the operator to rotate the passphrase on first launch (atomic `PRAGMA rekey`), at which point the dev passphrase is no longer valid.
 
-**Crosses the machine boundary only when the Claude API is called (cascade layers 3.1.4 and 3.2.5).** The payload sent over the network contains, per transaction, exactly:
+**Crosses the machine boundary when the Claude API is called (cascade layers 3.1.5 and 3.2.5)** — and, from Phase 3, when a bank feed syncs (below). The payload sent over the network contains, per transaction, exactly:
 
 | field | included? |
 |---|---|
@@ -764,7 +794,9 @@ What lives on each machine, what goes where, and what gets scrubbed before it le
 - Strip strings matching active account `display_name` substrings that look like personal identifiers (best-effort regex; the cleaned text is logged locally so the operator can inspect).
 - Collapse whitespace.
 
-**Encryption at rest.** SQLite via SQLCipher with the passphrase entered at app launch. Secrets store (API keys) is a separate small encrypted file using the same passphrase. The passphrase is held only in process memory; quitting the app evicts it.
+**Crosses the machine boundary when a bank feed syncs (Phase 3; decision 2026-10-05 D3).** The provider is an **inbound-only** source. The app sends it only its own app credentials (e.g. a client certificate), per-connection access tokens, and provider account ids, and receives transactions back. It never sends transaction data, family or building names, tags, rules, or Claude output. The operator's bank login happens inside the provider's connect widget; the app never sees or stores a bank password. **Accepted trade-off:** the provider holds read access to each linked account until it is disconnected. Access tokens never ship in `seed.db`.
+
+**Encryption at rest.** SQLite via SQLCipher with the passphrase entered at app launch. Secrets (API keys, and Phase 3 feed credentials) live in the same encrypted DB, in the `secrets` table (slice 1A.9 — superseding the earlier "separate small encrypted file" design). The passphrase is held only in process memory; quitting the app evicts it.
 
 **No secrets in source code.** API keys are entered via the Settings UI on first use and written to the encrypted secrets store. A documented `.env.example` lists which environment variables, if any, the dev workflow accepts (none required for production use). The Anthropic API key shipped in `seed.db` is the operator's key, pre-populated by the trainer during the seal step.
 
@@ -794,7 +826,6 @@ Why Tauri over Electron: meaningfully smaller bundle (10–20 MB vs 100+ MB), fa
 |---|---|---|
 | `C:\Program Files\FamilyOfficeRecon\` | Executables, React build, bundled `seed.db`, `seed_rules_pack.json` | read-only after install |
 | `%APPDATA%\FamilyOfficeRecon\db.sqlite` | Operator's working DB (SQLCipher-encrypted) | read/write |
-| `%APPDATA%\FamilyOfficeRecon\secrets.enc` | API keys (SQLCipher-encrypted) | read/write |
 | `%APPDATA%\FamilyOfficeRecon\source_files\` | Uploaded CSVs | read/write |
 | `%LOCALAPPDATA%\FamilyOfficeRecon\logs\` | Local logs | read/write |
 
@@ -811,7 +842,7 @@ Why Tauri over Electron: meaningfully smaller bundle (10–20 MB vs 100+ MB), fa
 
 The operator's Anthropic API key is pre-populated by the trainer before sealing `seed.db`. Process:
 - Trainer goes to their training-DB Settings → enters the operator's key → saves.
-- Trainer runs the "Export as seed.db" action (slice 1B.1), which strips historical transactions but **preserves** rows in the secrets store.
+- Trainer runs the "Export as seed.db" action (slice 1B.1), which strips historical transactions but **preserves** rows in the secrets store. (From Phase 3, bank-feed access tokens are the exception: they're stripped, because they belong to whoever logged in to the bank — §8.4, decision 2026-10-05 D13.)
 - `seed.db` ships with the key in place. Operator's first launch re-encrypts it under their passphrase along with everything else.
 - Operator can rotate the key at any time from Settings.
 
@@ -882,7 +913,6 @@ A new calendar year alone does *not* justify a new project — date-windowed das
   projects/
     family-2026/
       db.sqlite                   ← encrypted with this project's own passphrase
-      secrets.enc                 ← per-project secrets store
       source_files/
     family-2027/
       db.sqlite                   ← may have a different passphrase
