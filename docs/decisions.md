@@ -14,7 +14,24 @@ A one-screen summary of what currently holds; each line names the entry with the
 - **Reconciliation:** period-based per entity (2026-06-02) · one central account (2026-06-02) · idempotent runs + coverage gating (2026-07-13) · learnable deposit→building map (2026-07-14) · per-building threshold (2026-07-15) · carry-forward + write-offs (2026-07-18) · lump-sum split as child rows (2026-07-23) · editable reconciliation start date (2026-07-23).
 - **Distribution:** Tauri + Python sidecar + Windows MSI, first-launch rekey (2026-06-04) · two-track build with `build/seed.db` (2026-06-04) · trainer (Mac) vs operator (Windows) (2026-06-04).
 - **Bank feeds (Phase 3, not started):** Teller primary, SimpleFIN fallback, Plaid rejected; cutover date per account; posted-only; provider category deferred (2026-10-05 Phase 3 audit) · never browser automation (2026-05).
+- **Database:** one shared SQLCipher connection; real transactions (explicit BEGIN) so a failed request leaves no partial writes, and sessions take turns on the connection (2026-10-07).
 - **Ways of working:** short `current-status.md` + `changelog.md` + verification ledger + backlog; browser end-to-end tests are the UI's safety net (2026-10-05 project management).
+
+---
+
+## 2026-10-07 — Database transactions: send BEGIN ourselves; sessions take turns on the one connection
+
+**Context:** Found 2026-10-06 while building the import re-map "Review changes" dry run, which wrote rows and then called `rollback()` — and in the browser e2e run the changes stayed. Cause: `app/db.py` opens SQLCipher with `isolation_level=None`, which puts the driver in **autocommit** mode. No `BEGIN` was ever sent, so every write was saved the instant it was flushed, and `get_session()`'s "commit on success, roll back on error" could not undo anything. Any endpoint that flushes and then fails (validation after a flush, a multi-row loop that errors midway) left partial writes behind. A test reproduced it on a real encrypted DB: a 5-row loop failing at row 3 left 3 rows behind. The re-map dry run was rewritten to compute without writing, but the general problem remained.
+
+**Decisions:**
+- **Send BEGIN ourselves**, SQLAlchemy's documented recipe for pysqlite-style drivers: an `engine` `"begin"` event runs `BEGIN`; the driver's `commit()`/`rollback()` then really end the transaction. A request's writes are now all-or-nothing.
+- **Sessions take turns.** Every session shares one connection (StaticPool), and FastAPI runs requests on a thread pool. With real transactions, two sessions open at once would collide ("cannot start a transaction within a transaction", or one request's rollback undoing another's writes); a test without the turn-taking hit 7 errors across 6 threads. So `_DBState` holds a lock for the whole life of a session (`db_state.exclusive()`). Migrations and the seed.db export take a turn too, and `lock()` waits for an in-flight session before closing the connection. A plain `Lock`, not an `RLock`, because FastAPI may open a request's session on one worker thread and close it on another.
+- **Waiting is bounded:** a request waits up to `session_wait_seconds` (120 s) for the previous one, then gets a **503 "database is busy"** (`DatabaseBusy`) instead of hanging. This also guards against the thread pool filling with waiters.
+- **Pragmas move into the connection creator**, before any transaction: inside a transaction SQLite ignores `foreign_keys` and refuses to change `journal_mode`. WAL and `busy_timeout = 5000` are unchanged. (The old `"connect"` listener never fired, because StaticPool's one connection already existed when it was registered.)
+
+**Alternatives considered:** a real connection pool (one connection per thread, with WAL letting readers run alongside a writer) would allow true concurrency. Rejected for now: it changes the one-connection design (architecture §12), needs `BEGIN IMMEDIATE` or retry handling for write conflicts, and a single-user local app gains little from it. Revisit only if the UI feels slow during long operations.
+
+**Consequences:** requests no longer overlap. A long request (a big import, a bulk "Ask AI", which already runs its API calls in parallel inside one request) makes other requests wait until it finishes; the UI may show a spinner meanwhile. Future migrations run inside a transaction, so a failing migration rolls back cleanly instead of leaving a half-changed schema. **Never open a second session while holding one**: it would wait on itself until the 120 s limit. Tests: `backend/tests/test_db_transactions.py` (8, on a real SQLCipher file).
 
 ---
 

@@ -2,7 +2,7 @@
 
 **One page, updated at the end of every session** (house rules). What was built and when: `docs/changelog.md`. Why: `docs/decisions.md` (start with its index).
 
-_Last updated: 2026-10-05._
+_Last updated: 2026-10-07._
 
 ## Phase
 
@@ -24,6 +24,7 @@ Nothing is marked approved unless the trainer said so. Record the date when they
 
 ## In progress
 
+- Session 2026-10-07: **bug fix**, real database transactions (a failed request used to leave partial writes behind) + sessions take turns on the one connection. See the changelog and decisions of that date.
 - Session 2026-10-05: project-management restructure, the **amount-style** sign fix, browser end-to-end tests (`make e2e`), and the Phase 3 plan audit. See the changelog and decisions of that date.
 
 ## Verification owed (the ledger)
@@ -61,6 +62,7 @@ Click-throughs the trainer still owes. **Gate (house rules): no new feature slic
 
 - Run `make test` (pytest), `make typecheck`, `cd frontend && npx vite build`, and `make e2e` before calling a change done.
 - Migrations run to **`0017`**. A new migration must also be mirrored on the models (the test schema is built from them).
+- **One DB session at a time** (decision 2026-10-07): never open a second session inside a request; non-session engine use goes in `db_state.exclusive()`.
 - **One edit path:** every transaction edit goes through the manual-override endpoints (`PATCH /api/transactions/{id}`, `/bulk`, `/confirm`); they stamp green, write audit events, and teach the learned map.
 - `make dev` uses `--reload`; editing backend files locks the DB, and the UI re-prompts for the passphrase (expected).
 - Durable technical notes (cascade order, dedupe salting, seed export, etc.) now live at the bottom of `docs/changelog.md`.

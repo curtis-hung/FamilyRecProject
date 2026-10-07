@@ -429,7 +429,10 @@ def export_seed() -> SeedExportResultOut:
     if not db_state.is_unlocked() or not passphrase:
         raise HTTPException(status_code=423, detail="Unlock the database first.")
     try:
-        result = export_seed_db(passphrase)
+        # Take a turn on the connection so no request is mid-write while the
+        # copy is read: the seed is then a clean point-in-time snapshot.
+        with db_state.exclusive():
+            result = export_seed_db(passphrase)
     except SeedExportError as e:
         raise HTTPException(status_code=500, detail=str(e)) from e
     return SeedExportResultOut(path=result.path, deleted=result.deleted, kept=result.kept)
