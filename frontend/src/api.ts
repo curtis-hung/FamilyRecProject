@@ -150,6 +150,57 @@ export interface NormalizedPreview {
   sign_warning?: string | null;
 }
 
+// ─── Fix the mapping after import (re-map) ────────────────────────────────────
+
+export interface RemapFile {
+  id: number;
+  filename: string;
+  uploaded_at: string;
+}
+
+// One header layout on an account, with the stored files that use it.
+export interface RemapLayout {
+  signature: string;
+  headers: string[];
+  mapping: ColumnMapping;
+  suggested_mapping: ColumnMapping | null;
+  files: RemapFile[];
+  sample_content: string; // newest file's CSV text — feeds the live preview
+}
+
+export interface RemapInfo {
+  bank_display: string;
+  layouts: RemapLayout[];
+  legacy_files: RemapFile[]; // imported before files were kept → re-import once
+}
+
+export interface RemapSample {
+  filename: string;
+  line: number;
+  before_date: string;
+  before_amount_cents: number;
+  before_description: string;
+  after_date: string;
+  after_amount_cents: number;
+  after_description: string;
+}
+
+export interface RemapResult {
+  files: number;
+  rows_matched: number;
+  unreadable: number; // existing rows the new mapping can't read → blocks Apply
+  updated: number;
+  sign_flips: number;
+  retagged: number;
+  kept_manual: number;
+  added: number;
+  skipped_duplicates: number;
+  left_as_is: number;
+  problems: string[]; // non-empty → nothing would be applied
+  samples: RemapSample[];
+  sign_warning: string | null;
+}
+
 export interface Transaction {
   id: number;
   posted_date: string;
@@ -949,6 +1000,15 @@ export const api = {
       content_b64: contentB64,
       mapping,
     }),
+  getRemap: (accountId: number) => getJson<RemapInfo>(`/api/accounts/${accountId}/remap`),
+  // Dry run: what applying `mapping` to the account's stored files would change.
+  previewRemap: (accountId: number, signature: string, mapping: ColumnMapping) =>
+    sendJson<RemapResult>("POST", `/api/accounts/${accountId}/remap/preview`, {
+      signature,
+      mapping,
+    }),
+  applyRemap: (accountId: number, signature: string, mapping: ColumnMapping) =>
+    sendJson<RemapResult>("POST", `/api/accounts/${accountId}/remap`, { signature, mapping }),
   previewHistorical: (filename: string, contentB64: string) =>
     sendJson<HistoricalPreview>("POST", "/api/historical/preview", {
       filename,

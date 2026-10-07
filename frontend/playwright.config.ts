@@ -1,5 +1,5 @@
 // Browser end-to-end tests (`make e2e`). Playwright boots its own backend on a
-// throwaway encrypted DB (e2e/start-backend.sh) plus a Vite dev server pointed
+// throwaway encrypted DB (e2e/start-backend.mjs) plus a Vite dev server pointed
 // at it, on ports that don't collide with `make dev` (8000 / 5173).
 import { defineConfig, devices } from "@playwright/test";
 
@@ -21,7 +21,7 @@ export default defineConfig({
   projects: [{ name: "chromium", use: { ...devices["Desktop Chrome"] } }],
   webServer: [
     {
-      command: `bash e2e/start-backend.sh ${API_PORT}`,
+      command: `node e2e/start-backend.mjs ${API_PORT}`,
       url: `http://127.0.0.1:${API_PORT}/api/auth/status`,
       reuseExistingServer: false,
       timeout: 180_000,
