@@ -36,6 +36,8 @@ export interface Category {
   is_sentinel: boolean;
   proposed_by: string | null;
   sort_order: number;
+  // Card payments / transfers / interest: tagged, but never counted in any total.
+  exclude_from_totals: boolean;
   transaction_count: number;
 }
 
@@ -834,7 +836,10 @@ export const api = {
   },
   createCategory: (name: string) =>
     sendJson<Category>("POST", "/api/categories", { name }),
-  patchCategory: (id: number, patch: Partial<{ name: string; is_active: boolean }>) =>
+  patchCategory: (
+    id: number,
+    patch: Partial<{ name: string; is_active: boolean; exclude_from_totals: boolean }>,
+  ) =>
     sendJson<Category>("PATCH", `/api/categories/${id}`, patch),
   deleteCategory: async (id: number, opts?: { cascade?: boolean }) => {
     const qs = opts?.cascade ? "?cascade=true" : "";
@@ -873,6 +878,9 @@ export const api = {
     sendJson<ReconCoverageCheck>("POST", "/api/reconciliation/coverage-check", body),
   listUnmatchedDeposits: () =>
     getJson<UnmatchedDeposit[]>("/api/reconciliation/unmatched-deposits"),
+  // Untagged money going OUT of the reimbursement account (same row shape).
+  listUnreviewedOutgoing: () =>
+    getJson<UnmatchedDeposit[]>("/api/reconciliation/unreviewed-outgoing"),
   listDepositMap: () => getJson<DepositMapEntry[]>("/api/deposit-map"),
   patchDepositMap: (id: number, costCenterId: number) =>
     sendJson<DepositMapEntry>("PATCH", `/api/deposit-map/${id}`, { cost_center_id: costCenterId }),

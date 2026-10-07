@@ -13,6 +13,10 @@ Two metrics, by cost-center kind:
   All-time). "Spend" = the magnitude of money-out (charges); credits aren't
   subtracted here so a category bar reads as "what went out".
 
+Rows in a category marked "leave out of totals" (transfers, card payments,
+interest — migration 0019) count toward neither metric; they still appear in the
+recent list.
+
 Both kinds also get a "recent transactions" list — all-time, newest first,
 capped at 200; the dashboard's window selector filters it client-side.
 """
@@ -26,7 +30,7 @@ from typing import Optional
 from sqlalchemy import case, func
 from sqlalchemy.orm import Session
 
-from app.models import Category, CostCenter, Setting, Transaction
+from app.models import Category, CostCenter, Setting, Transaction, excluded_category_ids
 from app.settings_api import RECONCILIATION_START_DATE_KEY
 
 _SEVERITY = {"green": 0, "yellow": 1, "red": 2}
@@ -135,15 +139,18 @@ def entity_summaries(s: Session, today: Optional[date] = None) -> list[EntitySum
     #   - business signed tally = sum of amounts since the reconciliation start
     #     (all amounts if no recon date is set);
     #   - personal spend = sum of money-out magnitudes (credits contribute 0).
-    if recon is None:
-        business_tally = func.sum(Transaction.amount_cents)
-    else:
-        business_tally = func.sum(
-            case((Transaction.posted_date >= recon, Transaction.amount_cents), else_=0)
-        )
-    personal_spend = func.sum(
-        case((Transaction.amount_cents < 0, -Transaction.amount_cents), else_=0)
+    # Rows in a left-out-of-totals category count as 0 in both.
+    excluded = excluded_category_ids(s)
+    amount = (
+        case((Transaction.category_id.in_(excluded), 0), else_=Transaction.amount_cents)
+        if excluded
+        else Transaction.amount_cents
     )
+    if recon is None:
+        business_tally = func.sum(amount)
+    else:
+        business_tally = func.sum(case((Transaction.posted_date >= recon, amount), else_=0))
+    personal_spend = func.sum(case((amount < 0, -amount), else_=0))
     agg = {
         cc_id: (biz, personal, count, last)
         for cc_id, biz, personal, count, last in s.query(
@@ -210,11 +217,14 @@ def entity_detail(
     )
     cat_names = {c.id: c.name for c in s.query(Category).all()}
     last = max((t.posted_date for t in txns), default=None)
+    # Every total below uses only rows that count (not transfers / card payments).
+    excluded = set(excluded_category_ids(s))
+    counted = [t for t in txns if t.category_id not in excluded]
 
     if cc.kind == "business":
-        tally = sum(t.amount_cents for t in txns if recon is None or t.posted_date >= recon)
+        tally = sum(t.amount_cents for t in counted if recon is None or t.posted_date >= recon)
     else:
-        tally = sum(_spend_out(t.amount_cents) for t in txns)
+        tally = sum(_spend_out(t.amount_cents) for t in counted)
 
     cumulative: list[SparkPoint] = []
     if cc.kind == "business":
@@ -223,7 +233,7 @@ def entity_detail(
         # points, instead of re-summing every transaction at all 13 breakpoints.
         pts = sorted(
             (t.posted_date, t.amount_cents)
-            for t in txns
+            for t in counted
             if recon is None or t.posted_date >= recon
         )
         running = 0
@@ -240,7 +250,7 @@ def entity_detail(
         for days, label in _WINDOWS:
             start = date.min if days == 0 else today - timedelta(days=days)
             by: dict[int, int] = {}
-            for t in txns:
+            for t in counted:
                 if t.posted_date >= start and t.amount_cents < 0:
                     by[t.category_id] = by.get(t.category_id, 0) + _spend_out(t.amount_cents)
             cats = sorted(
@@ -259,7 +269,7 @@ def entity_detail(
         if cc.kind == "personal":
             by = {}
             for t in recent_src:
-                if t.amount_cents < 0:
+                if t.amount_cents < 0 and t.category_id not in excluded:
                     by[t.category_id] = by.get(t.category_id, 0) + _spend_out(t.amount_cents)
             cats = sorted(
                 (CategorySpend(cat_names.get(cid, "?"), v) for cid, v in by.items()),

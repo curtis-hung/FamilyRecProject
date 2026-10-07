@@ -90,6 +90,19 @@ export function CategoriesPanel() {
     }
   }
 
+  async function toggleExclude(id: number, exclude: boolean) {
+    setError(null);
+    setSavingId(id);
+    try {
+      await api.patchCategory(id, { exclude_from_totals: exclude });
+      await reload();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setSavingId(null);
+    }
+  }
+
   async function remove(row: Category) {
     setError(null);
     const { proceed, cascade } = confirmCascadeDelete({
@@ -173,6 +186,7 @@ export function CategoriesPanel() {
       reassignTargets={activeTargets.filter((t) => t.id !== c.id)}
       onRename={(name) => rename(c.id, name)}
       onToggleActive={(active) => toggleActive(c.id, active)}
+      onToggleExclude={(exclude) => toggleExclude(c.id, exclude)}
       onDelete={() => remove(c)}
       onStartReassign={() => setReassigningId(c.id)}
       onCancelReassign={() => setReassigningId(null)}
@@ -189,6 +203,9 @@ export function CategoriesPanel() {
         sorting pauses drag; hit <strong>Manual order</strong> to re-enable it. Click a name to
         rename. <strong>Reassign all</strong> moves every transaction tagged with a category to
         another — useful for emptying the sentinel "Uncategorized", or consolidating before a delete.
+        Untick <strong>In totals</strong> for money that only moves between the family's own
+        accounts (card payments, transfers, interest): those rows keep their tags but never count in
+        anyone's spending, a building's balance, or a reconciliation.
       </p>
 
       <form className="add-form" onSubmit={addCategory}>
@@ -233,6 +250,9 @@ export function CategoriesPanel() {
               <SortHeader label="Name" sortKey="name" sort={sort} onSort={toggleSort} />
               <SortHeader label="Tagged" sortKey="count" sort={sort} onSort={toggleSort} className="num" />
               <SortHeader label="Status" sortKey="status" sort={sort} onSort={toggleSort} />
+              <th title="Untick for card payments, transfers and interest: never counted in spend or balances">
+                In totals
+              </th>
               <th></th>
             </tr>
           </thead>
@@ -262,7 +282,7 @@ export function CategoriesPanel() {
             ))}
             {displayRows.length === 0 && sentinels.length === 0 && (
               <tr>
-                <td colSpan={5} className="muted">
+                <td colSpan={6} className="muted">
                   {searchActive ? "No categories match your search." : "No categories yet."}
                 </td>
               </tr>
@@ -282,6 +302,7 @@ interface CategoryRowProps {
   reassignTargets: Category[];
   onRename: (name: string) => void;
   onToggleActive: (active: boolean) => void;
+  onToggleExclude: (exclude: boolean) => void;
   onDelete: () => void;
   onStartReassign: () => void;
   onCancelReassign: () => void;
@@ -338,6 +359,16 @@ function CategoryRow(props: CategoryRowProps) {
         )}
       </td>
       <td className="status">{row.is_active ? "Active" : "Inactive"}</td>
+      <td className="in-totals">
+        <input
+          type="checkbox"
+          checked={!row.exclude_from_totals}
+          disabled={busy}
+          onChange={(e) => props.onToggleExclude(!e.target.checked)}
+          aria-label={`Count "${row.name}" in totals`}
+          title={row.exclude_from_totals ? "Left out of all totals" : "Counted in totals"}
+        />
+      </td>
       <td className="actions">
         {reassigning ? (
           <ReassignBar
@@ -411,6 +442,7 @@ function SentinelRow({
         )}
       </td>
       <td className="status">{row.is_active ? "Active" : "Inactive"}</td>
+      <td></td>
       <td className="actions">
         {reassigning ? (
           <ReassignBar

@@ -30,6 +30,7 @@ from sqlalchemy import (
     String,
     Text,
     UniqueConstraint,
+    false,
     func,
     text,
 )
@@ -121,6 +122,12 @@ class Category(Base):
     is_sentinel: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     proposed_by: Mapped[Optional[str]] = mapped_column(String)  # NULL | 'claude_api' | 'user'
     sort_order: Mapped[int] = mapped_column(Integer, nullable=False, default=999)
+    # Left out of every total — person spend, building balances, reconciliation
+    # runs (migration 0019). For money that only moves between the family's own
+    # accounts: card payments, transfers, interest. Editable in Settings → Categories.
+    exclude_from_totals: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default=false()
+    )
     created_at: Mapped[datetime] = mapped_column(
         DateTime, nullable=False, server_default=func.current_timestamp()
     )
@@ -130,6 +137,11 @@ class Category(Base):
         server_default=func.current_timestamp(),
         onupdate=func.current_timestamp(),
     )
+
+
+def excluded_category_ids(s) -> list[int]:
+    """Ids of categories left out of totals (dashboards, reconciliation)."""
+    return [cid for (cid,) in s.query(Category.id).filter(Category.exclude_from_totals.is_(True))]
 
 
 # ─── Source files (uploaded CSVs / Excel) ─────────────────────────────────────

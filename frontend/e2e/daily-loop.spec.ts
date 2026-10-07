@@ -169,6 +169,59 @@ test("a remembered layout can be undone and re-mapped", async () => {
   await expect(form.getByLabel(/Amount style/)).toHaveValue("positive_out");
 });
 
+test("reimbursement account: card payments + interest tagged out of totals, with a rule", async () => {
+  // The account's full activity: two card payments out and some interest in.
+  const OTHER_CSV = [
+    "Date,Description,Amount",
+    "09/24/2026,CITI AUTOPAY DES:PAYMENT ID:XXXX1111,-1500.00",
+    "09/25/2026,CITI AUTOPAY DES:PAYMENT ID:XXXX2222,-900.00",
+    "09/26/2026,Interest Earned,0.63",
+  ].join("\n");
+  type Summary = { name: string; headline_cents: number };
+  const before = await api<Summary[]>("GET", "/api/dashboards");
+
+  await nav("Reconcile").click();
+  await dropFile("central-other.csv", OTHER_CSV); // remembered layout → imports straight away
+  await expect(page.locator(".result-toast").first()).toContainText("Imported 3 new rows");
+
+  // Money out: tag one card payment as a Transfer with a rule → the other follows.
+  const out = page.locator(".panel", { has: page.getByRole("heading", { name: "Money out to review" }) });
+  await expect(out.locator("tbody tr")).toHaveCount(2);
+  await out.getByRole("button", { name: "Tag…" }).first().click();
+  const editor = out.locator(".central-tag-editor");
+  await expect(editor.getByLabel("Category")).toHaveValue(/\d+/);
+  await expect(editor.locator("option:checked").first()).toHaveText("Transfer (left out of totals)");
+  await expect(editor.getByLabel("Rule pattern")).toHaveValue("CITI AUTOPAY");
+  await expect(editor).toContainText("matches 2 rows on this account");
+  await editor.getByRole("button", { name: "Tag + make rule" }).click();
+  await expect(out).toContainText("Nothing to review");
+
+  // Interest: "Not a reimbursement…" → Interest, no rule.
+  const deposits = page.locator(".panel", { has: page.getByRole("heading", { name: "Deposits to attribute" }) });
+  const interestRow = deposits.locator("tr", { hasText: "Interest Earned" });
+  await interestRow.getByRole("button", { name: "Not a reimbursement…" }).click();
+  const tagger = deposits.locator(".central-tag-editor");
+  await expect(tagger.locator("option:checked").first()).toHaveText("Interest (left out of totals)");
+  await tagger.getByText("Make a rule").click(); // untick
+  await tagger.getByRole("button", { name: "Tag", exact: true }).click();
+  await expect(deposits.locator("tr", { hasText: "Interest Earned" })).toHaveCount(0);
+
+  // None of it counts: every person's spend and building balance is unchanged.
+  const after = await api<Summary[]>("GET", "/api/dashboards");
+  expect(after.map((e) => [e.name, e.headline_cents])).toEqual(
+    before.map((e) => [e.name, e.headline_cents]),
+  );
+
+  // A rule written in the Rules tab can be limited to the reimbursement account
+  // too (only rules that name it apply there).
+  await page.getByRole("navigation", { name: "Setup" }).getByRole("button", { name: "Rules", exact: true }).click();
+  await page.getByRole("button", { name: "+ New rule" }).click();
+  await page.getByRole("button", { name: /One-off rule/ }).click();
+  const accountPick = page.locator(".rf-accounts label", { hasText: "(reimbursement account)" });
+  await expect(accountPick).toContainText("Family Reimbursement");
+  await page.getByRole("button", { name: "Cancel" }).first().click();
+});
+
 test("fix mapping after import: wrong signs corrected in place, hand-set tags kept", async () => {
   // A second card imported with the WRONG amount style (charges land as money in).
   const card = await api<{ id: number }>("POST", "/api/accounts", {
