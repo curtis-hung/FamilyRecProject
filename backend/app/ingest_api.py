@@ -363,6 +363,7 @@ class RemapSampleOut(BaseModel):
 class RemapResultOut(BaseModel):
     files: int
     rows_matched: int
+    unreadable: int
     updated: int
     sign_flips: int
     retagged: int
@@ -422,6 +423,7 @@ def _remap(s: Session, account_id: int, body: RemapBody, *, dry_run: bool) -> Re
     return RemapResultOut(
         files=r.files,
         rows_matched=r.rows_matched,
+        unreadable=r.unreadable,
         updated=r.updated,
         sign_flips=r.sign_flips,
         retagged=r.retagged,

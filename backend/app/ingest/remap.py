@@ -130,6 +130,7 @@ class RemapSample:
 class RemapResult:
     files: int = 0
     rows_matched: int = 0  # existing rows found in the stored files
+    unreadable: int = 0  # existing rows the new mapping can't read (blocks the re-map)
     updated: int = 0  # rows whose date / amount / description changed
     sign_flips: int = 0  # rows that switched money in ↔ money out
     retagged: int = 0  # rows whose category / cost center changed as a result
@@ -193,6 +194,8 @@ def remap_account(
     updates: list[tuple[SourceFile, int, Transaction, NormalizedRow, NormalizedRow, str]] = []
     candidates: list[tuple[SourceFile, NormalizedRow]] = []
     new_rows_by_file: dict[int, list[NormalizedRow]] = {}
+    # Existing rows the new mapping can't read, grouped by (file, reason) → lines.
+    unreadable: dict[tuple[str, str], list[int]] = defaultdict(list)
     for f in files:
         _, rows = parse_csv(f.content_text or "")
         old_ok, _ = normalize_rows(adapter, json.loads(f.mapping_json or "{}"), account.id, rows)
@@ -212,15 +215,25 @@ def remap_account(
                 result.left_as_is += 1
                 continue
             if idx in new_err_by_idx:
-                result.problems.append(
-                    f"{f.filename} line {idx + 2}: {new_err_by_idx[idx].reason}"
-                )
+                unreadable[(f.filename, new_err_by_idx[idx].reason)].append(idx + 2)
                 continue
             nr = new_by_idx[idx]
             key = forced_key(nr.dedupe_key, f.id, idx) if _FORCED in t.dedupe_key else nr.dedupe_key
             updates.append((f, idx, t, old_by_idx[idx], nr, key))
         candidates.extend((f, nr) for idx, nr in new_ok if idx not in taken)
-    result.rows_matched = len(updates)
+    result.unreadable = sum(len(lines) for lines in unreadable.values())
+    result.rows_matched = len(updates) + result.unreadable
+    one_column = (mapping.get("amount_style") or adapter.default_amount_style) != "debit_credit"
+    for (filename, reason), lines in unreadable.items():
+        shown = ", ".join(str(n) for n in lines[:12]) + (", …" if len(lines) > 12 else "")
+        msg = f"{filename}: {len(lines)} row(s) — {reason} (line {shown})."
+        if one_column and "column is empty" in reason:
+            msg += (
+                " These rows keep their amount in a different column (payments often sit in a"
+                ' separate Credit column). If the file has separate Debit and Credit columns,'
+                ' choose the "Two columns — Debit (money out) and Credit (money in)" amount style.'
+            )
+        result.problems.append(msg)
 
     # Duplicate check against every other row on the account, then among
     # ourselves. Updated rows claim their keys first; a newly readable line that

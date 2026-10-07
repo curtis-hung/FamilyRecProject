@@ -149,9 +149,34 @@ def test_a_mapping_that_breaks_a_row_changes_nothing(session: Session):
 
     r = remap_account(session, card, _sig(POSITIVE_OUT_CSV), bad)
 
-    assert len(r.problems) == 5
+    assert r.unreadable == 5 and len(r.problems) == 5  # each reason quotes its own cell
     assert _amounts(session) == [525, 8234, 4000, 34510, -50000]
     assert session.query(TransactionEvent).filter_by(kind="remapped").count() == 0
+
+
+def test_debit_credit_file_read_as_one_column_is_blocked_with_a_hint(session: Session):
+    # The trainer's real case: payments sit in Credit, so reading only Debit
+    # leaves them without an amount. Grouped into one problem that says what to do.
+    csv = (
+        "Date,Description,Debit,Credit\n"
+        "01/24/2025,CITY OF RICHLAND HILLS,2202.79,\n"
+        "01/28/2025,CAPITAL ONE AUTOPAY PYMT,,11159.83\n"
+        "02/28/2025,CAPITAL ONE AUTOPAY PYMT,,33091.79\n"
+    )
+    card = _card(session)
+    two_cols = {"transaction_date": "Date", "description": ["Description"],
+                "amount_style": "debit_credit", "debit": "Debit", "credit": "Credit"}
+    run_ingest(session, card, "cap1.csv", csv, two_cols)
+    one_col = {"transaction_date": "Date", "description": ["Description"],
+               "amount_style": "positive_out", "amount": "Debit"}
+
+    r = remap_account(session, card, _sig(csv), one_col, dry_run=True)
+
+    assert (r.unreadable, r.rows_matched) == (2, 3)
+    assert len(r.problems) == 1
+    assert 'The "Debit" column is empty' in r.problems[0]
+    assert "(line 3, 4)" in r.problems[0]
+    assert "Two columns" in r.problems[0]
 
 
 def test_force_imported_duplicate_is_followed_not_doubled(session: Session):

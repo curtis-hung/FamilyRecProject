@@ -10,6 +10,7 @@ What was built, slice by slice — **newest first**. Moved out of `docs/current-
 - Backend: new `app/ingest/remap.py` (`account_layouts`, `remap_account(..., dry_run)`); endpoints `GET /api/accounts/{id}/remap`, `POST …/remap/preview`, `POST …/remap`. `service.py` refactored into shared helpers (`build_card_classifier`, `normalize_rows`, `forced_key`, `insert_row`, `save_account_mapping`), behavior unchanged; `transactions_api.apply_result` split out of `_recategorize_one` (gains `dry_run`).
 - Frontend: `RemapPanel.tsx`; `MappingForm` exported with `submitLabel` / `showSave`.
 - Tests: `test_remap.py` (9); e2e test 7 (wrong signs fixed in place, hand-set tag kept). **233/233 pytest**, `tsc` + `vite build` clean, **7/7 Playwright**.
+- Follow-up from the trainer's first real try (Cap1 Debit/Credit file switched to one column): a blocked review now says how many rows can't be read instead of "0 of N will change", the button reads "Can't apply", unreadable rows are grouped by reason, and an empty one-column amount names the column and suggests the "Two columns" style.
 - Found while building: the SQLCipher connection autocommits (`isolation_level=None`), so `rollback()` doesn't undo flushed writes anywhere in the app. Raised as a separate task.
 
 ### Windows dev environment (2026-10-06)

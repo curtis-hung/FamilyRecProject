@@ -188,6 +188,7 @@ export interface RemapSample {
 export interface RemapResult {
   files: number;
   rows_matched: number;
+  unreadable: number; // existing rows the new mapping can't read → blocks Apply
   updated: number;
   sign_flips: number;
   retagged: number;

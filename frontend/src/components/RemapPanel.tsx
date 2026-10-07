@@ -231,40 +231,13 @@ function ReviewView({
   return (
     <div className="remap-review">
       <h4>Review changes</h4>
-      <ul className="remap-summary">
-        <li>
-          <strong>{result.updated}</strong> of {result.rows_matched} existing row
-          {result.rows_matched === 1 ? "" : "s"} will change
-          {result.sign_flips > 0 && (
-            <>
-              {" "}
-              — <strong>{result.sign_flips}</strong> switch money in ↔ money out
-            </>
-          )}
-          .
-        </li>
-        {result.retagged > 0 && (
-          <li>
-            {result.retagged} will be re-tagged, because their description or amount changed.
-          </li>
-        )}
-        {result.kept_manual > 0 && (
-          <li>{result.kept_manual} have tags you set by hand — those tags are kept.</li>
-        )}
-        {result.added > 0 && (
-          <li>{result.added} line(s) the old mapping couldn't read will be imported as new rows.</li>
-        )}
-        {result.skipped_duplicates > 0 && (
-          <li>{result.skipped_duplicates} newly readable line(s) already exist and will be skipped.</li>
-        )}
-        {result.left_as_is > 0 && (
-          <li>{result.left_as_is} row(s) are left as they are (split deposits).</li>
-        )}
-      </ul>
-
-      {blocked && (
+      {blocked ? (
         <div className="panel-error">
-          The new mapping can't be applied — nothing has changed. Fix these and review again:
+          <strong>This mapping can't be applied — nothing has changed.</strong>{" "}
+          {result.unreadable > 0
+            ? `${result.unreadable} of your ${result.rows_matched} existing rows couldn't be read with it. `
+            : ""}
+          Go back to the mapping, fix the cause below, and review again:
           <ul>
             {result.problems.slice(0, 20).map((p, i) => (
               <li key={i}>{p}</li>
@@ -272,6 +245,37 @@ function ReviewView({
           </ul>
           {result.problems.length > 20 && <p>…and {result.problems.length - 20} more.</p>}
         </div>
+      ) : (
+        <ul className="remap-summary">
+          <li>
+            <strong>{result.updated}</strong> of {result.rows_matched} existing row
+            {result.rows_matched === 1 ? "" : "s"} will change
+            {result.sign_flips > 0 && (
+              <>
+                {" "}
+                — <strong>{result.sign_flips}</strong> switch money in ↔ money out
+              </>
+            )}
+            .
+          </li>
+          {result.retagged > 0 && (
+            <li>
+              {result.retagged} will be re-tagged, because their description or amount changed.
+            </li>
+          )}
+          {result.kept_manual > 0 && (
+            <li>{result.kept_manual} have tags you set by hand — those tags are kept.</li>
+          )}
+          {result.added > 0 && (
+            <li>{result.added} line(s) the old mapping couldn't read will be imported as new rows.</li>
+          )}
+          {result.skipped_duplicates > 0 && (
+            <li>{result.skipped_duplicates} newly readable line(s) already exist and will be skipped.</li>
+          )}
+          {result.left_as_is > 0 && (
+            <li>{result.left_as_is} row(s) are left as they are (split deposits).</li>
+          )}
+        </ul>
       )}
 
       {!blocked && result.sign_warning && (
@@ -325,7 +329,9 @@ function ReviewView({
         <button onClick={onApply} disabled={busy || blocked || nothing}>
           {busy
             ? "Applying…"
-            : nothing
+            : blocked
+              ? "Can't apply"
+              : nothing
               ? "Nothing to change"
               : `Apply to ${result.updated + result.added} row${result.updated + result.added === 1 ? "" : "s"}`}
         </button>
