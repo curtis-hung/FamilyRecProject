@@ -19,6 +19,7 @@ import {
   type ReconSplitInfo,
   type UnmatchedDeposit,
 } from "../api";
+import { CentralTagEditor } from "./CentralTagEditor";
 import { ImportPanel } from "./ImportPanel";
 import { SortHeader, cycleSort, type SortState } from "./common/TableSort";
 
@@ -87,7 +88,8 @@ export function ReconcilePanel() {
         </p>
       </div>
       <ImportPanel account={central} onImported={bump} />
-      <AttributeDeposits reloadKey={reloadKey} onChanged={bump} />
+      <AttributeDeposits centralId={central.id} reloadKey={reloadKey} onChanged={bump} />
+      <MoneyOutToReview centralId={central.id} reloadKey={reloadKey} onChanged={bump} />
       <DepositSplits reloadKey={reloadKey} onChanged={bump} />
       <DepositAttributionRules reloadKey={reloadKey} />
       <ReconciliationRuns />
@@ -104,9 +106,11 @@ export function ReconcilePanel() {
 // back-fills siblings.
 
 function AttributeDeposits({
+  centralId,
   reloadKey,
   onChanged,
 }: {
+  centralId: number;
   reloadKey: number;
   onChanged: () => void;
 }) {
@@ -114,8 +118,12 @@ function AttributeDeposits({
   const [buildings, setBuildings] = useState<CostCenter[]>([]);
   const [busy, setBusy] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
-  // The deposit currently being split across buildings (null = none).
-  const [splitting, setSplitting] = useState<UnmatchedDeposit | null>(null);
+  // The deposit open for splitting across buildings, or for tagging as
+  // "not a reimbursement" (null = none). Opens as a row under that deposit.
+  const [open, setOpen] = useState<{ id: number; mode: "split" | "tag" } | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const toggle = (id: number, mode: "split" | "tag") =>
+    setOpen(open?.id === id && open.mode === mode ? null : { id, mode });
 
   function load() {
     api.listUnmatchedDeposits().then(setDeposits).catch((e: Error) => setError(e.message));
@@ -147,13 +155,19 @@ function AttributeDeposits({
     <div className="panel">
       <h2>Deposits to attribute</h2>
       <p className="panel-help">
-        Reimbursement deposits we couldn't match to a building. Assign each to the building it
+        Deposits we couldn't match to a building. Assign each reimbursement to the building it
         reimburses — we'll remember the payer, so future deposits from them attribute automatically
-        and any siblings on this list update too.
+        and any siblings on this list update too. Anything that isn't a reimbursement (a transfer
+        from checking, interest, a brokerage move) → <strong>Not a reimbursement…</strong>
       </p>
       {error && <div className="panel-error">{error}</div>}
+      {notice && (
+        <div className="result-toast" onClick={() => setNotice(null)}>
+          {notice}
+        </div>
+      )}
       {deposits.length === 0 ? (
-        <p className="muted">Nothing to attribute — every reimbursement deposit is assigned. 🎉</p>
+        <p className="muted">Nothing to attribute — every deposit is accounted for. 🎉</p>
       ) : (
         <table className="ctable">
           <thead>
@@ -167,7 +181,7 @@ function AttributeDeposits({
           <tbody>
             {deposits.map((d) => (
               <Fragment key={d.id}>
-                <tr className={splitting?.id === d.id ? "splitting-row" : undefined}>
+                <tr className={open?.id === d.id ? "splitting-row" : undefined}>
                   <td>{d.posted_date}</td>
                   <td>{d.merchant ?? d.description_raw}</td>
                   <td className="num pos">{formatCents(d.amount_cents)}</td>
@@ -184,26 +198,133 @@ function AttributeDeposits({
                         </option>
                       ))}
                     </select>
-                    <button
-                      className="ghost"
-                      disabled={busy === d.id}
-                      onClick={() => setSplitting(splitting?.id === d.id ? null : d)}
-                    >
-                      {splitting?.id === d.id ? "Close" : "Split…"}
+                    <button className="ghost" disabled={busy === d.id} onClick={() => toggle(d.id, "split")}>
+                      {open?.id === d.id && open.mode === "split" ? "Close" : "Split…"}
+                    </button>
+                    <button className="ghost" disabled={busy === d.id} onClick={() => toggle(d.id, "tag")}>
+                      {open?.id === d.id && open.mode === "tag" ? "Close" : "Not a reimbursement…"}
                     </button>
                   </td>
                 </tr>
-                {/* The split editor opens right under its deposit (not below the
-                    whole list), so it's obvious which deposit is being split. */}
-                {splitting?.id === d.id && (
+                {/* Editors open right under their deposit (not below the whole
+                    list), so it's obvious which deposit is being worked on. */}
+                {open?.id === d.id && (
                   <tr className="split-editor-row">
                     <td colSpan={4}>
-                      <SplitEditor
-                        deposit={splitting}
-                        buildings={buildings}
-                        onCancel={() => setSplitting(null)}
-                        onDone={() => {
-                          setSplitting(null);
+                      {open.mode === "split" ? (
+                        <SplitEditor
+                          deposit={d}
+                          buildings={buildings}
+                          onCancel={() => setOpen(null)}
+                          onDone={() => {
+                            setOpen(null);
+                            onChanged();
+                          }}
+                        />
+                      ) : (
+                        <CentralTagEditor
+                          row={d}
+                          centralId={centralId}
+                          direction="in"
+                          onCancel={() => setOpen(null)}
+                          onDone={(msg) => {
+                            setOpen(null);
+                            setNotice(msg);
+                            onChanged();
+                          }}
+                        />
+                      )}
+                    </td>
+                  </tr>
+                )}
+              </Fragment>
+            ))}
+          </tbody>
+        </table>
+      )}
+    </div>
+  );
+}
+
+// ─── Money out to review (decision 2026-10-07) ──────────────────────────────────
+//
+// The reimbursement statement is the account's full activity, so money also goes
+// OUT of it: credit-card payments, transfers to checking / brokerage, the odd
+// personal or building payment. Untagged ones are listed here; "Tag…" opens the
+// same editor as "Not a reimbursement…", with an optional rule so next month's
+// statement tags them automatically.
+
+function MoneyOutToReview({
+  centralId,
+  reloadKey,
+  onChanged,
+}: {
+  centralId: number;
+  reloadKey: number;
+  onChanged: () => void;
+}) {
+  const [rows, setRows] = useState<UnmatchedDeposit[] | null>(null);
+  const [openId, setOpenId] = useState<number | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    api.listUnreviewedOutgoing().then(setRows).catch((e: Error) => setError(e.message));
+  }, [reloadKey]);
+
+  if (rows === null) return null;
+
+  return (
+    <div className="panel">
+      <h2>Money out to review</h2>
+      <p className="panel-help">
+        Payments out of the reimbursement account that aren't tagged yet. Most are credit-card
+        payments or transfers between the family's own accounts: tag them <strong>Transfer</strong>{" "}
+        (left out of totals) so the card charges they pay aren't counted twice. Tick{" "}
+        <strong>Make a rule</strong> to handle every similar row, now and on future statements.
+      </p>
+      {error && <div className="panel-error">{error}</div>}
+      {notice && (
+        <div className="result-toast" onClick={() => setNotice(null)}>
+          {notice}
+        </div>
+      )}
+      {rows.length === 0 ? (
+        <p className="muted">Nothing to review — every payment out is tagged. 🎉</p>
+      ) : (
+        <table className="ctable">
+          <thead>
+            <tr>
+              <th>Date</th>
+              <th>Description</th>
+              <th className="num">Amount</th>
+              <th></th>
+            </tr>
+          </thead>
+          <tbody>
+            {rows.map((r) => (
+              <Fragment key={r.id}>
+                <tr className={openId === r.id ? "splitting-row" : undefined}>
+                  <td>{r.posted_date}</td>
+                  <td>{r.merchant ?? r.description_raw}</td>
+                  <td className="num neg">{formatCents(r.amount_cents)}</td>
+                  <td className="attribute-actions">
+                    <button className="ghost" onClick={() => setOpenId(openId === r.id ? null : r.id)}>
+                      {openId === r.id ? "Close" : "Tag…"}
+                    </button>
+                  </td>
+                </tr>
+                {openId === r.id && (
+                  <tr className="split-editor-row">
+                    <td colSpan={4}>
+                      <CentralTagEditor
+                        row={r}
+                        centralId={centralId}
+                        direction="out"
+                        onCancel={() => setOpenId(null)}
+                        onDone={(msg) => {
+                          setOpenId(null);
+                          setNotice(msg);
                           onChanged();
                         }}
                       />
@@ -218,7 +339,6 @@ function AttributeDeposits({
     </div>
   );
 }
-
 // ─── Split one lump-sum deposit across buildings (Chunk C / 2.6) ─────────────────
 
 function SplitEditor({

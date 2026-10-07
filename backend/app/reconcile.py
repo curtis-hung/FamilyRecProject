@@ -33,6 +33,7 @@ from app.models import (
     ReconciliationWriteoff,
     SourceFile,
     Transaction,
+    excluded_category_ids,
 )
 
 
@@ -234,6 +235,42 @@ def unmatched_deposits(s: Session) -> list[UnmatchedDeposit]:
     ]
 
 
+def unreviewed_outgoing(s: Session) -> list[UnmatchedDeposit]:
+    """Money going OUT of the central account that hasn't been tagged yet (still
+    on a sentinel category or cost center): card payments, transfers, the odd
+    personal or building payment. The Reconcile tab's "Money out to review" queue.
+    Same row shape as the deposits queue."""
+    central = s.query(Account).filter_by(kind="central").first()
+    if central is None:
+        return []
+    from app.ingest.central import deposit_key
+    from app.models import Category
+
+    sentinel_cc = [c.id for c in s.query(CostCenter).filter_by(is_sentinel=True)]
+    sentinel_cat = [c.id for c in s.query(Category).filter_by(is_sentinel=True)]
+    txns = (
+        s.query(Transaction)
+        .filter(
+            Transaction.account_id == central.id,
+            Transaction.amount_cents < 0,
+            Transaction.cost_center_id.in_(sentinel_cc) | Transaction.category_id.in_(sentinel_cat),
+        )
+        .order_by(Transaction.posted_date.desc(), Transaction.id.desc())
+        .all()
+    )
+    return [
+        UnmatchedDeposit(
+            id=t.id,
+            posted_date=t.posted_date,
+            description_raw=t.description_raw,
+            merchant=t.merchant,
+            amount_cents=t.amount_cents,
+            payer_key=deposit_key(t.description_raw),
+        )
+        for t in txns
+    ]
+
+
 def compute_and_persist_run(
     s: Session,
     window_start: date,
@@ -313,6 +350,8 @@ def _compute_run_results(
                 Transaction.cost_center_id.in_(building_ids),
                 Transaction.posted_date >= run.window_start,
                 Transaction.posted_date <= run.window_end,
+                # Transfers / card payments / interest never count (migration 0019).
+                Transaction.category_id.notin_(excluded_category_ids(s)),
             )
             .group_by(Transaction.cost_center_id)
             .all()
@@ -543,6 +582,7 @@ def entity_transactions(
             Transaction.cost_center_id == cost_center_id,
             Transaction.posted_date >= run.window_start,
             Transaction.posted_date <= run.window_end,
+            Transaction.category_id.notin_(excluded_category_ids(s)),  # same rows as the totals
         )
         .order_by(Transaction.posted_date, Transaction.id)
         .all()

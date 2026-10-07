@@ -57,6 +57,7 @@ class CategoryOut(BaseModel):
     is_sentinel: bool
     proposed_by: Optional[str] = None
     sort_order: int
+    exclude_from_totals: bool = False  # card payments / transfers / interest
     transaction_count: int = 0
 
     model_config = {"from_attributes": True}
@@ -69,6 +70,7 @@ class CategoryCreate(BaseModel):
 class CategoryPatch(BaseModel):
     name: Optional[str] = Field(default=None, min_length=1, max_length=80)
     is_active: Optional[bool] = None
+    exclude_from_totals: Optional[bool] = None
 
 
 class ReorderBody(BaseModel):
@@ -91,6 +93,7 @@ def _serialize_with_count(s: Session, cat: Category) -> CategoryOut:
         is_sentinel=cat.is_sentinel,
         proposed_by=cat.proposed_by,
         sort_order=cat.sort_order,
+        exclude_from_totals=cat.exclude_from_totals,
         transaction_count=count,
     )
 
@@ -126,6 +129,7 @@ def list_categories(
             is_sentinel=c.is_sentinel,
             proposed_by=c.proposed_by,
             sort_order=c.sort_order,
+            exclude_from_totals=c.exclude_from_totals,
             transaction_count=counts.get(c.id, 0),
         )
         for c in cats
@@ -177,6 +181,8 @@ def patch_category(
         cat.slug = new_slug
     if body.is_active is not None:
         cat.is_active = body.is_active
+    if body.exclude_from_totals is not None:
+        cat.exclude_from_totals = body.exclude_from_totals
     s.flush()
     return _serialize_with_count(s, cat)
 
@@ -260,6 +266,7 @@ def reorder_categories(body: ReorderBody, s: Session = Depends(get_session)) -> 
             is_sentinel=c.is_sentinel,
             proposed_by=c.proposed_by,
             sort_order=c.sort_order,
+            exclude_from_totals=c.exclude_from_totals,
             transaction_count=counts.get(c.id, 0),
         )
         for c in s.query(Category)

@@ -209,6 +209,13 @@ def _account_ids(rule: CategorizationObject) -> list[int]:
         return []
 
 
+# The account ids a rule is limited to ([] = any account).
+rule_account_ids = _account_ids
+
+# categorizer_source / entity_source values that mean "an operator-authored rule".
+RULE_SOURCES = ("recurring_expectation", "one_off_rule")
+
+
 def _account_matches(rule: CategorizationObject, facts: TxnFacts) -> bool:
     ids = _account_ids(rule)
     return not ids or facts.account_id in ids

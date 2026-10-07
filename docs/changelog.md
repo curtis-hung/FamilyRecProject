@@ -4,6 +4,12 @@ What was built, slice by slice — **newest first**. Moved out of `docs/current-
 
 ---
 
+### Reimbursement account: transfers, card payments, interest (2026-10-07)
+- **Categories → "In totals"** checkbox (`exclude_from_totals`, migration **0019**); new **Transfer** and **Interest** categories start unticked. Such rows count in no total (dashboards spend/tally, reconciliation runs + drill-down). Decision 2026-10-07.
+- **Rules scoped to the reimbursement account run first** on its rows (`ingest/central.build_central_classifier`); unscoped rules never apply there. **Re-run rules** now covers central rows via the central classifier (split portions and hand-set axes skipped).
+- **Reconcile tab:** "Not a reimbursement…" on each deposit to attribute, and a new **Money out to review** list (`GET /api/reconciliation/unreviewed-outgoing`). Both open `CentralTagEditor` under the row: category + who, optional **Make a rule** with a suggested pattern, a live match count across the account, and a warning if it would re-tag attributed reimbursements.
+- Tests: `test_central_other_activity.py` (5); e2e test 7 (card payments → Transfer via a rule, interest → not a reimbursement, totals unchanged). **239/239 pytest**, `tsc` + `vite build` clean, **8/8 Playwright**.
+
 ### Polish: split editor opens under its deposit (2026-10-07)
 - Reconcile tab → Deposits to attribute: **Split…** now expands an editor row directly beneath that deposit (highlighted; the button toggles to **Close**), instead of rendering below the whole list, where it was easy to miss with many deposits. Trainer request during V6. `ReconcilePanel.tsx` + styles; 7/7 e2e, `tsc` + `vite build` clean.
 

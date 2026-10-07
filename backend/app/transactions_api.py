@@ -34,6 +34,7 @@ from app import categorizer
 from app.db import get_session
 from app.ingest.central import CENTRAL_ACCOUNT_SOURCE
 from app.ingest.location import parse_location
+from app.ingest.service import NormalizedRow
 from app.models import (
     Account,
     CategorizationObject,
@@ -457,7 +458,8 @@ def _validate_targets(
 
 
 def _recategorize_one(
-    s: Session, t: Transaction, rules, learned_map, account_defaults, sentinels, geo_rules
+    s: Session, t: Transaction, rules, learned_map, account_defaults, sentinels, geo_rules,
+    central=None,
 ) -> bool:
     """Re-run the cascade on one transaction, per axis, preserving manual edits.
     Returns True if anything changed. Shared by recategorize + propagation.
@@ -466,13 +468,28 @@ def _recategorize_one(
     (when `location_city`/`location_state` were always NULL): if both are unset
     we parse them from `description_raw` now and store them, so a later geography
     rule can match without a re-import. Parsing is cheap and idempotent."""
-    # The central reimbursement account has its own deposit → building attribution
-    # (app/ingest/central.py); the standard cascade doesn't understand deposits, so
-    # "Re-run rules" and learning-propagation must never touch central rows — else
-    # a run would wipe their Reimbursement/building tags back to sentinels. Manual
-    # edits on them are still respected (they went through the override path).
+    # The central reimbursement account has its own classifier (app/ingest/central.py:
+    # account-scoped rules, then deposit → building attribution); the card cascade
+    # would wipe its Reimbursement/building tags back to sentinels. So central rows
+    # are re-run only with that classifier (`central`, passed by "Re-run rules"),
+    # and never by learning-propagation. Split portions belong to their split.
     if t.source == CENTRAL_ACCOUNT_SOURCE:
-        return False
+        if central is None or t.deposit_split_id is not None:
+            return False
+        return apply_result(
+            t,
+            central(
+                NormalizedRow(
+                    posted_date=t.posted_date,
+                    transaction_date=t.transaction_date,
+                    amount_cents=t.amount_cents,
+                    description_raw=t.description_raw,
+                    description_normalized=t.description_normalized,
+                    merchant=t.merchant,
+                    reference="",
+                )
+            ),
+        )
     cat_manual = t.categorizer_source == "manual_user"
     ent_manual = t.entity_source == "manual_user"
     if cat_manual and ent_manual:
@@ -804,6 +821,19 @@ def bulk_override(body: BulkOverrideBody, s: Session = Depends(get_session)) -> 
     return BulkResult(updated=len(txns))
 
 
+def _central_classifier(s: Session):
+    """The central account's classifier for "Re-run rules", or None if there's
+    no central account (or its sentinels aren't seeded)."""
+    from app.ingest.central import build_central_classifier
+
+    if s.query(Account).filter_by(kind="central").first() is None:
+        return None
+    try:
+        return build_central_classifier(s)
+    except RuntimeError:
+        return None
+
+
 class RecategorizeResult(BaseModel):
     updated: int
     total: int
@@ -819,11 +849,14 @@ def recategorize(s: Session = Depends(get_session)) -> RecategorizeResult:
     account_defaults = categorizer.load_account_defaults(s)
     geo_rules = categorizer.load_geography_rules(s)
     sentinels = categorizer.load_sentinels(s)
+    central = _central_classifier(s)
     txns = s.query(Transaction).all()
     updated = sum(
         1
         for t in txns
-        if _recategorize_one(s, t, rules, learned_map, account_defaults, sentinels, geo_rules)
+        if _recategorize_one(
+            s, t, rules, learned_map, account_defaults, sentinels, geo_rules, central
+        )
     )
     s.flush()
     return RecategorizeResult(updated=updated, total=len(txns))

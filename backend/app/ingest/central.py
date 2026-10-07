@@ -12,6 +12,12 @@ classifier injected:
   ``Needs-Review`` sentinel (§2.2), category still ``Reimbursement``.
 - **Non-deposits** (debits/transfers) aren't reimbursements → sentinels, so they
   never pollute a building's running tally.
+- **Rules scoped to this account run first** (decision 2026-10-07): the statement
+  is the account's full activity, so card payments, transfers and interest sit
+  next to the reimbursements. A rule whose account list includes the central
+  account (e.g. "CITI AUTOPAY → Transfer, Joint") tags such rows before the
+  deposit matching above. Rules without that account never apply here, so a
+  card-oriented rule like "CHASE → Travel" can't turn a card *payment* into spend.
 
 Because the per-entity running tally in the dashboards is already the signed sum
 of charges + reimbursements since the reconciliation start (§8.2), attributed
@@ -181,7 +187,35 @@ def build_central_classifier(s: Session) -> Callable[[NormalizedRow], Categoriza
     deposit_map = load_deposit_map(s)
     building_ids = {b.id for b in buildings}
 
+    # Rules that name the central account (see module docstring). Only the rule
+    # layer: no learned map / geography / card default on this account.
+    from app import categorizer
+
+    central = s.query(Account).filter_by(kind="central").first()
+    central_id = central.id if central else -1
+    scoped_rules = [
+        r for r in categorizer.load_rules(s) if central_id in categorizer.rule_account_ids(r)
+    ]
+    rule_sentinels = categorizer.load_sentinels(s) if scoped_rules else None
+
     def classify(nr: NormalizedRow) -> CategorizationResult:
+        if scoped_rules and rule_sentinels is not None:
+            r = categorizer.categorize(
+                categorizer.TxnFacts(
+                    merchant=nr.merchant,
+                    description_raw=nr.description_raw,
+                    description_normalized=nr.description_normalized,
+                    amount_cents=nr.amount_cents,
+                    account_id=central_id,
+                ),
+                scoped_rules,
+                {},
+                rule_sentinels,
+            )
+            if r.categorizer_source in categorizer.RULE_SOURCES or (
+                r.entity_source in categorizer.RULE_SOURCES
+            ):
+                return r
         if nr.amount_cents > 0:  # a deposit into the reimbursement account
             # 1) Learned payer → building map (the operator's explicit past
             # assignments) wins over the fuzzy name match — it's how a deposit

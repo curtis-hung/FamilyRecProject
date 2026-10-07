@@ -24,6 +24,7 @@ Nothing is marked approved unless the trainer said so. Record the date when they
 
 ## In progress
 
+- Session 2026-10-07: **Reimbursement account's other activity** (transfers, card payments, interest): "In totals" category switch (migration 0019), account-scoped rules first, "Not a reimbursement…" + **Money out to review** on the Reconcile tab. Needs the trainer's click-through (V9). Also: split editor opens under its deposit.
 - Session 2026-10-06 (later): **Fix mapping after import** built (Accounts tab; migration 0018), verified on real data (V8 closed 2026-10-07). PR #1. See the changelog and decision of that date.
 - Session 2026-10-06: Windows dev environment stood up; `dev.ps1` (Windows twin of the Makefile); e2e launcher made cross-platform. See the changelog.
 - Session 2026-10-05: project-management restructure, the **amount-style** sign fix, browser end-to-end tests (`make e2e`), and the Phase 3 plan audit. See the changelog and decisions of that date.
@@ -37,6 +38,7 @@ Click-throughs the trainer still owes. **Gate (house rules): no new feature slic
 | V1 | Workspace grid (1A.4, 1A.7, 1A.10) | Inline + bulk edit, Why panel, confirm, bulk Ask AI, flag-dock overdue/snooze/entity filter | Imported rows show with correct signs (edits not yet) |
 | V5 | Historical tab (1B.1) | Steps 1–4 on the real workbook; open the exported `seed.db` | — |
 | V6 | Reconcile tab (Phase 2 A–C) | Central import, attribute queue, run + coverage gate, write-off, split a deposit + undo | Central import → auto-attribution → run via coverage gate → report |
+| V9 | Reimbursement account's other activity (2026-10-07) | On real data: tag card payments / transfers with rules from **Money out to review**, interest + transfers via **Not a reimbursement…**; check building balances and person spend don't move | Card payments → Transfer via a rule, interest → not a reimbursement, totals unchanged |
 
 **Closed:** V7 import amount styles (trainer confirmed real files import with correct signs, 2026-10-06). V3 accounts + import history (trainer confirmed 2026-10-06; delete needs a regular browser — the in-app preview pane auto-cancels `window.confirm`). V8 fix mapping (trainer confirmed on the real Cap1 file, 2026-10-07). V2 rules tab (trainer confirmed 2026-10-07). V4 dashboards (trainer confirmed 2026-10-07).
 
@@ -62,7 +64,7 @@ Click-throughs the trainer still owes. **Gate (house rules): no new feature slic
 ## Notes for next session
 
 - Run `make test` (pytest), `make typecheck`, `cd frontend && npx vite build`, and `make e2e` before calling a change done.
-- Migrations run to **`0018`**. A new migration must also be mirrored on the models (the test schema is built from them).
+- Migrations run to **`0019`**. A new migration must also be mirrored on the models (the test schema is built from them).
 - **One edit path:** every transaction edit goes through the manual-override endpoints (`PATCH /api/transactions/{id}`, `/bulk`, `/confirm`); they stamp green, write audit events, and teach the learned map.
 - `make dev` uses `--reload`; editing backend files locks the DB, and the UI re-prompts for the passphrase (expected).
 - Durable technical notes (cascade order, dedupe salting, seed export, etc.) now live at the bottom of `docs/changelog.md`.

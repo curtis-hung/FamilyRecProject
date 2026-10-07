@@ -158,6 +158,14 @@ def unmatched_deposits(s: Session = Depends(get_session)) -> list[UnmatchedDepos
     return [UnmatchedDepositOut(**vars(d)) for d in reconcile.unmatched_deposits(s)]
 
 
+@router.get("/unreviewed-outgoing", response_model=list[UnmatchedDepositOut])
+def unreviewed_outgoing(s: Session = Depends(get_session)) -> list[UnmatchedDepositOut]:
+    """Untagged money going out of the central account (card payments, transfers,
+    …) — the Reconcile tab's "Money out to review" queue. Tagged via the normal
+    transaction override, optionally followed by a rule scoped to this account."""
+    return [UnmatchedDepositOut(**vars(d)) for d in reconcile.unreviewed_outgoing(s)]
+
+
 @router.post("/coverage-check", response_model=CoverageCheckOut)
 def coverage_check(body: RunCreate, s: Session = Depends(get_session)) -> CoverageCheckOut:
     """Which active accounts lack imported statements covering the window + lag —

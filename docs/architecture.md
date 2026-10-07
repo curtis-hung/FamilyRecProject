@@ -701,6 +701,7 @@ Sketched at coarser granularity — fine slicing happens at the start of Phase 2
 - **2.7** Carry-forward handling: outstanding balances roll forward to the next run unless explicitly written off.
 - **2.8** Reconciliation report view: per-entity status, drill-down to settling deposits and settled charges.
 - **2.9** Entity-level red-flag rule for running tally out of expected range; the threshold is per-entity, configurable in the entity dashboard.
+- **2.10** *(added 2026-10-07)* Non-reimbursement activity on the central account. Its statement is the account's full activity (card payments, transfers, brokerage moves, interest, the odd personal payment), not just reimbursements. Categories carry `exclude_from_totals` (migration 0019; starter **Transfer** and **Interest**), and rows in such a category count in no total: person spend, building tally, reconciliation runs and drill-downs. Rules **scoped to the central account** run first in its classifier (at import and on "Re-run rules", which now re-runs central rows through the central classifier, skipping split portions and hand-set axes); unscoped rules never apply there. The Reconcile tab gains **Not a reimbursement…** on the deposits queue and a **Money out to review** queue (`GET /api/reconciliation/unreviewed-outgoing`), both tagging through the manual override with an optional account-scoped rule.
 
 ---
 
@@ -714,7 +715,7 @@ Revised by the 2026-10-05 Phase 3 plan audit (decision log, D1–D13). Phase 3 r
 
 **Ingest seam (D8).** Not a `TransactionSource` class hierarchy (the earlier sketch). `run_ingest` already takes injected `classify` / `source` / `post_classify`; its post-parse half (classify → dedupe → insert → `source_files`) is extracted into one shared `ingest_normalized_rows(...)`. The CSV path is *parse + map → rows → shared function*; the feed path is *provider adapter → rows → shared function*. Both share normalize / location / merchant / cascade / dedupe, so they can't drift.
 
-**Central-account rows (D9).** `transactions.source` is provenance only. Central behaviour — deposit-split eligibility, protection from "Re-run rules", the unmatched-deposit queue, deposit-map teaching — keys on `accounts.kind == 'central'` (today it checks `source == 'csv_central'` in five places, which feed rows would bypass). Switched in slice 3.1.
+**Central-account rows (D9).** `transactions.source` is provenance only. Central behaviour — deposit-split eligibility, "Re-run rules" using the central classifier (2.10), the unmatched-deposit and money-out queues, deposit-map teaching — keys on `accounts.kind == 'central'` (today it checks `source == 'csv_central'` in five places, which feed rows would bypass). Switched in slice 3.1.
 
 **Accounts and linking (D4, D11).** An account row exists per card regardless of how its data arrives. A provider account is linked to an existing account **explicitly** by the operator (suggested by last4, never auto-linked; one-to-one). Additive migration: `accounts.feed_provider`, `accounts.feed_account_id`, `accounts.feed_start_date` (the cutover), and a `feed_connections` table (provider, status incl. `needs_reauth`, last successful sync).
 

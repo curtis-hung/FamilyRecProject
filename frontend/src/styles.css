@@ -2579,6 +2579,39 @@ body.row-resizing * {
   border-color: var(--accent-strong);
   background: var(--panel);
 }
+/* "Not a reimbursement…" / "Tag…" editor (CentralTagEditor). */
+.tag-fields {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 16px;
+  margin: 8px 0 4px;
+}
+.tag-fields label {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 13px;
+}
+.tag-effect {
+  margin: 4px 0 10px;
+  font-size: 13px;
+}
+.tag-rule {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  margin: 6px 0 8px 24px;
+}
+.tag-rule input {
+  min-width: 260px;
+}
+.tag-rule .sign-warning {
+  flex-basis: 100%;
+}
+.in-totals {
+  text-align: center;
+}
 .split-editor input[type="number"] {
   width: 120px;
 }
