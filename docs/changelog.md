@@ -4,6 +4,9 @@ What was built, slice by slice — **newest first**. Moved out of `docs/current-
 
 ---
 
+### Polish: split editor opens under its deposit (2026-10-07)
+- Reconcile tab → Deposits to attribute: **Split…** now expands an editor row directly beneath that deposit (highlighted; the button toggles to **Close**), instead of rendering below the whole list, where it was easy to miss with many deposits. Trainer request during V6. `ReconcilePanel.tsx` + styles; 7/7 e2e, `tsc` + `vite build` clean.
+
 ### Fix mapping after import (2026-10-06)
 - **Accounts tab → "Fix mapping"** on each card with transactions and on the reimbursement account. It opens the import mapping form, pre-filled and live-previewed against the stored statement, then **Review changes** (counts + before/after samples, problems block) and **Apply** (rows updated in place; hand-set tags and edited notes kept; future imports use the corrected mapping). Decision 2026-10-06.
 - Migration **0018**: `source_files.content_text` + `mapping_json`; `run_ingest` now stores both. Imports made before this have no stored file and must be deleted + re-imported once to become fixable.

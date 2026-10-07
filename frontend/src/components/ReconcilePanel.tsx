@@ -5,7 +5,7 @@
 // as reimbursements, so each building's running tally in Dashboards moves toward
 // settled. Formal reconciliation runs + a report view arrive in the next chunk.
 
-import { useEffect, useState } from "react";
+import { Fragment, useEffect, useState } from "react";
 import {
   api,
   formatCents,
@@ -166,42 +166,54 @@ function AttributeDeposits({
           </thead>
           <tbody>
             {deposits.map((d) => (
-              <tr key={d.id}>
-                <td>{d.posted_date}</td>
-                <td>{d.merchant ?? d.description_raw}</td>
-                <td className="num pos">{formatCents(d.amount_cents)}</td>
-                <td className="attribute-actions">
-                  <select
-                    defaultValue=""
-                    disabled={busy === d.id}
-                    onChange={(e) => e.target.value && assign(d.id, Number(e.target.value))}
-                  >
-                    <option value="">{busy === d.id ? "Assigning…" : "Choose a building…"}</option>
-                    {buildings.map((b) => (
-                      <option key={b.id} value={b.id}>
-                        {b.name}
-                      </option>
-                    ))}
-                  </select>
-                  <button className="ghost" disabled={busy === d.id} onClick={() => setSplitting(d)}>
-                    Split…
-                  </button>
-                </td>
-              </tr>
+              <Fragment key={d.id}>
+                <tr className={splitting?.id === d.id ? "splitting-row" : undefined}>
+                  <td>{d.posted_date}</td>
+                  <td>{d.merchant ?? d.description_raw}</td>
+                  <td className="num pos">{formatCents(d.amount_cents)}</td>
+                  <td className="attribute-actions">
+                    <select
+                      defaultValue=""
+                      disabled={busy === d.id}
+                      onChange={(e) => e.target.value && assign(d.id, Number(e.target.value))}
+                    >
+                      <option value="">{busy === d.id ? "Assigning…" : "Choose a building…"}</option>
+                      {buildings.map((b) => (
+                        <option key={b.id} value={b.id}>
+                          {b.name}
+                        </option>
+                      ))}
+                    </select>
+                    <button
+                      className="ghost"
+                      disabled={busy === d.id}
+                      onClick={() => setSplitting(splitting?.id === d.id ? null : d)}
+                    >
+                      {splitting?.id === d.id ? "Close" : "Split…"}
+                    </button>
+                  </td>
+                </tr>
+                {/* The split editor opens right under its deposit (not below the
+                    whole list), so it's obvious which deposit is being split. */}
+                {splitting?.id === d.id && (
+                  <tr className="split-editor-row">
+                    <td colSpan={4}>
+                      <SplitEditor
+                        deposit={splitting}
+                        buildings={buildings}
+                        onCancel={() => setSplitting(null)}
+                        onDone={() => {
+                          setSplitting(null);
+                          onChanged();
+                        }}
+                      />
+                    </td>
+                  </tr>
+                )}
+              </Fragment>
             ))}
           </tbody>
         </table>
-      )}
-      {splitting && (
-        <SplitEditor
-          deposit={splitting}
-          buildings={buildings}
-          onCancel={() => setSplitting(null)}
-          onDone={() => {
-            setSplitting(null);
-            onChanged();
-          }}
-        />
       )}
     </div>
   );

@@ -2566,6 +2566,19 @@ body.row-resizing * {
 .split-editor h3 {
   margin: 0 0 8px;
 }
+/* The deposit being split, and its editor opened directly beneath it. */
+.splitting-row td {
+  background: var(--accent-soft);
+}
+.split-editor-row > td {
+  padding-top: 0;
+  background: var(--accent-soft);
+}
+.split-editor-row .split-editor {
+  margin-top: 4px;
+  border-color: var(--accent-strong);
+  background: var(--panel);
+}
 .split-editor input[type="number"] {
   width: 120px;
 }
