@@ -211,6 +211,15 @@ test("reimbursement account: card payments + interest tagged out of totals, with
   expect(after.map((e) => [e.name, e.headline_cents])).toEqual(
     before.map((e) => [e.name, e.headline_cents]),
   );
+
+  // A rule written in the Rules tab can be limited to the reimbursement account
+  // too (only rules that name it apply there).
+  await page.getByRole("navigation", { name: "Setup" }).getByRole("button", { name: "Rules", exact: true }).click();
+  await page.getByRole("button", { name: "+ New rule" }).click();
+  await page.getByRole("button", { name: /One-off rule/ }).click();
+  const accountPick = page.locator(".rf-accounts label", { hasText: "(reimbursement account)" });
+  await expect(accountPick).toContainText("Family Reimbursement");
+  await page.getByRole("button", { name: "Cancel" }).first().click();
 });
 
 test("fix mapping after import: wrong signs corrected in place, hand-set tags kept", async () => {

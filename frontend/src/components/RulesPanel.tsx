@@ -111,14 +111,17 @@ export function RulesPanel({ active = true }: { active?: boolean }) {
       api.listCategories({ only_active: true }),
       api.listCostCenters({ only_active: true }),
       api.listAccounts({ only_active: true }),
+      // The reimbursement account too: it only uses rules that name it
+      // (decision 2026-10-07), so it must be pickable here.
+      api.getCentralAccount().catch(() => null),
     ])
-      .then(([rs, gs, lm, cats, ccs, accts]) => {
+      .then(([rs, gs, lm, cats, ccs, accts, central]) => {
         setRules(rs);
         setGeoRules(gs);
         setLearned(lm);
         setCategories(cats);
         setCostCenters(ccs);
-        setAccounts(accts);
+        setAccounts(central ? [...accts, central] : accts);
       })
       .catch((e: Error) => setError(e.message));
   }, [active]);
@@ -838,7 +841,10 @@ function RuleForm({
           </div>
           {accounts.length > 0 && (
             <div className="rf-field">
-              <span>Only on these cards (optional — leave all unchecked for any)</span>
+              <span>
+                Only on these accounts (optional — leave all unchecked for any card). The
+                reimbursement account only uses rules that tick it.
+              </span>
               <div className="rf-accounts">
                 {accounts.map((a) => (
                   <label key={a.id} className="rf-check">
@@ -849,6 +855,7 @@ function RuleForm({
                     />
                     {a.display_name}
                     {a.last4 ? ` ••${a.last4}` : ""}
+                    {a.kind === "central" && <em className="muted"> (reimbursement account)</em>}
                   </label>
                 ))}
               </div>
