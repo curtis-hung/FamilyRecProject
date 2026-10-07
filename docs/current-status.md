@@ -45,7 +45,7 @@ Click-throughs the trainer still owes. **Gate (house rules): no new feature slic
 ## Next (in order)
 
 1. **Trainer:** work the verification ledger down to ≤ 5 (real use counts), and add one anonymized real sample file per bank to `backend/tests/` for sign tests.
-2. ~~**Trainer:** stand up the Windows environment.~~ Done 2026-10-06. **Git history** didn't come along (the copy had no `.git`): push the Mac repo to a remote and clone it into `C:\code`, or copy the Mac `.git` folder over.
+2. ~~**Trainer:** stand up the Windows environment.~~ Done 2026-10-06; the repo is on GitHub (`curtis-hung/FamilyRecProject`), and work lands through pull requests.
 3. **Spike before planning 1B.2:** a throwaway PyInstaller build of the backend with `sqlcipher3` (the riskiest packaging piece; can be tried on Mac first), then a minimal Tauri shell.
 4. **1B.2 → 1B.3** (architecture §9B), then handoff. Live-in continues throughout as the gate.
 5. **Phase 3** after handoff: slice 3.0 kickoff spike (architecture §11).
