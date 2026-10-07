@@ -28,7 +28,7 @@ from app.categories_api import router as categories_router
 from app.config import settings
 from app.cost_centers_api import router as cost_centers_router
 from app.dashboards_api import router as dashboards_router
-from app.db import DatabaseLocked, db_state
+from app.db import DatabaseBusy, DatabaseLocked, db_state
 from app.deposit_map_api import router as deposit_map_router
 from app.dock_api import router as dock_router
 from app.geography_api import router as geography_router
@@ -95,6 +95,14 @@ async def database_locked_handler(request: Request, exc: DatabaseLocked) -> JSON
         status_code=423,
         content={"detail": "Database is locked. Please unlock with your passphrase."},
     )
+
+
+@app.exception_handler(DatabaseBusy)
+async def database_busy_handler(request: Request, exc: DatabaseBusy) -> JSONResponse:
+    """Requests take turns on the one DB connection (app/db.py). If an earlier
+    one (a big import, a bulk AI run) held it past the wait limit, say so
+    plainly with a 503 rather than a crash-looking 500."""
+    return JSONResponse(status_code=503, content={"detail": str(exc)})
 
 
 @app.exception_handler(Exception)

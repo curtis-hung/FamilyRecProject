@@ -197,8 +197,8 @@ def test_force_imported_duplicate_is_followed_not_doubled(session: Session):
 
 
 def test_dry_run_writes_nothing_and_matches_apply(session: Session):
-    # The review step must not write: the app's SQLCipher connection autocommits,
-    # so it can't rely on a rollback to undo a trial run.
+    # The review step must not write anything: it computes, rather than writing
+    # and relying on a rollback to undo a trial run.
     card = _card(session)
     run_ingest(session, card, "s.csv", POSITIVE_OUT_CSV, WRONG, save_mapping=True)
     keys_before = sorted(t.dedupe_key for t in session.query(Transaction))

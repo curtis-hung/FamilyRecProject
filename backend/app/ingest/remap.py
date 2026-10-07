@@ -169,9 +169,10 @@ def remap_account(
     Writes nothing when `problems` is non-empty, or with `dry_run` (the "Review
     changes" step), which reports exactly what applying would do.
 
-    The dry run computes instead of write-then-rollback on purpose: the app's
-    SQLCipher connection runs in autocommit mode, so a rollback would not undo
-    rows that were already flushed."""
+    The dry run computes instead of write-then-rollback on purpose: it never
+    touches the database, so it can't leave anything behind (when this was
+    written the connection autocommitted and a rollback undid nothing; real
+    transactions arrived later the same week — decision 2026-10-07)."""
     adapter = get_adapter(account.bank)
     files = [
         f

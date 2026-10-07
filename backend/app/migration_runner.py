@@ -12,9 +12,14 @@ from pathlib import Path
 from alembic import command
 from alembic.config import Config
 
+from app.db import db_state
+
 
 def run_migrations() -> None:
     backend_dir = Path(__file__).resolve().parent.parent
     cfg = Config(str(backend_dir / "alembic.ini"))
     cfg.set_main_option("script_location", str(backend_dir / "migrations"))
-    command.upgrade(cfg, "head")
+    # Hold the shared connection for the whole upgrade so no request's session
+    # can start a transaction on it mid-migration (decision 2026-10-07).
+    with db_state.exclusive():
+        command.upgrade(cfg, "head")

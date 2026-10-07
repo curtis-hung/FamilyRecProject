@@ -2,7 +2,7 @@
 
 **One page, updated at the end of every session** (house rules). What was built and when: `docs/changelog.md`. Why: `docs/decisions.md` (start with its index).
 
-_Last updated: 2026-10-06._
+_Last updated: 2026-10-07._
 
 ## Phase
 
@@ -24,7 +24,8 @@ Nothing is marked approved unless the trainer said so. Record the date when they
 
 ## In progress
 
-- Session 2026-10-07: **Reimbursement account's other activity** (transfers, card payments, interest): "In totals" category switch (migration 0019), account-scoped rules first, "Not a reimbursement…" + **Money out to review** on the Reconcile tab. Needs the trainer's click-through (V9). Also: split editor opens under its deposit.
+- Session 2026-10-07: **Reimbursement account's other activity** (transfers, card payments, interest): "In totals" category switch (migration 0019), account-scoped rules first, "Not a reimbursement…" + **Money out to review** on the Reconcile tab. Needs the trainer's click-through (V9). Also: split editor opens under its deposit. PR #2.
+- Session 2026-10-07: **bug fix**, real database transactions (a failed request used to leave partial writes behind) + sessions take turns on the one connection. See the changelog and decisions of that date.
 - Session 2026-10-06 (later): **Fix mapping after import** built (Accounts tab; migration 0018), verified on real data (V8 closed 2026-10-07). PR #1. See the changelog and decision of that date.
 - Session 2026-10-06: Windows dev environment stood up; `dev.ps1` (Windows twin of the Makefile); e2e launcher made cross-platform. See the changelog.
 - Session 2026-10-05: project-management restructure, the **amount-style** sign fix, browser end-to-end tests (`make e2e`), and the Phase 3 plan audit. See the changelog and decisions of that date.
@@ -57,7 +58,6 @@ Click-throughs the trainer still owes. **Gate (house rules): no new feature slic
 - **MSI signing** (architecture §14 #9): recommend click-through for 1B; resolve at 1B.2.
 - **Lint:** `ruff` reports ~470 findings, nearly all style (`Optional[X]` → `X | None`, FastAPI `Depends` defaults). Non-blocking; a cleanup is in the backlog.
 - **The repo lives on the iCloud-synced Desktop.** macOS has offloaded ("dataless") files inside `frontend/node_modules`, so builds and searches stall while files re-download; a first `tsc` took ~10 minutes on 2026-10-05. iCloud syncing `.git` and `node_modules` also risks repo corruption. **Recommend moving the project out of Desktop/Documents** (e.g. `~/code/`) or turning off "Optimize Mac Storage". This is the trainer's call; nothing in the app depends on the path.
-- **DB rollback doesn't undo flushed writes:** the SQLCipher connection autocommits (`isolation_level=None` in `db.py`), so a request that fails midway can leave partial writes. Found 2026-10-06; raised as a separate task (fix with an explicit `BEGIN` on transaction start, minding the shared single connection).
 - **Imports made before 2026-10-06** have no stored file, so "Fix mapping" can't reach them; delete + re-import each once (in a regular browser).
 - **`best_effort_merchant`** returns the whole primary description column for single-column statements (the location parser works around it; decision 2026-07-21). Left as is because it feeds learned-map keys.
 
@@ -65,6 +65,7 @@ Click-throughs the trainer still owes. **Gate (house rules): no new feature slic
 
 - Run `make test` (pytest), `make typecheck`, `cd frontend && npx vite build`, and `make e2e` before calling a change done.
 - Migrations run to **`0019`**. A new migration must also be mirrored on the models (the test schema is built from them).
+- **One DB session at a time** (decision 2026-10-07): never open a second session inside a request; non-session engine use goes in `db_state.exclusive()`.
 - **One edit path:** every transaction edit goes through the manual-override endpoints (`PATCH /api/transactions/{id}`, `/bulk`, `/confirm`); they stamp green, write audit events, and teach the learned map.
 - `make dev` uses `--reload`; editing backend files locks the DB, and the UI re-prompts for the passphrase (expected).
 - Durable technical notes (cascade order, dedupe salting, seed export, etc.) now live at the bottom of `docs/changelog.md`.
