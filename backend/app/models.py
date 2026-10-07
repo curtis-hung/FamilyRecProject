@@ -148,6 +148,10 @@ class SourceFile(Base):
     coverage_start: Mapped[Optional[date]] = mapped_column(Date)
     coverage_end: Mapped[Optional[date]] = mapped_column(Date)
     row_count: Mapped[Optional[int]] = mapped_column(Integer)
+    # The file as CSV text + the mapping it was read with (migration 0018), so the
+    # mapping can be fixed after import (ingest/remap.py). NULL on older imports.
+    content_text: Mapped[Optional[str]] = mapped_column(Text)
+    mapping_json: Mapped[Optional[str]] = mapped_column(Text)
 
 
 # ─── CSV column-mapping memory ─────────────────────────────────────────────────

@@ -168,3 +168,51 @@ test("a remembered layout can be undone and re-mapped", async () => {
   await expect(form).toContainText("Fix the mapping for this layout");
   await expect(form.getByLabel(/Amount style/)).toHaveValue("positive_out");
 });
+
+test("fix mapping after import: wrong signs corrected in place, hand-set tags kept", async () => {
+  // A second card imported with the WRONG amount style (charges land as money in).
+  const card = await api<{ id: number }>("POST", "/api/accounts", {
+    display_name: "Wrong-sign card",
+    bank: "generic",
+  });
+  await api("POST", `/api/accounts/${card.id}/imports`, {
+    filename: "wrong.csv",
+    content: CARD_CSV,
+    mapping: {
+      transaction_date: "Date",
+      description: ["Description"],
+      amount: "Amount",
+      amount_style: "signed",
+    },
+    save_mapping: true,
+  });
+  // Tag one of its charges to the building by hand before noticing the mistake.
+  type Row = { id: number; description_raw: string; amount_cents: number; cost_center_name?: string };
+  const ccs = await api<{ id: number; name: string }[]>("GET", "/api/cost-centers");
+  const building = ccs.find((c) => c.name === BUILDING)!;
+  const before = await api<{ rows: Row[] }>("GET", "/api/transactions?flag=all");
+  const delta = before.rows.find((r) => r.description_raw === "DELTA AIR LINES" && r.amount_cents > 0);
+  expect(delta, "the wrongly-signed Delta charge").toBeTruthy();
+  await api("PATCH", `/api/transactions/${delta!.id}`, { cost_center_id: building.id });
+
+  // Accounts → Fix mapping on that card.
+  await page.getByRole("navigation", { name: "Setup" }).getByRole("button", { name: "Accounts", exact: true }).click();
+  await page.getByRole("row", { name: /Wrong-sign card/ }).getByRole("button", { name: "Fix mapping" }).click();
+  const panel = page.locator(".remap-panel");
+  await expect(panel.locator(".sign-warning")).toContainText("4 of 5 rows are money IN");
+
+  await panel.getByLabel(/Amount style/).selectOption("positive_out");
+  await panel.getByRole("button", { name: "Review changes" }).click();
+  const summary = panel.locator(".remap-summary");
+  await expect(summary).toContainText("of 5 existing rows will change");
+  await expect(summary).toContainText("switch money in ↔ money out");
+  await expect(summary).toContainText("tags you set by hand");
+
+  await panel.getByRole("button", { name: "Apply to 5 rows" }).click();
+  await expect(panel.locator(".result-toast")).toContainText("Mapping fixed. 5 rows updated");
+
+  // Same row, now money out, still tagged to the building.
+  const after = await api<Row & { cost_center_id: number }>("GET", `/api/transactions/${delta!.id}`);
+  expect(after.amount_cents).toBe(-34510);
+  expect(after.cost_center_id).toBe(building.id);
+});

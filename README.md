@@ -36,6 +36,17 @@ Open `http://127.0.0.1:5173` in a browser. On first run, the app prompts you to 
 
 Subsequent runs prompt for the same passphrase to unlock the existing DB.
 
+## Windows
+
+Same targets via PowerShell (no `make` needed). Prerequisites: Git, Python 3.12, Node 22+ (`winget install Git.Git Python.Python.3.12 OpenJS.NodeJS.LTS`); for packaging (slice 1B.2) also Rust (`Rustlang.Rustup`), the VS 2022 C++ Build Tools, and .NET Framework 3.5. Keep the repo out of OneDrive (e.g. `C:\code\`).
+
+```powershell
+.\dev.ps1 setup
+.\dev.ps1 dev
+```
+
+The dev DB lives at `%APPDATA%\FamilyOfficeRecon\db.sqlite`.
+
 ## Other useful targets
 
 | target | purpose |
@@ -47,6 +58,8 @@ Subsequent runs prompt for the same passphrase to unlock the existing DB.
 | `make e2e` | browser end-to-end tests (Playwright) against a throwaway encrypted DB |
 | `make reset-dev-db` | delete the local dev DB (next boot triggers the create-passphrase flow) |
 | `make clean` | remove venv, node_modules, build artefacts |
+
+On Windows, each is `.\dev.ps1 <target>` (e.g. `.\dev.ps1 test`).
 
 ## Layout
 

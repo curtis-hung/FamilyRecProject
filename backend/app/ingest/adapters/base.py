@@ -137,4 +137,8 @@ class IngestAdapter:
         style, cols = amount_columns(mapping, self.default_amount_style)
         if style == "debit_credit":
             return amount_from_debit_credit(raw.get(cols[0], ""), raw.get(cols[1], ""))
+        if not raw[cols[0]].strip():
+            # Name the column: the usual cause is a file with separate Debit /
+            # Credit columns read as one column (payments sit in the other one).
+            raise ValueError(f'The "{cols[0]}" column is empty on this row')
         return amount_from_cell(raw[cols[0]], money_out_positive=(style == "positive_out"))
