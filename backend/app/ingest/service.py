@@ -412,6 +412,145 @@ def _load_mapping(row: CsvColumnMapping) -> FieldMapping:
     return json.loads(row.mapping_json)
 
 
+def build_card_classifier(s: Session, account: Account) -> RowClassifier:
+    """The credit-card cascade as a per-row classifier (rules → learned map →
+    geography → card default → sentinels), with the lookups loaded once."""
+    rules = categorizer.load_rules(s)
+    learned_map = categorizer.load_learned_map(s)
+    geo_rules = categorizer.load_geography_rules(s)
+    sentinels = categorizer.load_sentinels(s)
+
+    def classify(nr: NormalizedRow) -> categorizer.CategorizationResult:
+        return categorizer.categorize(
+            categorizer.TxnFacts(
+                merchant=nr.merchant,
+                description_raw=nr.description_raw,
+                description_normalized=nr.description_normalized,
+                amount_cents=nr.amount_cents,
+                account_id=account.id,
+                default_cost_center_id=account.default_cost_center_id,
+                location_city=nr.location_city,
+                location_state=nr.location_state,
+            ),
+            rules,
+            learned_map,
+            sentinels,
+            geo_rules,
+        )
+
+    return classify
+
+
+def normalize_rows(
+    adapter, mapping: FieldMapping, account_id: int, rows: list[dict[str, str]]
+) -> tuple[list[tuple[int, NormalizedRow]], list[ErrorRow]]:
+    """Normalize every row of a file and assign its dedupe key. Returns the
+    parsed rows as ``(row index, row)`` plus the rows that couldn't be read.
+
+    The dedupe key's discriminator is the bank reference when present, else the
+    occurrence index among identical rows within this file — so legitimate repeat
+    charges (e.g. two same-fare subway rides) import as distinct while
+    re-importing the file still dedupes. Shared by import and re-map, so a
+    re-read file gets exactly the keys a fresh import would."""
+    normalized: list[tuple[int, NormalizedRow]] = []
+    errors: list[ErrorRow] = []
+    occurrence: dict[tuple[date, int, str], int] = defaultdict(int)
+    for idx, raw in enumerate(rows):
+        try:
+            nr = _normalize_row(adapter, mapping, account_id, raw)
+        except (ValueError, KeyError) as e:
+            errors.append(ErrorRow(line=idx + 2, reason=str(e), raw=raw))  # +2: header + 1-index
+            continue
+        base = (nr.posted_date, nr.amount_cents, nr.description_normalized)
+        if nr.reference:
+            discriminator = nr.reference
+        else:
+            discriminator = f"#{occurrence[base]}"
+            occurrence[base] += 1
+        nr.dedupe_key = compute_dedupe_key(
+            account_id, nr.posted_date, nr.amount_cents, nr.description_normalized, discriminator
+        )
+        normalized.append((idx, nr))
+    return normalized, errors
+
+
+def forced_key(base_key: str, source_file_id: int, idx: int) -> str:
+    """The salted key of a force-imported duplicate (unique, and still tied to
+    its file row so a re-map can find it)."""
+    return f"{base_key}:forced:{source_file_id}:{idx}"
+
+
+def insert_row(
+    s: Session,
+    account: Account,
+    nr: NormalizedRow,
+    key: str,
+    result: categorizer.CategorizationResult,
+    *,
+    source: str,
+    source_file_id: int,
+) -> Transaction:
+    """Write one normalized row as a transaction, plus its cascade audit events."""
+    import json
+
+    txn = Transaction(
+        account_id=account.id,
+        posted_date=nr.posted_date,
+        transaction_date=nr.transaction_date,
+        amount_cents=nr.amount_cents,
+        currency="USD",
+        description_raw=nr.description_raw,
+        description_normalized=nr.description_normalized,
+        merchant=nr.merchant,
+        location_city=nr.location_city,
+        location_state=nr.location_state,
+        notes=nr.notes,
+        category_id=result.category_id,
+        cost_center_id=result.cost_center_id,
+        category_flag=result.category_flag,
+        entity_flag=result.entity_flag,
+        categorizer_source=result.categorizer_source,
+        categorizer_ref_id=result.categorizer_ref_id,
+        categorizer_confidence=result.categorizer_confidence,
+        categorizer_explanation=result.categorizer_explanation,
+        entity_source=result.entity_source,
+        entity_ref_id=result.entity_ref_id,
+        entity_confidence=result.entity_confidence,
+        entity_explanation=result.entity_explanation,
+        source=source,
+        source_file_id=source_file_id,
+        dedupe_key=key,
+    )
+    s.add(txn)
+    if result.events:
+        s.flush()  # need txn.id for the audit events
+        for kind, payload in result.events:
+            s.add(
+                TransactionEvent(transaction_id=txn.id, kind=kind, payload_json=json.dumps(payload))
+            )
+    return txn
+
+
+def save_account_mapping(s: Session, account_id: int, sig: str, mapping: FieldMapping) -> bool:
+    """Remember `mapping` for this account + header layout. True if it changed."""
+    import json
+
+    existing = (
+        s.query(CsvColumnMapping).filter_by(account_id=account_id, mapping_signature=sig).first()
+    )
+    if existing is None:
+        s.add(
+            CsvColumnMapping(
+                account_id=account_id, mapping_signature=sig, mapping_json=json.dumps(mapping)
+            )
+        )
+        return True
+    if existing.mapping_json != json.dumps(mapping):
+        existing.mapping_json = json.dumps(mapping)
+        return True
+    return False
+
+
 def run_ingest(
     s: Session,
     account: Account,
@@ -439,28 +578,7 @@ def run_ingest(
     # credit-card cascade + the opt-in Claude fallback — behavior unchanged.
     classifier = None
     if classify is None:
-        rules = categorizer.load_rules(s)
-        learned_map = categorizer.load_learned_map(s)
-        geo_rules = categorizer.load_geography_rules(s)
-        sentinels = categorizer.load_sentinels(s)
-
-        def classify(nr: NormalizedRow) -> categorizer.CategorizationResult:
-            return categorizer.categorize(
-                categorizer.TxnFacts(
-                    merchant=nr.merchant,
-                    description_raw=nr.description_raw,
-                    description_normalized=nr.description_normalized,
-                    amount_cents=nr.amount_cents,
-                    account_id=account.id,
-                    default_cost_center_id=account.default_cost_center_id,
-                    location_city=nr.location_city,
-                    location_state=nr.location_state,
-                ),
-                rules,
-                learned_map,
-                sentinels,
-                geo_rules,
-            )
+        classify = build_card_classifier(s, account)
 
         # Claude fallback (slice 1A.9) only runs at ingest when the operator has
         # both set a key and turned on "auto-classify with AI" — a paid network
@@ -486,29 +604,8 @@ def run_ingest(
     }
 
     # First pass: normalize + assign each row's dedupe key, and compute coverage
-    # from every successfully-parsed row. The dedupe key's discriminator is the
-    # bank reference when present, else the occurrence index among identical
-    # rows within this file — so legitimate repeat charges (e.g. two same-fare
-    # subway rides) import as distinct while re-importing the file still dedupes.
-    normalized: list[tuple[int, NormalizedRow]] = []
-    errors: list[ErrorRow] = []
-    occurrence: dict[tuple[date, int, str], int] = defaultdict(int)
-    for idx, raw in enumerate(rows):
-        try:
-            nr = _normalize_row(adapter, mapping, account.id, raw)
-        except (ValueError, KeyError) as e:
-            errors.append(ErrorRow(line=idx + 2, reason=str(e), raw=raw))  # +2: header + 1-index
-            continue
-        base = (nr.posted_date, nr.amount_cents, nr.description_normalized)
-        if nr.reference:
-            discriminator = nr.reference
-        else:
-            discriminator = f"#{occurrence[base]}"
-            occurrence[base] += 1
-        nr.dedupe_key = compute_dedupe_key(
-            account.id, nr.posted_date, nr.amount_cents, nr.description_normalized, discriminator
-        )
-        normalized.append((idx, nr))
+    # from every successfully-parsed row.
+    normalized, errors = normalize_rows(adapter, mapping, account.id, rows)
 
     coverage = [nr.posted_date for _, nr in normalized]
     coverage_start = min(coverage) if coverage else None
@@ -522,6 +619,9 @@ def run_ingest(
         coverage_start=coverage_start,
         coverage_end=coverage_end,
         row_count=len(normalized),
+        # Kept so the mapping can be fixed after import (ingest/remap.py).
+        content_text=content,
+        mapping_json=json.dumps(mapping),
     )
     s.add(source_file)
     s.flush()  # need source_file.id for forced-key salting + FK
@@ -546,48 +646,11 @@ def run_ingest(
 
         # Forced duplicate → salt the key so the UNIQUE constraint holds while
         # still writing the row the operator explicitly asked to keep.
-        key = nr.dedupe_key
-        if is_dup:
-            key = f"{nr.dedupe_key}:forced:{source_file.id}:{idx}"
+        key = forced_key(nr.dedupe_key, source_file.id, idx) if is_dup else nr.dedupe_key
 
-        result = classify(nr)
-        txn = Transaction(
-            account_id=account.id,
-            posted_date=nr.posted_date,
-            transaction_date=nr.transaction_date,
-            amount_cents=nr.amount_cents,
-            currency="USD",
-            description_raw=nr.description_raw,
-            description_normalized=nr.description_normalized,
-            merchant=nr.merchant,
-            location_city=nr.location_city,
-            location_state=nr.location_state,
-            notes=nr.notes,
-            category_id=result.category_id,
-            cost_center_id=result.cost_center_id,
-            category_flag=result.category_flag,
-            entity_flag=result.entity_flag,
-            categorizer_source=result.categorizer_source,
-            categorizer_ref_id=result.categorizer_ref_id,
-            categorizer_confidence=result.categorizer_confidence,
-            categorizer_explanation=result.categorizer_explanation,
-            entity_source=result.entity_source,
-            entity_ref_id=result.entity_ref_id,
-            entity_confidence=result.entity_confidence,
-            entity_explanation=result.entity_explanation,
-            source=source,
-            source_file_id=source_file.id,
-            dedupe_key=key,
+        txn = insert_row(
+            s, account, nr, key, classify(nr), source=source, source_file_id=source_file.id
         )
-        s.add(txn)
-        if result.events:
-            s.flush()  # need txn.id for the audit events
-            for kind, payload in result.events:
-                s.add(
-                    TransactionEvent(
-                        transaction_id=txn.id, kind=kind, payload_json=json.dumps(payload)
-                    )
-                )
         # AI fallback: only for rows that fell through to a sentinel (opt-in).
         if post_classify is not None:
             post_classify(s, txn)
@@ -596,25 +659,7 @@ def run_ingest(
         if len(imported_preview) < 100:
             imported_preview.append(nr)
 
-    mapping_saved = False
-    if save_mapping:
-        existing = (
-            s.query(CsvColumnMapping)
-            .filter_by(account_id=account.id, mapping_signature=sig)
-            .first()
-        )
-        if existing is None:
-            s.add(
-                CsvColumnMapping(
-                    account_id=account.id,
-                    mapping_signature=sig,
-                    mapping_json=json.dumps(mapping),
-                )
-            )
-            mapping_saved = True
-        elif existing.mapping_json != json.dumps(mapping):
-            existing.mapping_json = json.dumps(mapping)
-            mapping_saved = True
+    mapping_saved = save_account_mapping(s, account.id, sig, mapping) if save_mapping else False
 
     s.flush()
 

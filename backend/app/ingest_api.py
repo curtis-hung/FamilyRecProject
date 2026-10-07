@@ -320,6 +320,141 @@ def run_import(
     )
 
 
+# ─── Fix the mapping after import (re-map) ─────────────────────────────────────
+
+
+class RemapFileOut(BaseModel):
+    id: int
+    filename: str
+    uploaded_at: datetime
+
+
+class RemapLayoutOut(BaseModel):
+    signature: str
+    headers: list[str]
+    mapping: dict
+    suggested_mapping: Optional[dict] = None
+    files: list[RemapFileOut]
+    sample_content: str  # newest file's CSV text — feeds the form's live preview
+
+
+class RemapInfoOut(BaseModel):
+    bank_display: str
+    layouts: list[RemapLayoutOut]
+    legacy_files: list[RemapFileOut]  # imported before files were kept
+
+
+class RemapBody(BaseModel):
+    signature: str
+    mapping: MappingIn
+
+
+class RemapSampleOut(BaseModel):
+    filename: str
+    line: int
+    before_date: date
+    before_amount_cents: int
+    before_description: str
+    after_date: date
+    after_amount_cents: int
+    after_description: str
+
+
+class RemapResultOut(BaseModel):
+    files: int
+    rows_matched: int
+    updated: int
+    sign_flips: int
+    retagged: int
+    kept_manual: int
+    added: int
+    skipped_duplicates: int
+    left_as_is: int
+    problems: list[str]
+    samples: list[RemapSampleOut]
+    sign_warning: Optional[str] = None
+
+
+def _file_out(f: SourceFile) -> RemapFileOut:
+    return RemapFileOut(id=f.id, filename=f.filename, uploaded_at=f.uploaded_at)
+
+
+@router.get("/{account_id}/remap", response_model=RemapInfoOut)
+def remap_info(account_id: int, s: Session = Depends(get_session)) -> RemapInfoOut:
+    """The account's stored import layouts, each with its current mapping and
+    the newest file's text (so the mapping form can live-preview against it)."""
+    from app.ingest.adapters import get_adapter
+    from app.ingest.remap import account_layouts
+
+    acct = _get_card(s, account_id)
+    try:
+        adapter = get_adapter(acct.bank)
+    except UnknownBankError as e:
+        raise HTTPException(status_code=400, detail=str(e)) from e
+    layouts, legacy = account_layouts(s, acct)
+    return RemapInfoOut(
+        bank_display=adapter.bank_display,
+        layouts=[
+            RemapLayoutOut(
+                signature=lay.signature,
+                headers=lay.headers,
+                mapping=lay.mapping,
+                suggested_mapping=adapter.suggest_mapping(lay.headers),
+                files=[_file_out(f) for f in lay.files],
+                sample_content=lay.sample_content,
+            )
+            for lay in layouts
+        ],
+        legacy_files=[_file_out(f) for f in legacy],
+    )
+
+
+def _remap(s: Session, account_id: int, body: RemapBody, *, dry_run: bool) -> RemapResultOut:
+    from app.ingest.remap import remap_account
+
+    acct = _get_card(s, account_id)
+    try:
+        r = remap_account(s, acct, body.signature, body.mapping.model_dump(), dry_run=dry_run)
+    except UnknownBankError as e:
+        raise HTTPException(status_code=400, detail=str(e)) from e
+    except ValueError as e:
+        raise HTTPException(status_code=422, detail=str(e)) from e
+    return RemapResultOut(
+        files=r.files,
+        rows_matched=r.rows_matched,
+        updated=r.updated,
+        sign_flips=r.sign_flips,
+        retagged=r.retagged,
+        kept_manual=r.kept_manual,
+        added=r.added,
+        skipped_duplicates=r.skipped_duplicates,
+        left_as_is=r.left_as_is,
+        problems=r.problems,
+        samples=[RemapSampleOut(**vars(x)) for x in r.samples],
+        sign_warning=r.sign_warning,
+    )
+
+
+@router.post("/{account_id}/remap/preview", response_model=RemapResultOut)
+def remap_preview(
+    account_id: int, body: RemapBody, s: Session = Depends(get_session)
+) -> RemapResultOut:
+    """Dry run: report exactly what applying would change, writing nothing."""
+    return _remap(s, account_id, body, dry_run=True)
+
+
+@router.post("/{account_id}/remap", response_model=RemapResultOut)
+def remap_apply(
+    account_id: int, body: RemapBody, s: Session = Depends(get_session)
+) -> RemapResultOut:
+    """Apply a corrected mapping to every stored file of one layout, updating the
+    rows in place. All-or-nothing: if any row has a problem, nothing changes."""
+    out = _remap(s, account_id, body, dry_run=False)
+    if out.problems:  # nothing was written
+        raise HTTPException(status_code=409, detail=out.problems)
+    return out
+
+
 # ─── Import history ────────────────────────────────────────────────────────────
 
 

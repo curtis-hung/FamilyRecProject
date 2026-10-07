@@ -11,6 +11,7 @@ import { useEffect, useState } from "react";
 import { SortableList, SortableRow, DragHandle, type DragProps } from "./common/SortableList";
 import { confirmCascadeDelete } from "./common/confirmDelete";
 import { CoverageTimeline } from "./CoverageTimeline";
+import { RemapPanel } from "./RemapPanel";
 import {
   api,
   type Account,
@@ -28,6 +29,8 @@ export function AccountsPanel() {
   const [coverage, setCoverage] = useState<CoverageResponse | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [savingId, setSavingId] = useState<number | null>(null);
+  // The card whose mapping is being fixed (RemapPanel), if any.
+  const [remapId, setRemapId] = useState<number | null>(null);
 
   // Add-form state.
   const [name, setName] = useState("");
@@ -240,6 +243,7 @@ export function AccountsPanel() {
                       busy={savingId === a.id}
                       onPatch={(p) => patch(a.id, p)}
                       onDelete={() => remove(a)}
+                      onRemap={() => setRemapId(a.id)}
                     />
                   )}
                 </SortableRow>
@@ -247,6 +251,15 @@ export function AccountsPanel() {
             </SortableList>
           </tbody>
         </table>
+      )}
+
+      {remapId != null && accounts.some((a) => a.id === remapId) && (
+        <RemapPanel
+          key={remapId}
+          account={accounts.find((a) => a.id === remapId)!}
+          onClose={() => setRemapId(null)}
+          onApplied={() => reload().catch((e: Error) => setError(e.message))}
+        />
       )}
 
       <CentralAccountSection />
@@ -326,6 +339,7 @@ function CentralAccountSection() {
   const [last4, setLast4] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [remapping, setRemapping] = useState(false);
 
   useEffect(() => {
     api
@@ -374,6 +388,11 @@ function CentralAccountSection() {
             {central.bank ? ` ${central.bank}` : ""}
             {central.last4 ? ` ••${central.last4}` : ""}
           </span>
+          {!remapping && (
+            <button className="ghost" onClick={() => setRemapping(true)}>
+              Fix mapping
+            </button>
+          )}
         </div>
       ) : (
         <div className="central-form">
@@ -404,6 +423,9 @@ function CentralAccountSection() {
           </button>
         </div>
       )}
+      {central && remapping && (
+        <RemapPanel account={central} onClose={() => setRemapping(false)} />
+      )}
     </div>
   );
 }
@@ -416,6 +438,7 @@ function AccountRow({
   busy,
   onPatch,
   onDelete,
+  onRemap,
 }: {
   drag: DragProps;
   row: Account;
@@ -424,6 +447,7 @@ function AccountRow({
   busy: boolean;
   onPatch: (p: Parameters<typeof api.patchAccount>[1]) => void;
   onDelete: () => void;
+  onRemap: () => void;
 }) {
   const [editingName, setEditingName] = useState(false);
   const [nameDraft, setNameDraft] = useState(row.display_name);
@@ -528,6 +552,16 @@ function AccountRow({
       <td>{row.transaction_count}</td>
       <td className="status">{row.is_active ? "Active" : "Inactive"}</td>
       <td className="actions">
+        {row.transaction_count > 0 && (
+          <button
+            className="ghost"
+            disabled={busy}
+            onClick={onRemap}
+            title="Wrong column or amount style? Fix it for every statement on this card"
+          >
+            Fix mapping
+          </button>
+        )}
         <button className="ghost" disabled={busy} onClick={() => onPatch({ is_active: !row.is_active })}>
           {row.is_active ? "Deactivate" : "Activate"}
         </button>

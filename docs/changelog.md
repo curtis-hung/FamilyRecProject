@@ -4,6 +4,20 @@ What was built, slice by slice — **newest first**. Moved out of `docs/current-
 
 ---
 
+### Fix mapping after import (2026-10-06)
+- **Accounts tab → "Fix mapping"** on each card with transactions and on the reimbursement account. It opens the import mapping form, pre-filled and live-previewed against the stored statement, then **Review changes** (counts + before/after samples, problems block) and **Apply** (rows updated in place; hand-set tags and edited notes kept; future imports use the corrected mapping). Decision 2026-10-06.
+- Migration **0018**: `source_files.content_text` + `mapping_json`; `run_ingest` now stores both. Imports made before this have no stored file and must be deleted + re-imported once to become fixable.
+- Backend: new `app/ingest/remap.py` (`account_layouts`, `remap_account(..., dry_run)`); endpoints `GET /api/accounts/{id}/remap`, `POST …/remap/preview`, `POST …/remap`. `service.py` refactored into shared helpers (`build_card_classifier`, `normalize_rows`, `forced_key`, `insert_row`, `save_account_mapping`), behavior unchanged; `transactions_api.apply_result` split out of `_recategorize_one` (gains `dry_run`).
+- Frontend: `RemapPanel.tsx`; `MappingForm` exported with `submitLabel` / `showSave`.
+- Tests: `test_remap.py` (9); e2e test 7 (wrong signs fixed in place, hand-set tag kept). **233/233 pytest**, `tsc` + `vite build` clean, **7/7 Playwright**.
+- Found while building: the SQLCipher connection autocommits (`isolation_level=None`), so `rollback()` doesn't undo flushed writes anywhere in the app. Raised as a separate task.
+
+### Windows dev environment (2026-10-06)
+- Project copied to `C:\code\FamilyRecProject` on the Windows 10 machine (out of OneDrive, for the same reason as the iCloud note). Installed: Git, Python 3.12, Node LTS (24), Rust (rustup), VS 2022 C++ Build Tools, .NET Framework 3.5 (WiX v3, used by Tauri's MSI bundler, needs it); PyInstaller in the backend venv. WebView2 was already present.
+- **`dev.ps1`**: PowerShell twin of the Makefile (`setup`, `dev`, `backend`, `frontend`, `typecheck`, `test`, `e2e`, `reset-dev-db`, `clean`), since `make`/bash aren't on Windows. ASCII-only on purpose: Windows PowerShell 5.1 misreads non-ASCII in BOM-less scripts.
+- e2e backend launcher rewritten from `e2e/start-backend.sh` to **`e2e/start-backend.mjs`** (Node), so `make e2e` and `.\dev.ps1 e2e` both work; it picks `.venv/bin` vs `.venv\Scripts` per OS.
+- Verified on Windows: **224/224 pytest**, `tsc` clean, `vite build` clean, **6/6 Playwright e2e**; `sqlcipher3` imports and opens encrypted DBs.
+
 ### Amount styles: bank sign conventions per saved mapping (2026-10-05)
 - The import column mapping gained an **Amount style**: one column with money out negative / one column with money out positive / separate Debit + Credit columns. Saved per card + layout; old mappings keep the bank adapter's default (no migration). `CR`/`DR` suffixes and trailing minus (`82.34-`) now parse.
 - **Reversed-sign warning** for credit-card files that are mostly money in (live preview + import result), with **Undo & fix the mapping**; every import result also offers **Undo & re-map**.

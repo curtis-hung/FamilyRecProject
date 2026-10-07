@@ -497,6 +497,18 @@ def _recategorize_one(
         sentinels,
         geo_rules,
     )
+    return apply_result(t, res)
+
+
+def apply_result(
+    t: Transaction, res: categorizer.CategorizationResult, *, dry_run: bool = False
+) -> bool:
+    """Write a cascade result onto a transaction, per axis, skipping any axis the
+    operator set by hand. Returns True if a tag or flag changed (or, with
+    `dry_run`, would change — nothing is written). Shared by "Re-run rules" and
+    the import re-map (ingest/remap.py)."""
+    cat_manual = t.categorizer_source == "manual_user"
+    ent_manual = t.entity_source == "manual_user"
     changed = False
     if not cat_manual:
         if (t.category_id, t.category_flag, t.categorizer_ref_id) != (
@@ -505,12 +517,6 @@ def _recategorize_one(
             res.categorizer_ref_id,
         ):
             changed = True
-        t.category_id = res.category_id
-        t.category_flag = res.category_flag
-        t.categorizer_source = res.categorizer_source
-        t.categorizer_ref_id = res.categorizer_ref_id
-        t.categorizer_confidence = res.categorizer_confidence
-        t.categorizer_explanation = res.categorizer_explanation
     if not ent_manual:
         if (t.cost_center_id, t.entity_flag, t.entity_ref_id) != (
             res.cost_center_id,
@@ -518,6 +524,16 @@ def _recategorize_one(
             res.entity_ref_id,
         ):
             changed = True
+    if dry_run:
+        return changed
+    if not cat_manual:
+        t.category_id = res.category_id
+        t.category_flag = res.category_flag
+        t.categorizer_source = res.categorizer_source
+        t.categorizer_ref_id = res.categorizer_ref_id
+        t.categorizer_confidence = res.categorizer_confidence
+        t.categorizer_explanation = res.categorizer_explanation
+    if not ent_manual:
         t.cost_center_id = res.cost_center_id
         t.entity_flag = res.entity_flag
         t.entity_source = res.entity_source

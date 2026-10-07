@@ -2621,6 +2621,49 @@ body.row-resizing * {
   border-radius: var(--r-md);
   background: rgba(255, 255, 255, 0.015);
 }
+.central-row .ghost {
+  margin-left: auto;
+}
+
+/* Fix mapping after import (RemapPanel, Accounts tab). */
+.remap-panel {
+  margin-top: 18px;
+  padding: 14px 16px;
+  border: 1px solid var(--accent-strong);
+  border-radius: var(--r-md);
+  background: rgba(255, 255, 255, 0.015);
+}
+.remap-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.remap-head h3 {
+  margin: 0;
+}
+.remap-legacy {
+  border: 1px solid var(--flag-yellow);
+  background: rgba(224, 179, 65, 0.1);
+  border-radius: var(--r-md);
+  padding: 8px 12px;
+  margin: 10px 0;
+  font-size: 13px;
+}
+.remap-layout-pick {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 10px 0;
+}
+.remap-review h4 {
+  margin: 12px 0 6px;
+}
+.remap-summary {
+  margin: 0 0 10px;
+  padding-left: 20px;
+  line-height: 1.6;
+}
 .central-form {
   display: flex;
   flex-wrap: wrap;

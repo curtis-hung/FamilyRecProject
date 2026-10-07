@@ -335,7 +335,9 @@ const AMOUNT_STYLES: { value: AmountStyle; label: string }[] = [
   { value: "debit_credit", label: "Two columns — Debit (money out) and Credit (money in)" },
 ];
 
-function MappingForm({
+// Also used by the Accounts tab's "Fix mapping" (RemapPanel), which previews
+// against the stored file, always saves, and labels the button differently.
+export function MappingForm({
   preview,
   initial,
   accountId,
@@ -343,6 +345,8 @@ function MappingForm({
   contentB64,
   onCancel,
   onSubmit,
+  submitLabel = "Import",
+  showSave = true,
 }: {
   preview: ImportPreview;
   initial?: ColumnMapping;
@@ -351,6 +355,8 @@ function MappingForm({
   contentB64: string | null;
   onCancel: () => void;
   onSubmit: (mapping: ColumnMapping, save: boolean) => void;
+  submitLabel?: string;
+  showSave?: boolean;
 }) {
   const suggestion = initial ?? preview.suggested_mapping;
   const [txDate, setTxDate] = useState(suggestion?.transaction_date ?? "");
@@ -479,17 +485,19 @@ function MappingForm({
 
       <LivePreview preview={livePreview} loading={loading} />
 
-      <label className="save-mapping">
-        <input type="checkbox" checked={save} onChange={(e) => setSave(e.target.checked)} />
-        Remember this mapping for this card
-      </label>
+      {showSave && (
+        <label className="save-mapping">
+          <input type="checkbox" checked={save} onChange={(e) => setSave(e.target.checked)} />
+          Remember this mapping for this card
+        </label>
+      )}
 
       <div className="mapping-actions">
         <button className="ghost" onClick={onCancel}>
           Cancel
         </button>
         <button onClick={submit} disabled={!valid}>
-          Import
+          {submitLabel}
         </button>
       </div>
     </div>
