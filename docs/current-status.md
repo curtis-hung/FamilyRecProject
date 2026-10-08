@@ -24,6 +24,7 @@ Nothing is marked approved unless the trainer said so. Record the date when they
 
 ## In progress
 
+- Session 2026-10-08: **UI overhaul** (trainer-approved batches 1, 3, 4). Part 1 (PR): Dashboards side by side + search, balances in words, Import tab with 💳/🏦 switch (bank import left Reconcile), searchable/scrolling review queues, reconciliation runs redesigned (presets, tiles, side panel, write-off dialog). Part 2 next: app-wide streamlining (in-app confirms everywhere, consistent controls/widths, imports listed once, workspace strip, small fixes).
 - Session 2026-10-07: **Reimbursement account's other activity** (transfers, card payments, interest): "In totals" category switch (migration 0019), account-scoped rules first, "Not a reimbursement…" + **Money out to review** on the Reconcile tab. Needs the trainer's click-through (V9). Also: split editor opens under its deposit. PR #2.
 - Session 2026-10-07: **bug fix**, real database transactions (a failed request used to leave partial writes behind) + sessions take turns on the one connection. See the changelog and decisions of that date.
 - Session 2026-10-06 (later): **Fix mapping after import** built (Accounts tab; migration 0018), verified on real data (V8 closed 2026-10-07). PR #1. See the changelog and decision of that date.
@@ -38,7 +39,7 @@ Click-throughs the trainer still owes. **Gate (house rules): no new feature slic
 |---|---|---|---|
 | V1 | Workspace grid (1A.4, 1A.7, 1A.10) | Inline + bulk edit, Why panel, confirm, bulk Ask AI, flag-dock overdue/snooze/entity filter | Imported rows show with correct signs (edits not yet) |
 | V5 | Historical tab (1B.1) | Steps 1–4 on the real workbook; open the exported `seed.db` | — |
-| V6 | Reconcile tab (Phase 2 A–C) | Central import, attribute queue, run + coverage gate, write-off, split a deposit + undo | Central import → auto-attribution → run via coverage gate → report |
+| V6 | Reconcile tab (Phase 2 A–C; redesigned 2026-10-08) | Bank statement via **Import → 🏦**, queue search/sort, run "Next unreconciled" + coverage gate, write-off dialog (partial amount) + undo in the side panel, split a deposit + undo; Dashboards side by side | Bank import → auto-attribution → custom-window run via coverage gate → report → partial write-off → undo |
 | V9 | Reimbursement account's other activity (2026-10-07) | On real data: tag card payments / transfers with rules from **Money out to review**, interest + transfers via **Not a reimbursement…**; check building balances and person spend don't move | Card payments → Transfer via a rule, interest → not a reimbursement, totals unchanged |
 
 **Closed:** V7 import amount styles (trainer confirmed real files import with correct signs, 2026-10-06). V3 accounts + import history (trainer confirmed 2026-10-06; delete needs a regular browser — the in-app preview pane auto-cancels `window.confirm`). V8 fix mapping (trainer confirmed on the real Cap1 file, 2026-10-07). V2 rules tab (trainer confirmed 2026-10-07). V4 dashboards (trainer confirmed 2026-10-07).

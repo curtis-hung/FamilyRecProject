@@ -43,9 +43,11 @@ type Phase =
 export function ImportPanel({
   account,
   onImported,
-}: { account?: Account; onImported?: () => void } = {}) {
-  // When `account` is provided (e.g. the central reimbursement account from the
-  // Reconcile tab), the panel is pinned to it: no card dropdown, no fetch.
+  hideHistoryAccountId,
+}: { account?: Account; onImported?: () => void; hideHistoryAccountId?: number | null } = {}) {
+  // When `account` is provided (the central reimbursement account, from the
+  // Import tab's bank mode), the panel is pinned to it: no card dropdown, no fetch.
+  // `hideHistoryAccountId` keeps that account's statements out of the card mode's history.
   const pinned = account ?? null;
   const [accounts, setAccounts] = useState<Account[] | null>(pinned ? [pinned] : null);
   const [accountId, setAccountId] = useState<number | null>(pinned ? pinned.id : null);
@@ -219,8 +221,8 @@ export function ImportPanel({
   // we're showing a result, recover it from the saved/suggested mapping path:
   // the mapping is whatever we last imported with, captured below.
   return (
-    <div className="panel import-panel">
-      <h2>{pinned ? "Import bank statement" : "Import statements"}</h2>
+    <div className={`panel import-panel ${pinned ? "import-bank" : "import-cards"}`}>
+      <h2>{pinned ? "🏦 Reimbursement bank statement" : "💳 Credit-card statements"}</h2>
       <p className="panel-help">
         {pinned ? (
           <>
@@ -319,6 +321,7 @@ export function ImportPanel({
               refreshKey={historyKey}
               onChanged={onImported}
               accountId={pinned?.id}
+              excludeAccountId={pinned ? null : hideHistoryAccountId}
             />
           </div>
         </>

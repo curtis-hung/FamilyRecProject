@@ -13,14 +13,18 @@ import { api, type ImportHistoryItem } from "../api";
 // pins the uploader to the central reimbursement account, so passing its id
 // makes this history show only files uploaded *there* — not the credit-card
 // statements imported on the Import tab. When omitted, every upload is shown.
+// excludeAccountId does the opposite: the Import tab's card mode hides the
+// reimbursement account's statements (they have their own mode).
 export function ImportHistory({
   refreshKey,
   onChanged,
   accountId,
+  excludeAccountId,
 }: {
   refreshKey: number;
   onChanged?: () => void;
   accountId?: number | null;
+  excludeAccountId?: number | null;
 }) {
   const [items, setItems] = useState<ImportHistoryItem[] | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -64,42 +68,48 @@ export function ImportHistory({
   if (items === null) return <p className="muted">Loading history…</p>;
 
   // Scope to one account when asked (Reconcile tab → central account only).
-  const rows = accountId == null ? items : items.filter((i) => i.account_id === accountId);
+  const rows = items.filter(
+    (i) =>
+      (accountId == null || i.account_id === accountId) &&
+      (excludeAccountId == null || i.account_id !== excludeAccountId),
+  );
   if (rows.length === 0) return <p className="muted">No uploads yet.</p>;
 
   return (
-    <table className="ctable history-table">
-      <thead>
-        <tr>
-          <th>File</th>
-          {/* Redundant when every row is the same (pinned) account. */}
-          {accountId == null && <th>Account</th>}
-          <th>Coverage</th>
-          <th>Imported</th>
-          <th>Uploaded</th>
-          <th></th>
-        </tr>
-      </thead>
-      <tbody>
-        {rows.map((i) => (
-          <tr key={i.id}>
-            <td>{i.filename}</td>
-            {accountId == null && <td>{i.account_display_name ?? "—"}</td>}
-            <td className="muted">
-              {i.coverage_start && i.coverage_end
-                ? `${i.coverage_start} → ${i.coverage_end}`
-                : "—"}
-            </td>
-            <td>{i.imported_count}</td>
-            <td className="muted">{new Date(i.uploaded_at).toLocaleString()}</td>
-            <td className="actions">
-              <button className="ghost danger" disabled={busyId === i.id} onClick={() => remove(i)}>
-                {busyId === i.id ? "Deleting…" : "Delete"}
-              </button>
-            </td>
+    <div className="list-scroll">
+      <table className="ctable history-table">
+        <thead>
+          <tr>
+            <th>File</th>
+            {/* Redundant when every row is the same (pinned) account. */}
+            {accountId == null && <th>Account</th>}
+            <th>Coverage</th>
+            <th>Imported</th>
+            <th>Uploaded</th>
+            <th></th>
           </tr>
-        ))}
-      </tbody>
-    </table>
+        </thead>
+        <tbody>
+          {rows.map((i) => (
+            <tr key={i.id}>
+              <td>{i.filename}</td>
+              {accountId == null && <td>{i.account_display_name ?? "—"}</td>}
+              <td className="muted nowrap">
+                {i.coverage_start && i.coverage_end
+                  ? `${i.coverage_start} → ${i.coverage_end}`
+                  : "—"}
+              </td>
+              <td>{i.imported_count}</td>
+              <td className="muted nowrap">{new Date(i.uploaded_at).toLocaleDateString()}</td>
+              <td className="actions">
+                <button className="ghost danger" disabled={busyId === i.id} onClick={() => remove(i)}>
+                  {busyId === i.id ? "Deleting…" : "Delete"}
+                </button>
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
   );
 }

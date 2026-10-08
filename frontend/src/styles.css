@@ -459,14 +459,50 @@ input.loc-state {
   align-items: start;
 }
 /* Dashboards use the full content width (override .panel's 720px cap) — the
-   detail column + activity tables benefit from the room. */
+   detail column + activity tables benefit from the room. `display: grid` must be
+   repeated here: `.panel` (declared later) sets `display: flex`, which used to win
+   and stack the detail BELOW the list instead of beside it. */
 .panel.dash-panel {
+  display: grid;
+  grid-template-columns: 260px minmax(0, 1fr);
   max-width: none;
+  align-items: start;
 }
+/* The picker stays in view while the detail scrolls, with its own scroll. */
 .dash-list {
   display: flex;
   flex-direction: column;
   gap: 14px;
+  position: sticky;
+  top: 16px;
+  max-height: calc(100vh - 32px);
+  overflow-y: auto;
+  padding-right: 4px;
+}
+.dash-search {
+  max-width: none;
+  width: 100%;
+}
+
+/* Balances in words (common/Balance.tsx): owed = amber, overpaid = blue,
+   settled = green. */
+.bal-owed {
+  color: var(--flag-yellow);
+}
+.bal-over {
+  color: var(--accent);
+}
+.bal-settled {
+  color: var(--flag-green);
+}
+.dash-item-amt.bal-owed {
+  color: var(--flag-yellow);
+}
+.dash-item-amt.bal-over {
+  color: var(--accent);
+}
+.dash-item-amt.bal-settled {
+  color: var(--flag-green);
 }
 .dash-topbar {
   grid-column: 1 / -1; /* span both columns above the list + detail */
@@ -2496,52 +2532,193 @@ body.row-resizing * {
   border-bottom: 1px solid var(--border);
 }
 
-/* Reconciliation runs (Phase 2 chunk B) */
-.recon-runform {
+/* Reconciliation runs (Phase 2 chunk B; redesigned 2026-10-08): master–detail. */
+.recon-layout {
+  display: grid;
+  grid-template-columns: 280px minmax(0, 1fr);
+  gap: 20px;
+  align-items: start;
+}
+.recon-side {
   display: flex;
-  align-items: flex-end;
-  gap: 16px;
-  margin-bottom: 16px;
+  flex-direction: column;
+  gap: 10px;
+}
+.recon-side-title {
+  font-size: 12px;
+  text-transform: uppercase;
+  letter-spacing: 0.5px;
+  color: var(--muted);
+  font-weight: 600;
+}
+.recon-newrun {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--r-lg);
+  background: rgba(255, 255, 255, 0.015);
+  margin-bottom: 8px;
+}
+.recon-window-label {
+  font-size: 18px;
+  font-weight: 700;
+}
+.recon-custom {
+  display: flex;
+  gap: 8px;
+}
+.recon-custom label {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 12px;
+  color: var(--muted);
+  flex: 1;
+  min-width: 0;
+}
+.recon-custom .field {
+  padding: 6px 8px;
+  width: 100%;
 }
 .recon-coverage-gate {
   border: 1px solid rgba(230, 160, 60, 0.5);
   background: rgba(230, 160, 60, 0.08);
-  border-radius: 8px;
-  padding: 12px 14px;
-  margin-bottom: 16px;
+  border-radius: var(--r-md);
+  padding: 10px 12px;
+  font-size: 13px;
 }
 .recon-gap-list {
-  margin: 8px 0;
-  padding-left: 20px;
-  font-size: 13px;
+  margin: 6px 0;
+  padding-left: 18px;
 }
 .recon-gap-list li {
   margin: 2px 0;
 }
-.recon-runs td.actions {
+.recon-run-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 420px;
+  overflow-y: auto;
+}
+.recon-run-item {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 2px 8px;
+  text-align: left;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+  background: transparent;
+  color: var(--text);
+  font-size: 13px;
+}
+.recon-run-item:hover {
+  background: rgba(255, 255, 255, 0.04);
+}
+.recon-run-item.active {
+  border-color: var(--accent-strong);
+  background: var(--accent-soft);
+}
+.recon-run-window {
+  font-weight: 600;
+}
+.recon-run-meta {
+  grid-column: 1 / -1;
+  font-size: 12px;
+}
+.recon-main {
+  min-width: 0;
+}
+.recon-empty {
+  padding: 40px;
+  text-align: center;
+  border: 1px dashed var(--border);
+  border-radius: var(--r-lg);
+}
+.recon-report {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.recon-report-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 12px;
+}
+.recon-report-head h3 {
+  margin: 0 0 2px;
+  font-size: 20px;
+}
+.recon-report-head .muted {
+  font-size: 13px;
+}
+.recon-report-actions {
   display: flex;
   gap: 8px;
 }
-.recon-runs tr.active {
-  background: rgba(79, 140, 255, 0.08);
+.recon-tiles {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 10px;
 }
-.recon-report {
-  margin-top: 20px;
-  padding-top: 16px;
-  border-top: 1px solid var(--border);
+.recon-tile {
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+  background: rgba(255, 255, 255, 0.015);
+  min-width: 0;
 }
-.recon-report h3 {
-  margin: 0 0 12px;
+.recon-tile-label {
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.5px;
+  color: var(--muted);
 }
-.recon-expand {
-  padding: 0 6px;
+.recon-tile-value {
+  display: block;
+  margin-top: 4px;
+  font-size: 17px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
 }
-.recon-drill {
-  background: rgba(255, 255, 255, 0.02);
-  padding: 8px 12px 12px 36px;
+.recon-tile-balance {
+  border-color: var(--accent-strong);
+}
+.recon-report-table .recon-entity {
+  cursor: pointer;
+}
+.recon-report-table .recon-entity:hover {
+  background: rgba(255, 255, 255, 0.03);
+}
+.recon-entity-name {
+  font-weight: 600;
+}
+.recon-entity-actions {
+  white-space: nowrap;
+  text-align: right;
+}
+.recon-entity-actions button + button {
+  margin-left: 6px;
+}
+.recon-drill-summary {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 16px;
+  font-size: 13px;
+  color: var(--muted);
+}
+.recon-drill-title {
+  margin: 8px 0 0;
+  font-size: 13px;
+  color: var(--muted);
+  text-transform: uppercase;
+  letter-spacing: 0.5px;
 }
 .recon-writeoffs {
-  margin-bottom: 10px;
   font-size: 13px;
 }
 .recon-writeoffs ul {
@@ -2551,7 +2728,102 @@ body.row-resizing * {
 .recon-writeoffs li {
   margin: 2px 0;
 }
-.attribute-actions {
+
+/* In-app dialog + side panel (common/Dialog.tsx). */
+.dialog-backdrop,
+.sidepanel-backdrop {
+  position: fixed;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.55);
+  z-index: 50;
+}
+.dialog-backdrop {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+}
+.dialog {
+  width: 100%;
+  max-width: 460px;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: var(--r-lg);
+  padding: 20px 22px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  box-shadow: 0 20px 60px rgba(0, 0, 0, 0.5);
+}
+.dialog-title {
+  margin: 0;
+  font-size: 17px;
+}
+.dialog-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  font-size: 14px;
+  color: var(--text);
+}
+.dialog-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 13px;
+  color: var(--muted);
+}
+.dialog-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+.sidepanel {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  width: min(620px, 100%);
+  background: var(--panel);
+  border-left: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  box-shadow: -20px 0 60px rgba(0, 0, 0, 0.45);
+}
+.sidepanel-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 18px 20px 12px;
+  border-bottom: 1px solid var(--border);
+}
+.sidepanel-head h3 {
+  margin: 0 0 4px;
+  font-size: 18px;
+}
+.sidepanel-body {
+  padding: 14px 20px 20px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  align-items: flex-start;
+}
+.sidepanel-body .ctable {
+  width: 100%;
+}
+.btn-primary,
+.btn-danger {
+  padding: 7px 14px;
+  border-radius: var(--r-md);
+  border: 1px solid transparent;
+  font-weight: 600;
+}
+.btn-danger {
+  background: #d9534f;
+  color: #fff;
+}.attribute-actions {
   display: flex;
   gap: 8px;
   align-items: center;
@@ -2579,6 +2851,87 @@ body.row-resizing * {
   border-color: var(--accent-strong);
   background: var(--panel);
 }
+/* Reconcile review queues: own scroll box (~12 rows) + count (UI overhaul). */
+.queue-scroll {
+  max-height: 540px;
+}
+.queue-count {
+  font-size: 13px;
+}
+.count-badge {
+  display: inline-block;
+  margin-left: 8px;
+  padding: 1px 9px;
+  border-radius: var(--r-pill);
+  background: var(--accent-soft);
+  border: 1px solid var(--accent-strong);
+  font-size: 13px;
+  font-weight: 600;
+  vertical-align: middle;
+}
+.nowrap {
+  white-space: nowrap;
+}
+.recon-intro {
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+}
+.recon-intro > button {
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.recon-intro > div {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+/* Import tab: one switch between the two kinds of statement, each with its own
+   colour so they're never confused (cards = accent blue, bank = teal). */
+.import-tab {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+.mode-switch {
+  display: flex;
+  gap: 8px;
+  max-width: 860px;
+  width: 100%;
+  margin: 0 auto;
+}
+.mode-btn {
+  flex: 1;
+  padding: 12px 14px;
+  border-radius: var(--r-lg);
+  border: 1px solid var(--border);
+  background: var(--panel);
+  color: var(--muted);
+  font-weight: 600;
+  text-align: left;
+}
+.mode-btn:hover {
+  color: var(--text);
+}
+.mode-btn.mode-cards.active {
+  color: var(--text);
+  border-color: var(--accent-strong);
+  background: var(--accent-soft);
+}
+.mode-btn.mode-bank.active {
+  color: var(--text);
+  border-color: rgba(59, 201, 219, 0.5);
+  background: rgba(59, 201, 219, 0.14);
+}
+.panel.import-cards {
+  border-top: 3px solid var(--accent);
+}
+.panel.import-bank {
+  border-top: 3px solid #3bc9db;
+}
+
 /* "Not a reimbursement…" / "Tag…" editor (CentralTagEditor). */
 .tag-fields {
   display: flex;
@@ -2797,6 +3150,6 @@ body.row-resizing * {
   gap: 20px;
 }
 .reconcile-tab .panel {
-  max-width: 860px;
+  max-width: 1200px;
   width: 100%;
 }
