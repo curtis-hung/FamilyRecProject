@@ -30,6 +30,7 @@ import {
   type HistoricalSheetPreview,
 } from "../api";
 import { ColPicker } from "./common/ColPicker";
+import { askConfirm } from "./common/confirm";
 import { FileDropzone } from "./common/FileDropzone";
 import { LivePreview, useDebouncedPreview } from "./common/LivePreview";
 
@@ -791,14 +792,15 @@ function SeedExport() {
   const [result, setResult] = useState<HistoricalSeedExportResult | null>(null);
 
   async function run() {
-    if (
-      !window.confirm(
-        "Export build/seed.db?\n\nThis writes a slimmed, shippable copy of your database " +
-          "(no transactions — just categories, rules, the learned map, accounts, settings, and your API key). " +
-          "An existing build/seed.db will be overwritten. Your working database is not touched.",
-      )
-    )
-      return;
+    const ok = await askConfirm({
+      title: "Export build/seed.db?",
+      message:
+        "This writes a slimmed, shippable copy of your database (no transactions — just " +
+        "categories, rules, the learned map, accounts, settings, and your API key). An existing " +
+        "build/seed.db is overwritten. Your working database is not touched.",
+      confirmLabel: "Export",
+    });
+    if (!ok) return;
     setBusy(true);
     setError(null);
     try {

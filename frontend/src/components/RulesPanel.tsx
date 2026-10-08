@@ -12,6 +12,7 @@
 
 import { useEffect, useMemo, useState } from "react";
 import { DragHandle, type DragProps, SortableList, SortableRow } from "./common/SortableList";
+import { askConfirm } from "./common/confirm";
 import {
   api,
   centsToDollars,
@@ -143,8 +144,13 @@ export function RulesPanel({ active = true }: { active?: boolean }) {
   }
 
   async function remove(rule: Rule) {
-    if (!window.confirm(`Delete rule "${rule.name}"? Transactions it tagged keep their tags.`))
-      return;
+    const ok = await askConfirm({
+      title: `Delete rule "${rule.name}"?`,
+      message: "Transactions it tagged keep their tags.",
+      confirmLabel: "Delete rule",
+      danger: true,
+    });
+    if (!ok) return;
     setError(null);
     try {
       await api.deleteRule(rule.id);
@@ -156,7 +162,13 @@ export function RulesPanel({ active = true }: { active?: boolean }) {
 
   async function removeGeo(rule: GeoRule) {
     const label = rule.name || rule.match_city || rule.match_state || "this location rule";
-    if (!window.confirm(`Delete "${label}"? Transactions it tagged keep their cost center.`)) return;
+    const ok = await askConfirm({
+      title: `Delete "${label}"?`,
+      message: "Transactions it tagged keep their cost center.",
+      confirmLabel: "Delete rule",
+      danger: true,
+    });
+    if (!ok) return;
     setError(null);
     try {
       await api.deleteGeoRule(rule.id);
@@ -178,12 +190,13 @@ export function RulesPanel({ active = true }: { active?: boolean }) {
   }
 
   async function forgetLearned(l: LearnedMapEntry) {
-    if (
-      !window.confirm(
-        `Forget the learned category for "${l.merchant_normalized}"?\n\nIts transactions will be re-evaluated by your rules (or fall back to needing a category).`,
-      )
-    )
-      return;
+    const ok = await askConfirm({
+      title: `Forget the learned category for "${l.merchant_normalized}"?`,
+      message: "Its transactions are re-evaluated by your rules (or fall back to needing a category).",
+      confirmLabel: "Forget",
+      danger: true,
+    });
+    if (!ok) return;
     setError(null);
     try {
       const r = await api.deleteLearnedMap(l.id);

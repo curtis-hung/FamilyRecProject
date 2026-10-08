@@ -21,12 +21,17 @@ import { ReconcilePanel } from "./components/ReconcilePanel";
 import { SettingsPanel } from "./components/SettingsPanel";
 import { TransactionsGrid } from "./components/TransactionsGrid";
 import { api, type SetupStatus } from "./api";
+import { ConfirmHost } from "./components/common/confirm";
 
 export function App() {
   return (
-    <PassphraseGate>
-      <PostUnlockShell />
-    </PassphraseGate>
+    <>
+      <PassphraseGate>
+        <PostUnlockShell />
+      </PassphraseGate>
+      {/* In-app "are you sure?" for every screen (common/confirm.tsx). */}
+      <ConfirmHost />
+    </>
   );
 }
 
@@ -103,8 +108,29 @@ function NavButton({
   );
 }
 
+// The last tab is remembered per browser (a convenience only — storage can be
+// unavailable, so every access is guarded and falls back to the Workspace).
+const VIEW_KEY = "recon.view";
+const VIEWS: View[] = [...PRIMARY_TABS, ...SETUP_TABS, ...DEV_TABS].map((t) => t.view).concat("settings");
+function loadView(): View {
+  try {
+    const v = window.localStorage.getItem(VIEW_KEY) as View | null;
+    return v && VIEWS.includes(v) ? v : "workspace";
+  } catch {
+    return "workspace";
+  }
+}
+
 function MainShell() {
-  const [view, setView] = useState<View>("workspace");
+  const [view, setViewState] = useState<View>(loadView);
+  const setView = (v: View) => {
+    setViewState(v);
+    try {
+      window.localStorage.setItem(VIEW_KEY, v);
+    } catch {
+      /* storage unavailable — fine, it just won't be remembered */
+    }
+  };
   const [locking, setLocking] = useState(false);
   // Which kind of statement the Import tab opens on (Reconcile links to "bank").
   const [importMode, setImportMode] = useState<"cards" | "bank">("cards");
@@ -132,7 +158,6 @@ function MainShell() {
             ))}
           </nav>
           <span className="topnav-spacer" />
-          <span className="phase">phase 2 — reconciliation</span>
           <NavButton view="settings" current={view} onSelect={setView}>
             Settings
           </NavButton>

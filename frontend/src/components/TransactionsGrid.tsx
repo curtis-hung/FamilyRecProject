@@ -34,6 +34,8 @@ import {
   type FlagView,
   type Transaction,
 } from "../api";
+import { balanceWords } from "./common/Balance";
+import { askConfirm } from "./common/confirm";
 
 // Local date → "YYYY-MM-DD" (avoids the UTC shift of toISOString for date-only).
 function isoDate(d: Date): string {
@@ -535,14 +537,14 @@ export function TransactionsGrid({ active = true }: { active?: boolean }) {
   async function askAiBulk() {
     if (aiProgress) return; // already running
     const ids = [...selectedIds];
-    if (
-      !window.confirm(
-        `Ask the AI to categorize the selected ${ids.length} transaction(s)?\n\n` +
-          "It sends each selected row (except ones you've set manually) for a category and " +
-          "personal/business guess. This makes paid Anthropic API calls.",
-      )
-    )
-      return;
+    const ok = await askConfirm({
+      title: `Ask the AI to categorize ${ids.length} transaction(s)?`,
+      message:
+        "It sends each selected row (except ones you've set manually) for a category and " +
+        "personal/business guess. This makes paid Anthropic API calls.",
+      confirmLabel: "Ask AI",
+    });
+    if (!ok) return;
     cancelAiRef.current = false;
     setError(null);
     setNotice(null);
@@ -827,33 +829,35 @@ function FlagDock({
   return (
     <div className="flag-dock-wrap">
       <div className="flag-dock">
-        <span className="flag-dock-label">Flags</span>
-        {(["red", "yellow", "green"] as const).map((k) => (
+        {/* One control for the one choice (UI overhaul 2026-10-08): which rows the
+            grid shows. Review = red + yellow, the daily queue. */}
+        <div className="seg" role="group" aria-label="Show">
           <button
-            key={k}
-            className={`dock-count ${k}${view === k ? " active" : ""}`}
-            title={FLAG_TIP[k]}
-            onClick={() => onView(k)}
+            className={`seg-btn${view === "review" ? " active" : ""}`}
+            title="Your daily queue: everything that's yellow or red."
+            onClick={() => onView("review")}
           >
-            <span className={`flag-pill flag-${k}`} /> {countFor(k)} {k}
+            Review <span className="seg-count">{counts ? counts.red + counts.yellow : "–"}</span>
           </button>
-        ))}
-        <span className="dock-divider" />
-        <button
-          className={`preset${view === "review" ? " active" : ""}`}
-          title="Your daily queue: everything that's yellow or red."
-          onClick={() => onView("review")}
-        >
-          Review
-        </button>
-        <button
-          className={`preset${view === "all" ? " active" : ""}`}
-          title="Every transaction, regardless of flag."
-          onClick={() => onView("all")}
-        >
-          All
-        </button>
-        <span className="dock-divider" />
+          {(["red", "yellow", "green"] as const).map((k) => (
+            <button
+              key={k}
+              className={`seg-btn dock-count ${k}${view === k ? " active" : ""}`}
+              title={FLAG_TIP[k]}
+              onClick={() => onView(k)}
+            >
+              <span className={`flag-pill flag-${k}`} /> {k[0].toUpperCase() + k.slice(1)}{" "}
+              <span className="seg-count">{countFor(k)}</span>
+            </button>
+          ))}
+          <button
+            className={`seg-btn${view === "all" ? " active" : ""}`}
+            title="Every transaction, regardless of flag."
+            onClick={() => onView("all")}
+          >
+            All <span className="seg-count">{counts ? counts.red + counts.yellow + counts.green : "–"}</span>
+          </button>
+        </div>
         <button
           className={`dock-toggle${overdueActive > 0 || tallyAlerts > 0 ? " has-overdue" : ""}`}
           onClick={onToggle}
@@ -938,7 +942,7 @@ function FlagDock({
                   >
                     <span className="dock-entity-name">⚠️ {a.name}</span>
                     <span className="dock-mini red">
-                      {a.tally_cents > 0 ? "overpaid" : `owes ${formatCents(-a.tally_cents)}`}
+                      {balanceWords(-a.tally_cents, { short: true })}
                     </span>
                   </button>
                 ))}

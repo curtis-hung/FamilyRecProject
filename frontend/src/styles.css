@@ -30,6 +30,12 @@
   --r-lg: 12px;
   --r-pill: 999px;
 
+  /* Page widths (UI overhaul 2026-10-08): every panel uses one of two, instead of
+     the 720 / 860 / 960 / 1200px that differed tab by tab. */
+  --w-page: 1120px;
+  --w-narrow: 760px;
+  --header-h: 96px; /* the two-row top menu */
+
   font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
 }
 
@@ -954,7 +960,7 @@ input.loc-state {
 /* --- Categories panel --- */
 
 .panel {
-  max-width: 720px;
+  max-width: var(--w-page);
   margin: 0 auto;
   background: var(--panel);
   border: 1px solid var(--border);
@@ -1021,10 +1027,6 @@ input.loc-state {
 .ctable .status {
   width: 80px;
   color: var(--muted);
-}
-.ctable .actions {
-  width: 110px;
-  text-align: right;
 }
 /* List panels (Categories, learned deposit rules): internal scroll with a
    sticky, sortable header + a search toolbar. */
@@ -1140,8 +1142,9 @@ input.loc-state {
   outline: 2px solid var(--accent);
   outline-offset: 1px;
 }
+/* Shrink-to-fit action column (was a fixed 320px that squeezed descriptions). */
 .ctable .actions {
-  width: 320px;
+  width: 1%;
   text-align: right;
   white-space: nowrap;
 }
@@ -1191,7 +1194,7 @@ input.loc-state {
 /* --- Accounts panel --- */
 
 .accounts-panel {
-  max-width: 960px;
+  max-width: var(--w-page);
 }
 .accounts-panel .ctable td {
   vertical-align: middle;
@@ -1354,7 +1357,7 @@ input.loc-state {
 /* --- Import panel --- */
 
 .import-panel {
-  max-width: 860px;
+  max-width: var(--w-page);
 }
 .import-account {
   display: flex;
@@ -1566,7 +1569,7 @@ input.loc-state {
 /* --- Rules panel --- */
 
 .rules-panel {
-  max-width: 860px;
+  max-width: var(--w-page);
 }
 .rules-header {
   display: flex;
@@ -1841,6 +1844,47 @@ input.loc-state {
   border-color: #4caf73;
   background: rgba(76, 175, 115, 0.12);
 }
+/* One segmented control: Review | Red | Yellow | Green | All. */
+.seg {
+  display: inline-flex;
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+  overflow: hidden;
+}
+.seg-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  background: transparent;
+  border: none;
+  border-right: 1px solid var(--border);
+  border-radius: 0;
+  color: var(--muted);
+  padding: 5px 12px;
+  font-size: 13px;
+}
+.seg-btn:last-child {
+  border-right: none;
+}
+.seg-btn:hover {
+  color: var(--text);
+  background: rgba(255, 255, 255, 0.04);
+}
+.seg-btn.active {
+  color: var(--text);
+  background: var(--accent-soft);
+}
+.seg-btn.dock-count {
+  border-radius: 0;
+  border-top: none;
+  border-bottom: none;
+  border-left: none;
+}
+.seg-count {
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+  color: var(--text);
+}
 .dock-divider {
   width: 1px;
   align-self: stretch;
@@ -1849,10 +1893,13 @@ input.loc-state {
 }
 
 /* Expandable dock (slice 1A.10) */
+/* The details open as a pop-over under the strip (UI overhaul 2026-10-08) instead of
+   pushing the grid down. */
 .flag-dock-wrap {
   display: flex;
   flex-direction: column;
   gap: 6px;
+  position: relative;
 }
 .dock-toggle {
   background: transparent;
@@ -1878,6 +1925,14 @@ input.loc-state {
   font-size: 12px;
 }
 .flag-dock-panel {
+  position: absolute;
+  top: calc(100% + 4px);
+  left: 0;
+  z-index: 20;
+  width: min(760px, 100%);
+  max-height: 60vh;
+  overflow-y: auto;
+  box-shadow: 0 16px 40px rgba(0, 0, 0, 0.5);
   background: var(--panel);
   border: 1px solid var(--border);
   border-radius: 8px;
@@ -2156,7 +2211,9 @@ body.row-resizing * {
 /* "Why?" side panel */
 .why-panel {
   position: fixed;
-  top: 49px;
+  /* Below both menu rows (was 49px from the one-row menu, so it covered the
+     Set-up row). */
+  top: var(--header-h);
   right: 0;
   bottom: 0;
   width: 380px;
@@ -2895,10 +2952,13 @@ body.row-resizing * {
   flex-direction: column;
   gap: 16px;
 }
+.import-tab > .panel {
+  width: 100%;
+}
 .mode-switch {
   display: flex;
   gap: 8px;
-  max-width: 860px;
+  max-width: var(--w-page);
   width: 100%;
   margin: 0 auto;
 }
@@ -3150,6 +3210,67 @@ body.row-resizing * {
   gap: 20px;
 }
 .reconcile-tab .panel {
-  max-width: 1200px;
+  max-width: var(--w-page);
   width: 100%;
+}
+
+/* --- Base controls (UI overhaul 2026-10-08) ---
+   Inputs, selects and plain buttons used to fall back to the browser's light
+   default look wherever a panel hadn't styled them. These give every one the dark
+   theme. `:where()` keeps their specificity at zero, so any existing class or
+   parent rule (and AG Grid's own controls) still wins. */
+:where(.shell, .dialog-backdrop, .sidepanel-backdrop)
+  :where(
+    input:not([type="checkbox"]):not([type="radio"]):not([type="file"]):not([type="range"]),
+    select,
+    textarea
+  ) {
+  font: inherit;
+  font-size: 13px;
+  padding: 6px 9px;
+  border-radius: var(--r-sm);
+  border: 1px solid var(--border);
+  background: var(--field-bg);
+  color: var(--text);
+  color-scheme: dark;
+}
+:where(.shell, .dialog-backdrop, .sidepanel-backdrop)
+  :where(input, select, textarea):focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+/* A plain <button> with no class is a panel's main action (Import, Add, Save…). */
+:where(.shell, .dialog-backdrop, .sidepanel-backdrop) :where(button:not([class])) {
+  padding: 7px 14px;
+  border-radius: var(--r-md);
+  border: 1px solid transparent;
+  background: var(--accent);
+  color: var(--accent-fg);
+  font-weight: 600;
+}
+:where(.shell, .dialog-backdrop, .sidepanel-backdrop) :where(button:not([class])):hover:not(:disabled) {
+  filter: brightness(1.1);
+}
+.panel.panel-narrow {
+  max-width: var(--w-narrow);
+}
+.notice-ok {
+  color: var(--flag-green);
+  font-size: 13px;
+}
+.help-more {
+  background: none;
+  border: none;
+  padding: 0;
+  color: var(--accent);
+  font: inherit;
+  font-size: inherit;
+  cursor: pointer;
+}
+.help-more:hover {
+  text-decoration: underline;
+}
+.accounts-imports-note {
+  font-size: 13px;
+  margin: 0;
 }

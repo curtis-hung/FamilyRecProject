@@ -4,6 +4,14 @@ What was built, slice by slice — **newest first**. Moved out of `docs/current-
 
 ---
 
+### UI overhaul, part 2: app-wide streamlining (2026-10-08)
+- **No more browser popups:** all 14 `window.confirm` calls (deletes, undos, Ask AI, seed export, remove API key, cascade deletes) now use one in-app dialog, `askConfirm()` + `<ConfirmHost/>` (`common/confirm.tsx`), with clearly labelled buttons. Delete now works in the preview pane too.
+- **Consistent controls:** dark base styles for every input/select/textarea and for plain (primary) buttons, at zero specificity (`:where()`) so existing class rules and AG Grid win. Two page widths (`--w-page` 1120px, `--w-narrow` 760px for Settings and People & Buildings) instead of 720/860/960/1200. The table action column shrinks to fit (was a fixed 320px).
+- **Imports listed once:** the coverage timeline moved to the Import tab ("Statement coverage"); the Accounts tab manages accounts only.
+- **Workspace:** the flag counts and Review/All are one control (Review · Red · Yellow · Green · All, with counts); **Details** opens as a pop-over instead of pushing the grid down. Building tally alerts there use words.
+- **Small fixes:** last tab remembered across reloads (per browser, guarded); "phase 2 — reconciliation" label removed; the "Why?" panel sits below both menu rows (it covered the Set-up row); Categories' success message is green, not an error; the longest help paragraphs (Categories, Accounts, Settings, People & Buildings) show a one-line summary + "More…"; Accounts' reimbursement help points to the Import tab.
+- e2e: "Undo & re-map" confirms in the in-app dialog. **8/8 Playwright**, `tsc` + `vite build` clean.
+
 ### UI overhaul, part 1: Dashboards, Import, Reconcile (2026-10-08)
 - **Dashboards side by side.** A CSS cascade bug (`.panel { display: flex }` declared after `.dash-panel { display: grid }`) stacked the detail below the picker at any width; fixed. The picker is sticky with its own scroll and a search box. The reconciliation start date moved off Dashboards (still in People & Buildings and setup).
 - **Balances in words** (`common/Balance.tsx`): "Owed to family $X" (amber) / "Overpaid $X" (blue) / "Settled" (green) on Dashboards and in reconciliation runs (incl. opening balances), which used opposite signs for the same idea. Display only.

@@ -29,6 +29,7 @@ import {
 } from "../api";
 import { ImportHistory } from "./ImportHistory";
 import { ColPicker } from "./common/ColPicker";
+import { askConfirm } from "./common/confirm";
 import { FileDropzone } from "./common/FileDropzone";
 import { LivePreview, useDebouncedPreview } from "./common/LivePreview";
 
@@ -90,9 +91,10 @@ export function ImportPanel({
 
   // Delete every source_file this result session created (initial + any forced
   // rows). Returns false if nothing was undone (declined, or an error).
-  async function deleteSessionImports(message: string): Promise<boolean> {
+  async function deleteSessionImports(title: string, message: string): Promise<boolean> {
     const ids = [...importedFileIdsRef.current];
-    if (ids.length > 0 && !window.confirm(message)) return false;
+    const confirmLabel = title.replace(/\?$/, "");
+    if (ids.length > 0 && !(await askConfirm({ title, message, confirmLabel }))) return false;
     try {
       for (const id of ids) await api.deleteImport(id);
       importedFileIdsRef.current = new Set();
@@ -107,8 +109,9 @@ export function ImportPanel({
 
   async function undoImport() {
     const ok = await deleteSessionImports(
-      "Undo this import? It removes the rows that were just imported (e.g. if you " +
-        "picked the wrong account). You can re-import the file afterward.",
+      "Undo this import?",
+      "It removes the rows that were just imported (e.g. if you picked the wrong account). " +
+        "You can re-import the file afterward.",
     );
     if (ok) reset();
   }
@@ -121,8 +124,8 @@ export function ImportPanel({
     const used = importMappingRef.current;
     if (!preview || !used) return;
     const ok = await deleteSessionImports(
-      "Undo this import and fix the column mapping? The rows just imported are removed; " +
-        "you'll re-import with the corrected mapping.",
+      "Undo & re-map?",
+      "The rows just imported are removed; you'll re-import with the corrected mapping.",
     );
     if (ok) setPhase({ kind: "mapping", preview, initial: used });
   }
