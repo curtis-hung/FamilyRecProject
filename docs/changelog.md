@@ -4,6 +4,15 @@ What was built, slice by slice — **newest first**. Moved out of `docs/current-
 
 ---
 
+### UI overhaul, part 1: Dashboards, Import, Reconcile (2026-10-08)
+- **Dashboards side by side.** A CSS cascade bug (`.panel { display: flex }` declared after `.dash-panel { display: grid }`) stacked the detail below the picker at any width; fixed. The picker is sticky with its own scroll and a search box. The reconciliation start date moved off Dashboards (still in People & Buildings and setup).
+- **Balances in words** (`common/Balance.tsx`): "Owed to family $X" (amber) / "Overpaid $X" (blue) / "Settled" (green) on Dashboards and in reconciliation runs (incl. opening balances), which used opposite signs for the same idea. Display only.
+- **Import tab** (`ImportTab.tsx`): a switch between 💳 credit-card statements and 🏦 the reimbursement bank statement, each with its own colour; card mode's history hides the bank statement. The bank import left the Reconcile tab (a "🏦 Import a bank statement →" link jumps to that mode). Import history has its own scroll.
+- **Reconcile review queues:** "Deposits to attribute" and "Money out to review" each have a count badge, a search box, sortable Date / Description / Amount, and their own scroll box; a row being edited stays listed while searching.
+- **Reconciliation runs redesigned:** master–detail. New run with presets (Next unreconciled month, Last month, This month, Custom) and the coverage gate on the left above the saved runs; the selected run on the right as summary tiles + a per-building table; a building's transactions and write-offs open in a side panel; **write-off is an in-app dialog with an amount and reason** (was a browser prompt, always the full balance); delete run / undo write-off use an in-app confirm. Runs sit right after the queues.
+- New shared `common/Dialog.tsx` (`Dialog`, `ConfirmDialog`, `SidePanel`).
+- e2e updated for the new layout + a write-off → undo check. **8/8 Playwright**, `tsc` + `vite build` clean.
+
 ### Reimbursement account: transfers, card payments, interest (2026-10-07)
 - **Categories → "In totals"** checkbox (`exclude_from_totals`, migration **0019**); new **Transfer** and **Interest** categories start unticked. Such rows count in no total (dashboards spend/tally, reconciliation runs + drill-down). Decision 2026-10-07.
 - **Rules scoped to the reimbursement account run first** on its rows (`ingest/central.build_central_classifier`); unscoped rules never apply there. **Re-run rules** now covers central rows via the central classifier (split portions and hand-set axes skipped).

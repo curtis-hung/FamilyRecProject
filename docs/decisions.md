@@ -10,12 +10,26 @@ A one-screen summary of what currently holds; each line names the entry with the
 - **Data model:** three-axis tagging, never untagged (2026-06-02) · cost centers are tags, not actors (2026-06-02) · sentinels are real values (2026-06-04) · two sub-flags, category + entity (2026-06-04) · sign convention money-out negative (2026-06-02), applied per saved mapping's **amount style** (2026-10-05).
 - **Ingestion:** stdlib csv + JSON upload (2026-06-05) · dedupe key with reference/occurrence discriminator (2026-06-05) · live preview + notes column (2026-07-13) · `.xlsx` accepted, robust parsing (2026-07-13) · amount styles + reversed-sign warning (2026-10-05) · imports keep their file; an account's mapping can be fixed after import, in place (2026-10-06).
 - **Categorization:** category cascade before entity cascade; geography is a rule kind (2026-06-04) · rules may set one axis (2026-06-09) · learned map is category-only, global, confidence by repetition (2026-06-09) · card default is a soft prior (2026-06-04) · Claude API last, scrubbed payload, opt-in at ingest (2026-06-13) · sentinel colours by kind (2026-06-08) · stale-categorization queue dropped (2026-06-14).
-- **Workspace & UI:** AG Grid is the daily workspace (2026-06-04) · one manual-override backend path (2026-06-08) · shared list primitives (2026-06-05) · rule reorder is display-only (2026-06-21).
+- **Workspace & UI:** AG Grid is the daily workspace (2026-06-04) · one manual-override backend path (2026-06-08) · shared list primitives (2026-06-05) · rule reorder is display-only (2026-06-21) · balances shown in words, all uploads on the Import tab, in-app dialogs instead of browser popups (2026-10-08).
 - **Reconciliation:** period-based per entity (2026-06-02) · one central account (2026-06-02) · idempotent runs + coverage gating (2026-07-13) · learnable deposit→building map (2026-07-14) · per-building threshold (2026-07-15) · carry-forward + write-offs (2026-07-18) · lump-sum split as child rows (2026-07-23) · editable reconciliation start date (2026-07-23) · central account's non-reimbursement activity: "left out of totals" categories, account-scoped rules first, money-out queue (2026-10-07).
 - **Distribution:** Tauri + Python sidecar + Windows MSI, first-launch rekey (2026-06-04) · two-track build with `build/seed.db` (2026-06-04) · trainer (Mac) vs operator (Windows) (2026-06-04).
 - **Bank feeds (Phase 3, not started):** Teller primary, SimpleFIN fallback, Plaid rejected; cutover date per account; posted-only; provider category deferred (2026-10-05 Phase 3 audit) · never browser automation (2026-05).
 - **Database:** one shared SQLCipher connection; real transactions (explicit BEGIN) so a failed request leaves no partial writes, and sessions take turns on the connection (2026-10-07).
 - **Ways of working:** short `current-status.md` + `changelog.md` + verification ledger + backlog; browser end-to-end tests are the UI's safety net (2026-10-05 project management).
+
+---
+
+## 2026-10-08 — UI overhaul: balances in words, one Import tab, in-app dialogs
+
+**Context:** The trainer asked for a UI overhaul (Dashboards side by side, the bank import moved to the Import tab, scrollable/searchable review queues, a better reconciliation-runs screen) and a survey for more. A review on a throwaway demo DB plus a code survey found, among others: the Dashboards layout bug, a 5,000px-tall Reconcile tab (≈20,000px on real data), opposite sign conventions for building balances on two screens, and 14 browser `confirm`/`prompt` popups. The trainer approved three batches: their four requests, app-wide streamlining, and balances in words; Reconcile sub-tabs were declined.
+
+**Decisions:**
+- **Building balances are shown in words, never by sign:** "Owed to family $X" / "Overpaid $X" / "Settled", colour-coded (amber / blue / green), via one helper (`common/Balance.tsx`). Dashboards' tally (negative = owed) and runs' balance (positive = owed) keep their stored signs; only the display changes. The house-rules sign convention is untouched.
+- **All statement uploads live on the Import tab**, with a switch between credit-card statements and the reimbursement bank statement (different processing, so different colour and wording). Reconcile links to it.
+- **In-app dialogs replace browser popups** (`common/Dialog.tsx`). They work inside embedded browsers (the preview pane auto-cancels `confirm`, and the Windows app shell may too), match the theme, and can hold a form (the write-off now takes an amount and reason). Part 1 uses them in reconciliation runs; part 2 replaces the remaining popups app-wide.
+- **Reconciliation runs are master–detail** with month presets ("Next unreconciled month" = the month after the latest run), summary tiles, and a side panel for a building's transactions.
+
+**Reasoning:** less scrolling and fewer ways to misread a number; the same word means the same thing everywhere. Verified on the demo DB and by the browser tests (8/8, incl. a new write-off → undo check).
 
 ---
 

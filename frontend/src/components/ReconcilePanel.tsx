@@ -5,7 +5,7 @@
 // as reimbursements, so each building's running tally in Dashboards moves toward
 // settled. Formal reconciliation runs + a report view arrive in the next chunk.
 
-import { Fragment, useEffect, useState } from "react";
+import { Fragment, useEffect, useMemo, useState } from "react";
 import {
   api,
   formatCents,
@@ -14,25 +14,19 @@ import {
   type DepositMapEntry,
   type ReconCoverageGap,
   type ReconDrillTxn,
+  type ReconEntityResult,
   type ReconRunDetail,
   type ReconRunSummary,
   type ReconSplitInfo,
+  type ReconWriteoff,
   type UnmatchedDeposit,
 } from "../api";
 import { CentralTagEditor } from "./CentralTagEditor";
-import { ImportPanel } from "./ImportPanel";
+import { BalanceText } from "./common/Balance";
+import { ConfirmDialog, Dialog, SidePanel } from "./common/Dialog";
 import { SortHeader, cycleSort, type SortState } from "./common/TableSort";
 
-function isoToday(): string {
-  return new Date().toISOString().slice(0, 10);
-}
-function isoDaysAgo(days: number): string {
-  const d = new Date();
-  d.setDate(d.getDate() - days);
-  return d.toISOString().slice(0, 10);
-}
-
-export function ReconcilePanel() {
+export function ReconcilePanel({ onImportStatement }: { onImportStatement?: () => void } = {}) {
   const [central, setCentral] = useState<Account | null | undefined>(undefined); // undefined = loading
   const [error, setError] = useState<string | null>(null);
   // Bumped after an import or a deposit assignment so the attribution queue and
@@ -77,22 +71,25 @@ export function ReconcilePanel() {
 
   return (
     <div className="reconcile-tab">
-      <div className="panel">
-        <h2>Reconciliation</h2>
-        <p className="panel-help">
-          Your reimbursement account is <strong>{central.display_name}</strong>. Import its statement
-          below — deposits are matched to a building by their description and tagged as reimbursements.
-          Each building's <strong>running tally</strong> in <strong>Dashboards</strong> is then the
-          signed sum of its charges minus reimbursements (negative = still owed to the family).
-          Unmatched deposits land on <strong>Needs-Review</strong> for you to attribute by hand.
-        </p>
+      <div className="panel recon-intro">
+        <div>
+          <h2>Reconciliation</h2>
+          <p className="panel-help">
+            Deposits into <strong>{central.display_name}</strong> are matched to a building by their
+            description. Review what couldn't be matched, then run a reconciliation per period.
+          </p>
+        </div>
+        {onImportStatement && (
+          <button className="ghost" onClick={onImportStatement}>
+            🏦 Import a bank statement →
+          </button>
+        )}
       </div>
-      <ImportPanel account={central} onImported={bump} />
       <AttributeDeposits centralId={central.id} reloadKey={reloadKey} onChanged={bump} />
       <MoneyOutToReview centralId={central.id} reloadKey={reloadKey} onChanged={bump} />
+      <ReconciliationRuns />
       <DepositSplits reloadKey={reloadKey} onChanged={bump} />
       <DepositAttributionRules reloadKey={reloadKey} />
-      <ReconciliationRuns />
     </div>
   );
 }
@@ -104,6 +101,72 @@ export function ReconcilePanel() {
 // grid, surface them right here with an inline "assign to building" — which runs
 // the normal transaction override, so it also teaches the payer→building map and
 // back-fills siblings.
+
+// ─── Shared by both review queues: search + sort + count (UI overhaul 2026-10-08)
+//
+// The queues can run to hundreds of rows on a real statement, so each sits in
+// its own scroll box with a search (description, date or amount) and sortable
+// columns. The row whose editor is open always stays listed, even if the search
+// would hide it, so typing doesn't make your work disappear.
+
+type QueueSortKey = "date" | "description" | "amount";
+
+function useQueue(rows: UnmatchedDeposit[] | null, openId: number | null) {
+  const [search, setSearch] = useState("");
+  const [sort, setSort] = useState<SortState<QueueSortKey>>(null);
+  const shown = useMemo(() => {
+    if (!rows) return [];
+    const q = search.trim().toLowerCase();
+    const hit = (r: UnmatchedDeposit) =>
+      r.id === openId ||
+      !q ||
+      `${r.posted_date} ${r.merchant ?? ""} ${r.description_raw} ${formatCents(r.amount_cents)}`
+        .toLowerCase()
+        .includes(q);
+    const out = rows.filter(hit);
+    if (sort) {
+      const dir = sort.dir === "asc" ? 1 : -1;
+      out.sort((a, b) => {
+        if (sort.key === "amount") return dir * (Math.abs(a.amount_cents) - Math.abs(b.amount_cents));
+        if (sort.key === "description")
+          return dir * (a.merchant ?? a.description_raw).localeCompare(b.merchant ?? b.description_raw);
+        return dir * a.posted_date.localeCompare(b.posted_date);
+      });
+    }
+    return out;
+  }, [rows, search, sort, openId]);
+  const onSort = (k: QueueSortKey) => setSort((s) => cycleSort(s, k, k === "description" ? "asc" : "desc"));
+  return { search, setSearch, sort, onSort, shown };
+}
+
+function QueueToolbar({
+  search,
+  onSearch,
+  shown,
+  total,
+  placeholder,
+}: {
+  search: string;
+  onSearch: (s: string) => void;
+  shown: number;
+  total: number;
+  placeholder: string;
+}) {
+  return (
+    <div className="list-toolbar">
+      <input
+        type="search"
+        className="list-search"
+        placeholder={placeholder}
+        value={search}
+        onChange={(e) => onSearch(e.target.value)}
+      />
+      <span className="muted queue-count">
+        {shown === total ? `${total} to review` : `Showing ${shown} of ${total}`}
+      </span>
+    </div>
+  );
+}
 
 function AttributeDeposits({
   centralId,
@@ -149,11 +212,15 @@ function AttributeDeposits({
     }
   }
 
+  const queue = useQueue(deposits, open?.id ?? null);
   if (deposits === null) return null;
 
   return (
     <div className="panel">
-      <h2>Deposits to attribute</h2>
+      <h2>
+        Deposits to attribute{" "}
+        {deposits.length > 0 && <span className="count-badge">{deposits.length}</span>}
+      </h2>
       <p className="panel-help">
         Deposits we couldn't match to a building. Assign each reimbursement to the building it
         reimburses — we'll remember the payer, so future deposits from them attribute automatically
@@ -169,78 +236,89 @@ function AttributeDeposits({
       {deposits.length === 0 ? (
         <p className="muted">Nothing to attribute — every deposit is accounted for. 🎉</p>
       ) : (
-        <table className="ctable">
-          <thead>
-            <tr>
-              <th>Date</th>
-              <th>Description</th>
-              <th className="num">Amount</th>
-              <th>Assign to building</th>
-            </tr>
-          </thead>
-          <tbody>
-            {deposits.map((d) => (
-              <Fragment key={d.id}>
-                <tr className={open?.id === d.id ? "splitting-row" : undefined}>
-                  <td>{d.posted_date}</td>
-                  <td>{d.merchant ?? d.description_raw}</td>
-                  <td className="num pos">{formatCents(d.amount_cents)}</td>
-                  <td className="attribute-actions">
-                    <select
-                      defaultValue=""
-                      disabled={busy === d.id}
-                      onChange={(e) => e.target.value && assign(d.id, Number(e.target.value))}
-                    >
-                      <option value="">{busy === d.id ? "Assigning…" : "Choose a building…"}</option>
-                      {buildings.map((b) => (
-                        <option key={b.id} value={b.id}>
-                          {b.name}
-                        </option>
-                      ))}
-                    </select>
-                    <button className="ghost" disabled={busy === d.id} onClick={() => toggle(d.id, "split")}>
-                      {open?.id === d.id && open.mode === "split" ? "Close" : "Split…"}
-                    </button>
-                    <button className="ghost" disabled={busy === d.id} onClick={() => toggle(d.id, "tag")}>
-                      {open?.id === d.id && open.mode === "tag" ? "Close" : "Not a reimbursement…"}
-                    </button>
-                  </td>
+        <>
+          <QueueToolbar
+            search={queue.search}
+            onSearch={queue.setSearch}
+            shown={queue.shown.length}
+            total={deposits.length}
+            placeholder="Search deposits…"
+          />
+          <div className="list-scroll queue-scroll">
+            <table className="ctable">
+              <thead>
+                <tr>
+                  <SortHeader label="Date" sortKey="date" sort={queue.sort} onSort={queue.onSort} />
+                  <SortHeader label="Description" sortKey="description" sort={queue.sort} onSort={queue.onSort} />
+                  <SortHeader label="Amount" sortKey="amount" sort={queue.sort} onSort={queue.onSort} className="num" />
+                  <th>Assign to building</th>
                 </tr>
-                {/* Editors open right under their deposit (not below the whole
-                    list), so it's obvious which deposit is being worked on. */}
-                {open?.id === d.id && (
-                  <tr className="split-editor-row">
-                    <td colSpan={4}>
-                      {open.mode === "split" ? (
-                        <SplitEditor
-                          deposit={d}
-                          buildings={buildings}
-                          onCancel={() => setOpen(null)}
-                          onDone={() => {
-                            setOpen(null);
-                            onChanged();
-                          }}
-                        />
-                      ) : (
-                        <CentralTagEditor
-                          row={d}
-                          centralId={centralId}
-                          direction="in"
-                          onCancel={() => setOpen(null)}
-                          onDone={(msg) => {
-                            setOpen(null);
-                            setNotice(msg);
-                            onChanged();
-                          }}
-                        />
-                      )}
-                    </td>
-                  </tr>
-                )}
-              </Fragment>
-            ))}
-          </tbody>
-        </table>
+              </thead>
+              <tbody>
+                {queue.shown.map((d) => (
+                  <Fragment key={d.id}>
+                    <tr className={open?.id === d.id ? "splitting-row" : undefined}>
+                      <td>{d.posted_date}</td>
+                      <td>{d.merchant ?? d.description_raw}</td>
+                      <td className="num pos">{formatCents(d.amount_cents)}</td>
+                      <td className="attribute-actions">
+                        <select
+                          defaultValue=""
+                          disabled={busy === d.id}
+                          onChange={(e) => e.target.value && assign(d.id, Number(e.target.value))}
+                        >
+                          <option value="">{busy === d.id ? "Assigning…" : "Choose a building…"}</option>
+                          {buildings.map((b) => (
+                            <option key={b.id} value={b.id}>
+                              {b.name}
+                            </option>
+                          ))}
+                        </select>
+                        <button className="ghost" disabled={busy === d.id} onClick={() => toggle(d.id, "split")}>
+                          {open?.id === d.id && open.mode === "split" ? "Close" : "Split…"}
+                        </button>
+                        <button className="ghost" disabled={busy === d.id} onClick={() => toggle(d.id, "tag")}>
+                          {open?.id === d.id && open.mode === "tag" ? "Close" : "Not a reimbursement…"}
+                        </button>
+                      </td>
+                    </tr>
+                    {/* Editors open right under their deposit (not below the whole
+                        list), so it's obvious which deposit is being worked on. */}
+                    {open?.id === d.id && (
+                      <tr className="split-editor-row">
+                        <td colSpan={4}>
+                          {open.mode === "split" ? (
+                            <SplitEditor
+                              deposit={d}
+                              buildings={buildings}
+                              onCancel={() => setOpen(null)}
+                              onDone={() => {
+                                setOpen(null);
+                                onChanged();
+                              }}
+                            />
+                          ) : (
+                            <CentralTagEditor
+                              row={d}
+                              centralId={centralId}
+                              direction="in"
+                              onCancel={() => setOpen(null)}
+                              onDone={(msg) => {
+                                setOpen(null);
+                                setNotice(msg);
+                                onChanged();
+                              }}
+                            />
+                          )}
+                        </td>
+                      </tr>
+                    )}
+                  </Fragment>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </>
       )}
     </div>
   );
@@ -272,11 +350,15 @@ function MoneyOutToReview({
     api.listUnreviewedOutgoing().then(setRows).catch((e: Error) => setError(e.message));
   }, [reloadKey]);
 
+  const queue = useQueue(rows, openId);
   if (rows === null) return null;
 
   return (
     <div className="panel">
-      <h2>Money out to review</h2>
+      <h2>
+        Money out to review{" "}
+        {rows.length > 0 && <span className="count-badge">{rows.length}</span>}
+      </h2>
       <p className="panel-help">
         Payments out of the reimbursement account that aren't tagged yet. Most are credit-card
         payments or transfers between the family's own accounts: tag them <strong>Transfer</strong>{" "}
@@ -292,53 +374,65 @@ function MoneyOutToReview({
       {rows.length === 0 ? (
         <p className="muted">Nothing to review — every payment out is tagged. 🎉</p>
       ) : (
-        <table className="ctable">
-          <thead>
-            <tr>
-              <th>Date</th>
-              <th>Description</th>
-              <th className="num">Amount</th>
-              <th></th>
-            </tr>
-          </thead>
-          <tbody>
-            {rows.map((r) => (
-              <Fragment key={r.id}>
-                <tr className={openId === r.id ? "splitting-row" : undefined}>
-                  <td>{r.posted_date}</td>
-                  <td>{r.merchant ?? r.description_raw}</td>
-                  <td className="num neg">{formatCents(r.amount_cents)}</td>
-                  <td className="attribute-actions">
-                    <button className="ghost" onClick={() => setOpenId(openId === r.id ? null : r.id)}>
-                      {openId === r.id ? "Close" : "Tag…"}
-                    </button>
-                  </td>
+        <>
+          <QueueToolbar
+            search={queue.search}
+            onSearch={queue.setSearch}
+            shown={queue.shown.length}
+            total={rows.length}
+            placeholder="Search payments out…"
+          />
+          <div className="list-scroll queue-scroll">
+            <table className="ctable">
+              <thead>
+                <tr>
+                  <SortHeader label="Date" sortKey="date" sort={queue.sort} onSort={queue.onSort} />
+                  <SortHeader label="Description" sortKey="description" sort={queue.sort} onSort={queue.onSort} />
+                  <SortHeader label="Amount" sortKey="amount" sort={queue.sort} onSort={queue.onSort} className="num" />
+                  <th></th>
                 </tr>
-                {openId === r.id && (
-                  <tr className="split-editor-row">
-                    <td colSpan={4}>
-                      <CentralTagEditor
-                        row={r}
-                        centralId={centralId}
-                        direction="out"
-                        onCancel={() => setOpenId(null)}
-                        onDone={(msg) => {
-                          setOpenId(null);
-                          setNotice(msg);
-                          onChanged();
-                        }}
-                      />
-                    </td>
-                  </tr>
-                )}
-              </Fragment>
-            ))}
-          </tbody>
-        </table>
+              </thead>
+              <tbody>
+                {queue.shown.map((r) => (
+                  <Fragment key={r.id}>
+                    <tr className={openId === r.id ? "splitting-row" : undefined}>
+                      <td>{r.posted_date}</td>
+                      <td>{r.merchant ?? r.description_raw}</td>
+                      <td className="num neg">{formatCents(r.amount_cents)}</td>
+                      <td className="attribute-actions">
+                        <button className="ghost" onClick={() => setOpenId(openId === r.id ? null : r.id)}>
+                          {openId === r.id ? "Close" : "Tag…"}
+                        </button>
+                      </td>
+                    </tr>
+                    {openId === r.id && (
+                      <tr className="split-editor-row">
+                        <td colSpan={4}>
+                          <CentralTagEditor
+                            row={r}
+                            centralId={centralId}
+                            direction="out"
+                            onCancel={() => setOpenId(null)}
+                            onDone={(msg) => {
+                              setOpenId(null);
+                              setNotice(msg);
+                              onChanged();
+                            }}
+                          />
+                        </td>
+                      </tr>
+                    )}
+                  </Fragment>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </>
       )}
     </div>
   );
 }
+
 // ─── Split one lump-sum deposit across buildings (Chunk C / 2.6) ─────────────────
 
 function SplitEditor({
@@ -744,44 +838,96 @@ function DepositAttributionRules({ reloadKey }: { reloadKey: number }) {
   );
 }
 
-// ─── Reconciliation runs + report (chunk B) ────────────────────────────────────
+// ─── Reconciliation runs + report (chunk B; redesigned 2026-10-08) ────────────────
+//
+// Master–detail: on the left, "New run" (month presets, coverage gate) above the
+// list of saved runs; on the right, the selected run as summary tiles + a
+// per-building table. A building's transactions open in a side panel; a
+// write-off is an in-app dialog (amount + reason). Balances are shown in words
+// (common/Balance.tsx): a run's closing balance is positive when still owed.
 
-function statusLabel(e: { status: string; closing_cents: number }): string {
-  if (e.status === "settled") return "settled";
-  if (e.status === "overpaid") return `overpaid ${formatCents(-e.closing_cents)}`;
-  return `${formatCents(e.closing_cents)} owed`;
+const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+
+function pad2(n: number): string {
+  return String(n).padStart(2, "0");
 }
+
+/** [first day, last day] of a month as ISO dates (local calendar, no UTC drift). */
+function monthRange(year: number, month0: number): [string, string] {
+  const last = new Date(year, month0 + 1, 0).getDate();
+  return [`${year}-${pad2(month0 + 1)}-01`, `${year}-${pad2(month0 + 1)}-${pad2(last)}`];
+}
+
+/** "Apr 2026" for a whole calendar month, else "2026-04-03 → 2026-05-02". */
+function windowLabel(start: string, end: string): string {
+  const [y, m] = start.split("-").map(Number);
+  const [full0, full1] = monthRange(y, m - 1);
+  return start === full0 && end === full1 ? `${MONTHS[m - 1]} ${y}` : `${start} → ${end}`;
+}
+
+/** The month after the latest run, or last month when there are no runs yet. */
+function nextUnreconciled(runs: ReconRunSummary[]): [string, string] {
+  const now = new Date();
+  if (runs.length === 0) return monthRange(now.getFullYear(), now.getMonth() - 1);
+  const latest = runs.reduce((a, r) => (r.window_end > a ? r.window_end : a), runs[0].window_end);
+  const [y, m, d] = latest.split("-").map(Number);
+  const next = new Date(y, m - 1, d + 1);
+  return monthRange(next.getFullYear(), next.getMonth());
+}
+
+type Preset = "next" | "last" | "this" | "custom";
 
 function ReconciliationRuns() {
   const [runs, setRuns] = useState<ReconRunSummary[] | null>(null);
-  const [start, setStart] = useState(isoDaysAgo(90));
-  const [end, setEnd] = useState(isoToday());
+  const [preset, setPreset] = useState<Preset>("next");
+  const [custom, setCustom] = useState<[string, string]>(() => {
+    const n = new Date();
+    return monthRange(n.getFullYear(), n.getMonth() - 1);
+  });
   const [detail, setDetail] = useState<ReconRunDetail | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   // Non-null → the coverage gate stopped the run; show the gaps + "Run anyway".
   const [coverageGaps, setCoverageGaps] = useState<ReconCoverageGap[] | null>(null);
+  const [confirmDelete, setConfirmDelete] = useState<ReconRunSummary | null>(null);
 
-  function loadRuns() {
-    api.listReconRuns().then(setRuns).catch((e: Error) => setError(e.message));
+  async function loadRuns(selectFirst = false) {
+    try {
+      const rs = await api.listReconRuns();
+      setRuns(rs);
+      if (selectFirst && rs.length > 0) setDetail(await api.getReconRun(rs[0].id));
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    }
   }
-  useEffect(loadRuns, []);
+  useEffect(() => {
+    loadRuns(true);
+  }, []);
 
-  async function run(ignoreCoverage = false) {
+  const now = new Date();
+  const windows: Record<Preset, [string, string]> = {
+    next: nextUnreconciled(runs ?? []),
+    last: monthRange(now.getFullYear(), now.getMonth() - 1),
+    this: monthRange(now.getFullYear(), now.getMonth()),
+    custom,
+  };
+  const [start, end] = windows[preset];
+
+  async function run(ignoreCoverage = false, win: [string, string] = [start, end]) {
     setBusy(true);
     setError(null);
     try {
       // Gate on statement coverage first (unless the operator said run anyway).
       if (!ignoreCoverage) {
-        const { gaps } = await api.reconCoverageCheck({ window_start: start, window_end: end });
+        const { gaps } = await api.reconCoverageCheck({ window_start: win[0], window_end: win[1] });
         if (gaps.length > 0) {
           setCoverageGaps(gaps);
           return;
         }
       }
       const d = await api.createReconRun({
-        window_start: start,
-        window_end: end,
+        window_start: win[0],
+        window_end: win[1],
         ignore_coverage: ignoreCoverage,
       });
       setCoverageGaps(null);
@@ -803,116 +949,170 @@ function ReconciliationRuns() {
     }
   }
 
-  async function remove(id: number) {
-    if (!window.confirm("Delete this reconciliation run?")) return;
+  async function remove(r: ReconRunSummary) {
+    setBusy(true);
     setError(null);
     try {
-      await api.deleteReconRun(id);
-      if (detail?.id === id) setDetail(null);
+      await api.deleteReconRun(r.id);
+      setConfirmDelete(null);
+      if (detail?.id === r.id) setDetail(null);
       loadRuns();
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
     }
   }
 
-  return (
-    <div className="panel">
-      <h2>Reconciliation runs</h2>
-      <p className="panel-help">
-        Pick a window and reconcile: for each building, we total the charges you've imported against
-        the reimbursements deposited. Any balance left <strong>rolls forward</strong> into the next
-        run's <strong>opening</strong> — so run consecutive periods (e.g. month by month) and each
-        building's <strong>balance</strong> is the running total still owed. If a balance won't be
-        collected, <strong>write it off</strong> so it stops carrying forward. Runs are saved so you
-        can revisit them.
-      </p>
+  const presets: { key: Preset; label: string }[] = [
+    { key: "next", label: "Next unreconciled" },
+    { key: "last", label: "Last month" },
+    { key: "this", label: "This month" },
+    { key: "custom", label: "Custom" },
+  ];
 
+  return (
+    <div className="panel recon-runs-panel">
+      <div>
+        <h2>Reconciliation runs</h2>
+        <p className="panel-help">
+          Reconcile one period at a time: each building's charges against its reimbursements. Any
+          balance <strong>rolls forward</strong> into the next run; <strong>write it off</strong> if
+          it won't be collected.
+        </p>
+      </div>
       {error && <div className="panel-error">{error}</div>}
 
-      <div className="recon-runform">
-        <label className="mapping-field">
-          <span>From</span>
-          <input type="date" value={start} onChange={(e) => setStart(e.target.value)} />
-        </label>
-        <label className="mapping-field">
-          <span>To</span>
-          <input type="date" value={end} onChange={(e) => setEnd(e.target.value)} />
-        </label>
-        <button onClick={() => run(false)} disabled={busy || !start || !end}>
-          {busy ? "Running…" : "Run reconciliation"}
-        </button>
+      <div className="recon-layout">
+        <div className="recon-side">
+          <div className="recon-newrun recon-runform">
+            <div className="recon-side-title">New run</div>
+            <div className="dash-windows">
+              {presets.map((p) => (
+                <button
+                  key={p.key}
+                  className={`preset${preset === p.key ? " active" : ""}`}
+                  onClick={() => {
+                    setPreset(p.key);
+                    setCoverageGaps(null);
+                  }}
+                >
+                  {p.label}
+                </button>
+              ))}
+            </div>
+            {preset === "custom" ? (
+              <div className="recon-custom">
+                <label>
+                  <span>From</span>
+                  <input
+                    type="date"
+                    className="field"
+                    value={custom[0]}
+                    onChange={(e) => setCustom([e.target.value, custom[1]])}
+                  />
+                </label>
+                <label>
+                  <span>To</span>
+                  <input
+                    type="date"
+                    className="field"
+                    value={custom[1]}
+                    onChange={(e) => setCustom([custom[0], e.target.value])}
+                  />
+                </label>
+              </div>
+            ) : (
+              <div className="recon-window-label">{windowLabel(start, end)}</div>
+            )}
+            <button
+              className="btn-primary"
+              onClick={() => run(false)}
+              disabled={busy || !start || !end || end < start}
+            >
+              {busy ? "Running…" : "Run reconciliation"}
+            </button>
+
+            {coverageGaps && coverageGaps.length > 0 && (
+              <div className="recon-coverage-gate">
+                <strong>Some statements don't cover this window.</strong>
+                <ul className="recon-gap-list">
+                  {coverageGaps.map((g) => (
+                    <li key={g.account_id}>
+                      <strong>{g.account_display_name}</strong>: missing{" "}
+                      {g.missing.map(([a, b], i) => (
+                        <span key={i}>
+                          {i > 0 ? "; " : ""}
+                          {a} → {b}
+                        </span>
+                      ))}
+                    </li>
+                  ))}
+                </ul>
+                <div className="mapping-actions">
+                  <button className="ghost" onClick={() => setCoverageGaps(null)} disabled={busy}>
+                    Cancel
+                  </button>
+                  <button className="btn-primary" onClick={() => run(true)} disabled={busy}>
+                    {busy ? "Running…" : "Run anyway"}
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+
+          <div className="recon-side-title">Saved runs</div>
+          {runs === null ? (
+            <p className="muted">Loading…</p>
+          ) : runs.length === 0 ? (
+            <p className="muted">No runs yet — run your first period above.</p>
+          ) : (
+            <div className="recon-run-list">
+              {runs.map((r) => (
+                <button
+                  key={r.id}
+                  className={`recon-run-item${detail?.id === r.id ? " active" : ""}`}
+                  onClick={() => view(r.id)}
+                >
+                  <span className="recon-run-window">{windowLabel(r.window_start, r.window_end)}</span>
+                  <BalanceText owedCents={r.total_closing_cents} short />
+                  <span className="muted recon-run-meta">
+                    {r.entity_count} building{r.entity_count === 1 ? "" : "s"}
+                  </span>
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+
+        <div className="recon-main">
+          {detail ? (
+            <RunReport
+              detail={detail}
+              busy={busy}
+              onRerun={() => run(false, [detail.window_start, detail.window_end])}
+              onDelete={() => setConfirmDelete(detail)}
+              onUpdated={(d) => {
+                setDetail(d);
+                loadRuns(); // the running totals in the runs list change too
+              }}
+              onError={setError}
+            />
+          ) : (
+            <div className="recon-empty muted">Pick a saved run, or run a new period.</div>
+          )}
+        </div>
       </div>
 
-      {coverageGaps && coverageGaps.length > 0 && (
-        <div className="recon-coverage-gate">
-          <p className="panel-help">
-            <strong>Some accounts don't have statements covering this window.</strong> Reconciling
-            now could miss charges or reimbursements. Import the missing statements, or run anyway.
-          </p>
-          <ul className="recon-gap-list">
-            {coverageGaps.map((g) => (
-              <li key={g.account_id}>
-                <strong>{g.account_display_name}</strong>: missing{" "}
-                {g.missing.map(([a, b], i) => (
-                  <span key={i}>
-                    {i > 0 ? "; " : ""}
-                    {a} → {b}
-                  </span>
-                ))}
-              </li>
-            ))}
-          </ul>
-          <div className="mapping-actions">
-            <button className="ghost" onClick={() => setCoverageGaps(null)} disabled={busy}>
-              Cancel
-            </button>
-            <button onClick={() => run(true)} disabled={busy}>
-              {busy ? "Running…" : "Run anyway"}
-            </button>
-          </div>
-        </div>
-      )}
-
-      {runs && runs.length > 0 && (
-        <table className="ctable recon-runs">
-          <thead>
-            <tr>
-              <th>Window</th>
-              <th className="num">Buildings</th>
-              <th className="num">Balance</th>
-              <th></th>
-            </tr>
-          </thead>
-          <tbody>
-            {runs.map((r) => (
-              <tr key={r.id} className={detail?.id === r.id ? "active" : ""}>
-                <td>
-                  {r.window_start} → {r.window_end}
-                </td>
-                <td className="num">{r.entity_count}</td>
-                <td className="num">{formatCents(r.total_closing_cents)}</td>
-                <td className="actions">
-                  <button className="ghost" onClick={() => view(r.id)}>
-                    View
-                  </button>
-                  <button className="ghost" onClick={() => remove(r.id)}>
-                    Delete
-                  </button>
-                </td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      )}
-
-      {detail && (
-        <RunReport
-          detail={detail}
-          onUpdated={(d) => {
-            setDetail(d);
-            loadRuns(); // the running totals in the runs list change too
-          }}
-          onError={setError}
+      {confirmDelete && (
+        <ConfirmDialog
+          title={`Delete the ${windowLabel(confirmDelete.window_start, confirmDelete.window_end)} run?`}
+          message="Its results and write-offs are removed, and later runs' opening balances are recomputed. Your transactions aren't touched; you can run the period again."
+          confirmLabel="Delete run"
+          danger
+          busy={busy}
+          onConfirm={() => remove(confirmDelete)}
+          onCancel={() => setConfirmDelete(null)}
         />
       )}
     </div>
@@ -921,110 +1121,263 @@ function ReconciliationRuns() {
 
 function RunReport({
   detail,
+  busy,
+  onRerun,
+  onDelete,
   onUpdated,
   onError,
 }: {
   detail: ReconRunDetail;
+  busy: boolean;
+  onRerun: () => void;
+  onDelete: () => void;
   onUpdated: (d: ReconRunDetail) => void;
   onError: (msg: string) => void;
 }) {
+  const [drill, setDrill] = useState<ReconEntityResult | null>(null);
+  const [writeOff, setWriteOff] = useState<ReconEntityResult | null>(null);
+  const sum = (k: keyof ReconEntityResult) =>
+    detail.entities.reduce((a, e) => a + (e[k] as number), 0);
+
+  // Keep an open side panel in sync after a write-off / undo reloads the run.
+  useEffect(() => {
+    if (drill) setDrill(detail.entities.find((e) => e.cost_center_id === drill.cost_center_id) ?? null);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [detail]);
+
   return (
     <div className="recon-report">
-      <h3>
-        {detail.window_start} → {detail.window_end}
-        <span className="muted"> · balance {formatCents(detail.total_closing_cents)}</span>
-      </h3>
+      <header className="recon-report-head">
+        <div>
+          <h3>{windowLabel(detail.window_start, detail.window_end)}</h3>
+          <span className="muted">
+            {detail.window_start} → {detail.window_end} · run{" "}
+            {new Date(detail.created_at).toLocaleDateString()}
+          </span>
+        </div>
+        <div className="recon-report-actions">
+          <button className="ghost" onClick={onRerun} disabled={busy} title="Recompute with the latest data">
+            ↻ Re-run
+          </button>
+          <button className="ghost danger" onClick={onDelete} disabled={busy}>
+            Delete
+          </button>
+        </div>
+      </header>
+
+      <div className="recon-tiles">
+        <div className="recon-tile">
+          <div className="recon-tile-label">Opening</div>
+          {/* Carried in from the previous run — a balance, so in words too. */}
+          <BalanceText owedCents={sum("opening_cents")} className="recon-tile-value" />
+        </div>
+        <Tile label="Charges" cents={sum("charges_cents")} />
+        <Tile label="Reimbursed" cents={sum("reimbursements_cents")} />
+        <Tile label="Written off" cents={sum("writeoff_cents")} />
+        <div className="recon-tile recon-tile-balance">
+          <div className="recon-tile-label">Balance</div>
+          <BalanceText owedCents={detail.total_closing_cents} className="recon-tile-value" />
+        </div>
+      </div>
+
       {detail.entities.length === 0 ? (
         <p className="muted">No building activity or carried balance in this window.</p>
       ) : (
-        <table className="ctable recon-report-table">
-          <thead>
-            <tr>
-              <th></th>
-              <th>Building</th>
-              <th className="num">Opening</th>
-              <th className="num">Charges</th>
-              <th className="num">Reimbursed</th>
-              <th className="num">Written off</th>
-              <th className="num">Balance</th>
-              <th>Status</th>
-              <th></th>
-            </tr>
-          </thead>
-          <tbody>
-            {detail.entities.map((e) => (
-              <EntityRow
-                key={e.cost_center_id}
-                runId={detail.id}
-                entity={e}
-                onUpdated={onUpdated}
-                onError={onError}
-              />
-            ))}
-          </tbody>
-        </table>
+        <div className="list-scroll">
+          <table className="ctable recon-report-table">
+            <thead>
+              <tr>
+                <th>Building</th>
+                <th className="num">Opening</th>
+                <th className="num">Charges</th>
+                <th className="num">Reimbursed</th>
+                <th className="num">Written off</th>
+                <th>Balance</th>
+                <th></th>
+              </tr>
+            </thead>
+            <tbody>
+              {detail.entities.map((e) => (
+                <tr key={e.cost_center_id} className="recon-entity" onClick={() => setDrill(e)}>
+                  <td className="recon-entity-name">{e.name}</td>
+                  <td className="num nowrap">
+                    {e.opening_cents ? <BalanceText owedCents={e.opening_cents} short /> : "—"}
+                  </td>
+                  <td className="num">{formatCents(e.charges_cents)}</td>
+                  <td className="num">{formatCents(e.reimbursements_cents)}</td>
+                  <td className="num">{e.writeoff_cents ? formatCents(e.writeoff_cents) : "—"}</td>
+                  <td className="nowrap">
+                    <BalanceText owedCents={e.closing_cents} />
+                  </td>
+                  <td className="recon-entity-actions" onClick={(ev) => ev.stopPropagation()}>
+                    <button className="ghost" onClick={() => setDrill(e)}>
+                      Details
+                    </button>
+                    {e.closing_cents > 0 && (
+                      <button className="ghost" disabled={busy} onClick={() => setWriteOff(e)}>
+                        Write off
+                      </button>
+                    )}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+
+      {drill && (
+        <EntityDrill
+          runId={detail.id}
+          entity={drill}
+          onClose={() => setDrill(null)}
+          onWriteOff={() => setWriteOff(drill)}
+          onUpdated={onUpdated}
+          onError={onError}
+        />
+      )}
+      {writeOff && (
+        <WriteOffDialog
+          runId={detail.id}
+          entity={writeOff}
+          onClose={() => setWriteOff(null)}
+          onUpdated={(d) => {
+            setWriteOff(null);
+            onUpdated(d);
+          }}
+        />
       )}
     </div>
   );
 }
 
-function EntityRow({
+function Tile({ label, cents }: { label: string; cents: number }) {
+  return (
+    <div className="recon-tile">
+      <div className="recon-tile-label">{label}</div>
+      <div className="recon-tile-value">{cents ? formatCents(cents) : "—"}</div>
+    </div>
+  );
+}
+
+// Forgive part (or all) of a building's balance so it stops rolling forward.
+function WriteOffDialog({
   runId,
   entity,
+  onClose,
   onUpdated,
-  onError,
 }: {
   runId: number;
-  entity: ReconRunDetail["entities"][number];
+  entity: ReconEntityResult;
+  onClose: () => void;
   onUpdated: (d: ReconRunDetail) => void;
-  onError: (msg: string) => void;
 }) {
-  const [open, setOpen] = useState(false);
-  const [txns, setTxns] = useState<ReconDrillTxn[] | null>(null);
+  const [amount, setAmount] = useState((entity.closing_cents / 100).toFixed(2));
+  const [reason, setReason] = useState("");
   const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const cents = Math.round(parseFloat(amount || "0") * 100);
+  const valid = Number.isFinite(cents) && cents > 0 && cents <= entity.closing_cents;
 
-  async function toggle() {
-    const next = !open;
-    setOpen(next);
-    if (next && txns === null) {
-      try {
-        setTxns(await api.reconEntityTransactions(runId, entity.cost_center_id));
-      } catch {
-        setTxns([]);
-      }
-    }
-  }
-
-  // Write off the whole current balance so it stops rolling forward. One prompt
-  // doubles as confirm + optional reason (cancel = null → abort).
-  async function writeOff() {
-    const reason = window.prompt(
-      `Write off the ${formatCents(entity.closing_cents)} balance for ${entity.name}? It will ` +
-        `no longer roll forward to future runs. Enter an optional reason, or leave blank:`,
-      "",
-    );
-    if (reason === null) return;
+  async function save() {
+    if (!valid) return;
     setBusy(true);
+    setError(null);
     try {
       onUpdated(
         await api.addReconWriteoff(runId, {
           cost_center_id: entity.cost_center_id,
-          amount_cents: entity.closing_cents,
-          reason: reason || null,
+          amount_cents: cents,
+          reason: reason.trim() || null,
         }),
       );
     } catch (e) {
-      onError(e instanceof Error ? e.message : String(e));
-    } finally {
+      setError(e instanceof Error ? e.message : String(e));
       setBusy(false);
     }
   }
 
-  async function undoWriteoff(id: number) {
-    if (!window.confirm("Undo this write-off? The balance rolls forward again.")) return;
+  return (
+    <Dialog
+      title={`Write off for ${entity.name}`}
+      onClose={onClose}
+      actions={
+        <>
+          <button className="ghost" onClick={onClose} disabled={busy}>
+            Cancel
+          </button>
+          <button className="btn-primary" onClick={save} disabled={busy || !valid}>
+            {busy ? "Saving…" : `Write off ${valid ? formatCents(cents) : ""}`}
+          </button>
+        </>
+      }
+    >
+      <p className="panel-help">
+        <BalanceText owedCents={entity.closing_cents} /> in this run. A write-off stops that much
+        from rolling forward to later runs; you can undo it from the building's details.
+      </p>
+      {error && <div className="panel-error">{error}</div>}
+      <label className="dialog-field">
+        <span>Amount ($)</span>
+        <input
+          className="field"
+          inputMode="decimal"
+          value={amount}
+          onChange={(e) => setAmount(e.target.value)}
+          autoFocus
+        />
+      </label>
+      {!valid && amount.trim() !== "" && (
+        <div className="panel-error">
+          Enter an amount between $0.01 and {formatCents(entity.closing_cents)}.
+        </div>
+      )}
+      <label className="dialog-field">
+        <span>Reason (optional)</span>
+        <input
+          className="field"
+          value={reason}
+          placeholder="e.g. agreed with the management company"
+          onChange={(e) => setReason(e.target.value)}
+        />
+      </label>
+    </Dialog>
+  );
+}
+
+// One building's transactions + write-offs for a run, in a side panel.
+function EntityDrill({
+  runId,
+  entity,
+  onClose,
+  onWriteOff,
+  onUpdated,
+  onError,
+}: {
+  runId: number;
+  entity: ReconEntityResult;
+  onClose: () => void;
+  onWriteOff: () => void;
+  onUpdated: (d: ReconRunDetail) => void;
+  onError: (msg: string) => void;
+}) {
+  const [txns, setTxns] = useState<ReconDrillTxn[] | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [undoing, setUndoing] = useState<ReconWriteoff | null>(null);
+
+  useEffect(() => {
+    setTxns(null);
+    api
+      .reconEntityTransactions(runId, entity.cost_center_id)
+      .then(setTxns)
+      .catch(() => setTxns([]));
+  }, [runId, entity.cost_center_id]);
+
+  async function undo(w: ReconWriteoff) {
     setBusy(true);
     try {
-      await api.deleteReconWriteoff(id);
+      await api.deleteReconWriteoff(w.id);
+      setUndoing(null);
       onUpdated(await api.getReconRun(runId));
     } catch (e) {
       onError(e instanceof Error ? e.message : String(e));
@@ -1034,84 +1387,85 @@ function EntityRow({
   }
 
   return (
-    <>
-      <tr className={`recon-entity status-${entity.status}`}>
-        <td>
-          <button className="ghost recon-expand" onClick={toggle} aria-label="Toggle details">
-            {open ? "▾" : "▸"}
-          </button>
-        </td>
-        <td>{entity.name}</td>
-        <td className="num">{entity.opening_cents ? formatCents(entity.opening_cents) : "—"}</td>
-        <td className="num">{formatCents(entity.charges_cents)}</td>
-        <td className="num">{formatCents(entity.reimbursements_cents)}</td>
-        <td className="num">
-          {entity.writeoff_cents ? formatCents(entity.writeoff_cents) : "—"}
-        </td>
-        <td className="num">{formatCents(entity.closing_cents)}</td>
-        <td>
-          <span className={`recon-badge recon-${entity.status}`}>{statusLabel(entity)}</span>
-        </td>
-        <td className="actions">
-          {entity.closing_cents > 0 && (
-            <button className="ghost" disabled={busy} onClick={writeOff}>
-              Write off
-            </button>
-          )}
-        </td>
-      </tr>
-      {open && (
-        <tr>
-          <td colSpan={9} className="recon-drill">
-            {entity.writeoffs.length > 0 && (
-              <div className="recon-writeoffs">
-                <strong>Written off in this run</strong>
-                <ul>
-                  {entity.writeoffs.map((w) => (
-                    <li key={w.id}>
-                      {formatCents(w.amount_cents)}
-                      {w.reason ? ` — ${w.reason}` : ""}{" "}
-                      <button className="ghost" disabled={busy} onClick={() => undoWriteoff(w.id)}>
-                        Undo
-                      </button>
-                    </li>
-                  ))}
-                </ul>
-              </div>
-            )}
-            {txns === null ? (
-              <span className="muted">Loading…</span>
-            ) : txns.length === 0 ? (
-              <span className="muted">No transactions in this window (balance carried forward).</span>
-            ) : (
-              <table className="ctable">
-                <thead>
-                  <tr>
-                    <th>Date</th>
-                    <th>Description</th>
-                    <th>Account</th>
-                    <th>Kind</th>
-                    <th className="num">Amount</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {txns.map((t) => (
-                    <tr key={t.id}>
-                      <td>{t.posted_date}</td>
-                      <td>{t.merchant ?? t.description_raw}</td>
-                      <td>{t.account_display_name}</td>
-                      <td>{t.kind}</td>
-                      <td className={`num ${t.amount_cents < 0 ? "neg" : "pos"}`}>
-                        {formatCents(t.amount_cents)}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            )}
-          </td>
-        </tr>
+    <SidePanel
+      title={entity.name}
+      subtitle={<BalanceText owedCents={entity.closing_cents} />}
+      onClose={onClose}
+    >
+      <div className="recon-drill-summary">
+        <span>
+          Opening: <BalanceText owedCents={entity.opening_cents} short />
+        </span>
+        <span>
+          Charges {formatCents(entity.charges_cents)} ({entity.charge_count})
+        </span>
+        <span>
+          Reimbursed {formatCents(entity.reimbursements_cents)} ({entity.reimbursement_count})
+        </span>
+      </div>
+      {entity.closing_cents > 0 && (
+        <button className="ghost" onClick={onWriteOff} disabled={busy}>
+          Write off…
+        </button>
       )}
-    </>
+
+      {entity.writeoffs.length > 0 && (
+        <div className="recon-writeoffs">
+          <strong>Written off in this run</strong>
+          <ul>
+            {entity.writeoffs.map((w) => (
+              <li key={w.id}>
+                {formatCents(w.amount_cents)}
+                {w.reason ? ` — ${w.reason}` : ""}{" "}
+                <button className="ghost" disabled={busy} onClick={() => setUndoing(w)}>
+                  Undo
+                </button>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+
+      <h4 className="recon-drill-title">Transactions in this window</h4>
+      {txns === null ? (
+        <p className="muted">Loading…</p>
+      ) : txns.length === 0 ? (
+        <p className="muted">None — the balance was carried forward.</p>
+      ) : (
+        <table className="ctable">
+          <thead>
+            <tr>
+              <th>Date</th>
+              <th>Description</th>
+              <th>Account</th>
+              <th className="num">Amount</th>
+            </tr>
+          </thead>
+          <tbody>
+            {txns.map((t) => (
+              <tr key={t.id}>
+                <td className="nowrap">{t.posted_date}</td>
+                <td>{t.merchant ?? t.description_raw}</td>
+                <td className="muted">{t.account_display_name}</td>
+                <td className={`num ${t.amount_cents < 0 ? "neg" : "pos"}`}>
+                  {formatCents(t.amount_cents)}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+
+      {undoing && (
+        <ConfirmDialog
+          title="Undo this write-off?"
+          message={`${formatCents(undoing.amount_cents)} goes back into ${entity.name}'s balance and rolls forward again.`}
+          confirmLabel="Undo write-off"
+          busy={busy}
+          onConfirm={() => undo(undoing)}
+          onCancel={() => setUndoing(null)}
+        />
+      )}
+    </SidePanel>
   );
 }

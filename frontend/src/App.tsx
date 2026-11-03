@@ -13,7 +13,7 @@ import { SetupWizard } from "./components/SetupWizard";
 import { CategoriesPanel } from "./components/CategoriesPanel";
 import { CostCentersPanel } from "./components/CostCentersPanel";
 import { AccountsPanel } from "./components/AccountsPanel";
-import { ImportPanel } from "./components/ImportPanel";
+import { ImportTab } from "./components/ImportTab";
 import { HistoricalPanel } from "./components/HistoricalPanel";
 import { RulesPanel } from "./components/RulesPanel";
 import { DashboardsPanel } from "./components/DashboardsPanel";
@@ -106,6 +106,8 @@ function NavButton({
 function MainShell() {
   const [view, setView] = useState<View>("workspace");
   const [locking, setLocking] = useState(false);
+  // Which kind of statement the Import tab opens on (Reconcile links to "bank").
+  const [importMode, setImportMode] = useState<"cards" | "bank">("cards");
 
   async function handleLock() {
     setLocking(true);
@@ -165,13 +167,20 @@ function MainShell() {
         <div style={{ display: view === "workspace" ? "contents" : "none" }}>
           <TransactionsGrid active={view === "workspace"} />
         </div>
-        {view === "import" && <ImportPanel />}
+        {view === "import" && <ImportTab key={importMode} initialMode={importMode} />}
         {view === "historical" && <HistoricalPanel />}
         {view === "accounts" && <AccountsPanel />}
         {view === "entities" && <CostCentersPanel />}
         {view === "categories" && <CategoriesPanel />}
         {view === "dashboards" && <DashboardsPanel active={view === "dashboards"} />}
-        {view === "reconcile" && <ReconcilePanel />}
+        {view === "reconcile" && (
+          <ReconcilePanel
+            onImportStatement={() => {
+              setImportMode("bank");
+              setView("import");
+            }}
+          />
+        )}
         {view === "settings" && <SettingsPanel active={view === "settings"} />}
         <div style={{ display: view === "rules" ? undefined : "none" }}>
           <RulesPanel active={view === "rules"} />

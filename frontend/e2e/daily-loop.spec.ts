@@ -49,6 +49,13 @@ function nav(name: string) {
   return page.getByRole("navigation", { name: "Primary" }).getByRole("button", { name, exact: true });
 }
 
+// The Import tab's two kinds of statement (UI overhaul 2026-10-08).
+async function openImport(kind: "cards" | "bank") {
+  await nav("Import").click();
+  const label = kind === "bank" ? /Reimbursement bank statement/ : /Credit-card statements/;
+  await page.getByRole("tab", { name: label }).click();
+}
+
 async function dropFile(name: string, csv: string) {
   await page
     .locator('input[type="file"]')
@@ -126,20 +133,23 @@ test("dashboard: the building's running tally sums its charges", async () => {
 
   await nav("Dashboards").click();
   await page.locator(".dash-list").getByText(BUILDING).click();
-  await expect(page.locator(".dash-tally")).toHaveText("-$427.44"); // 82.34 + 345.10 owed
+  await expect(page.locator(".dash-tally")).toHaveText("Owed to family $427.44"); // 82.34 + 345.10
 });
 
 test("reconcile: a named deposit is attributed and a run reports the balance", async () => {
   await api("POST", "/api/accounts/central", { display_name: "Family Reimbursement" });
 
-  await nav("Reconcile").click();
+  // The bank statement is imported on the Import tab (its own mode), not on Reconcile.
+  await openImport("bank");
   await dropFile("central.csv", CENTRAL_CSV);
   const form = page.locator(".mapping");
   await expect(form).toBeVisible();
   await form.getByRole("button", { name: "Import", exact: true }).click();
   await expect(page.locator(".result-toast")).toContainText("Imported 1 new row");
 
+  await nav("Reconcile").click();
   const runForm = page.locator(".recon-runform");
+  await runForm.getByRole("button", { name: "Custom" }).click();
   await runForm.getByLabel("From").fill("2026-09-01");
   await runForm.getByLabel("To").fill("2026-09-30");
   await runForm.getByRole("button", { name: "Run reconciliation" }).click();
@@ -151,7 +161,23 @@ test("reconcile: a named deposit is attributed and a run reports the balance", a
   // $427.44 charged − $100.00 reimbursed = $327.44 still owed by the building.
   const report = page.locator(".recon-report");
   await expect(report).toContainText(BUILDING);
-  await expect(report).toContainText("balance $327.44");
+  await expect(report).toContainText("Owed to family $327.44");
+
+  // Write off part of it in the in-app dialog, then undo from the building's details.
+  await report.locator("tr", { hasText: BUILDING }).getByRole("button", { name: "Write off" }).click();
+  const dialog = page.getByRole("dialog", { name: /Write off for/ });
+  await dialog.getByLabel("Amount ($)").fill("27.44");
+  await dialog.getByLabel("Reason (optional)").fill("e2e");
+  await dialog.getByRole("button", { name: "Write off $27.44" }).click();
+  await expect(report.locator("tr", { hasText: BUILDING })).toContainText("Owed to family $300.00");
+
+  await report.locator("tr", { hasText: BUILDING }).getByRole("button", { name: "Details" }).click();
+  const side = page.getByRole("dialog", { name: BUILDING });
+  await side.getByRole("button", { name: "Undo" }).click();
+  await page.getByRole("dialog", { name: "Undo this write-off?" }).getByRole("button", { name: "Undo write-off" }).click();
+  await expect(side).toContainText("Owed to family $327.44");
+  await page.keyboard.press("Escape");
+  await expect(report.locator("tr", { hasText: BUILDING })).toContainText("Owed to family $327.44");
 });
 
 test("a remembered layout can be undone and re-mapped", async () => {
@@ -180,9 +206,10 @@ test("reimbursement account: card payments + interest tagged out of totals, with
   type Summary = { name: string; headline_cents: number };
   const before = await api<Summary[]>("GET", "/api/dashboards");
 
-  await nav("Reconcile").click();
+  await openImport("bank");
   await dropFile("central-other.csv", OTHER_CSV); // remembered layout → imports straight away
   await expect(page.locator(".result-toast").first()).toContainText("Imported 3 new rows");
+  await nav("Reconcile").click();
 
   // Money out: tag one card payment as a Transfer with a rule → the other follows.
   const out = page.locator(".panel", { has: page.getByRole("heading", { name: "Money out to review" }) });

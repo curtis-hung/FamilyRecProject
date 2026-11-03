@@ -1,8 +1,9 @@
 // Per-entity dashboards (slice 1A.11, §5.4).
 //
-// Left: a list of cost centers (People + Buildings). Right: the selected entity's
-// dashboard — for a building, the running tally (negative = the mgmt company owes
-// the family) + a 90-day cumulative sparkline; for a person, spend-by-category
+// Left: a searchable list of cost centers (People + Buildings) that stays in view.
+// Right, side by side: the selected entity's dashboard — for a building, its balance
+// in words ("Owed to family" / "Overpaid", common/Balance.tsx) + a 90-day
+// cumulative sparkline; for a person, spend-by-category
 // over a window (30d / 90d / 1y / All) as a stacked bar; plus recent activity.
 // Charts are lightweight inline SVG/CSS — no charting dependency.
 
@@ -15,7 +16,7 @@ import {
   type EntitySummary,
   type SparkPoint,
 } from "../api";
-import { ReconciliationStartDate } from "./ReconciliationStartDate";
+import { BalanceText } from "./common/Balance";
 
 const PALETTE = [
   "#4f8cff", "#e0b341", "#4caf73", "#c77dff", "#ff6b6b",
@@ -109,6 +110,7 @@ export function DashboardsPanel({ active = true }: { active?: boolean }) {
   // so it persists as you click between entities.
   const [range, setRange] = useState<{ start: string; end: string } | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [search, setSearch] = useState("");
 
   useEffect(() => {
     if (!active) return;
@@ -144,8 +146,10 @@ export function DashboardsPanel({ active = true }: { active?: boolean }) {
     }
   }
 
-  const people = (summaries ?? []).filter((e) => e.kind === "personal");
-  const buildings = (summaries ?? []).filter((e) => e.kind === "business");
+  const q = search.trim().toLowerCase();
+  const shown = (summaries ?? []).filter((e) => !q || e.name.toLowerCase().includes(q));
+  const people = shown.filter((e) => e.kind === "personal");
+  const buildings = shown.filter((e) => e.kind === "business");
 
   if (summaries === null) {
     return (
@@ -157,14 +161,21 @@ export function DashboardsPanel({ active = true }: { active?: boolean }) {
 
   return (
     <div className="panel dash-panel">
-      <div className="dash-topbar">
-        <ReconciliationStartDate onSaved={reload} />
-      </div>
       <aside className="dash-list">
+        <input
+          type="search"
+          className="list-search dash-search"
+          placeholder="Search people & buildings…"
+          value={search}
+          onChange={(e) => setSearch(e.target.value)}
+        />
         {error && <div className="panel-error">{error}</div>}
         <DashGroup title="People" items={people} selectedId={selectedId} onSelect={setSelectedId} />
         <DashGroup title="Buildings" items={buildings} selectedId={selectedId} onSelect={setSelectedId} />
         {summaries.length === 0 && <p className="muted">No cost centers yet.</p>}
+        {summaries.length > 0 && shown.length === 0 && (
+          <p className="muted">No match for "{search}".</p>
+        )}
       </aside>
       <section className="dash-detail">
         {detail == null ? (
@@ -211,9 +222,12 @@ function DashGroup({
             )}
             {e.name}
           </span>
-          <span className={`dash-item-amt ${e.headline_cents < 0 ? "neg" : ""}`}>
-            {formatCents(e.headline_cents)}
-          </span>
+          {e.kind === "business" ? (
+            // Buildings: the balance in words (tally < 0 = owed to the family).
+            <BalanceText owedCents={-e.headline_cents} short className="dash-item-amt" />
+          ) : (
+            <span className="dash-item-amt">{formatCents(e.headline_cents)}</span>
+          )}
         </button>
       ))}
     </div>
@@ -289,17 +303,17 @@ function DashDetail({
           )}
           <div className="dash-tally-row">
             <div>
-              <div className="dash-tally-label">Running tally</div>
-              <div className={`dash-tally ${detail.tally_cents < 0 ? "neg" : detail.tally_cents > 0 ? "pos" : ""}`}>
-                {formatCents(detail.tally_cents)}
-              </div>
+              <div className="dash-tally-label">Balance</div>
+              {/* tally < 0 = the management company owes the family. */}
+              <BalanceText owedCents={-detail.tally_cents} className="dash-tally" />
               <div className="muted dash-tally-help">
                 {detail.tally_cents < 0
-                  ? "Owed to the family (outstanding charges)."
+                  ? "Charges not yet reimbursed."
                   : detail.tally_cents > 0
-                    ? "Overpaid — worth a look."
+                    ? "Reimbursed more than was charged — worth a look."
                     : "Fully reimbursed."}
-                {detail.reconciliation_start_date && ` Since ${detail.reconciliation_start_date}.`}
+                {detail.reconciliation_start_date &&
+                  ` Counting from ${detail.reconciliation_start_date} (change it under People & Buildings).`}
               </div>
             </div>
             <Sparkline points={detail.cumulative} negative={detail.tally_cents < 0} />
