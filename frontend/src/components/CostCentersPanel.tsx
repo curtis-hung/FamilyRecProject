@@ -9,6 +9,7 @@
 import { useEffect, useState } from "react";
 import { api, type CostCenter } from "../api";
 import { ReconciliationStartDate } from "./ReconciliationStartDate";
+import { Help } from "./common/Help";
 
 export function CostCentersPanel() {
   const [items, setItems] = useState<CostCenter[] | null>(null);
@@ -60,7 +61,7 @@ export function CostCentersPanel() {
 
   if (items === null) {
     return (
-      <div className="panel">
+      <div className="panel panel-narrow">
         <p className="muted">{error ?? "Loading…"}</p>
       </div>
     );
@@ -70,14 +71,12 @@ export function CostCentersPanel() {
   const buildings = items.filter((c) => c.kind === "business");
 
   return (
-    <div className="panel">
+    <div className="panel panel-narrow">
       <h2>People &amp; Buildings</h2>
-      <p className="panel-help">
-        The family members and buildings your transactions are attributed to (cost centers). Add new
-        ones here, click a name to rename it, or deactivate ones you no longer use — deactivating
-        keeps past transactions tagged to them and only hides them from the pickers (there's no
-        delete).
-      </p>
+      <Help summary="The people and buildings transactions belong to. Click a name to rename it.">
+        Deactivate ones you no longer use: their past transactions stay tagged, they just leave the
+        pickers (there's no delete).
+      </Help>
       {error && <div className="panel-error">{error}</div>}
       <section className="cc-section">
         <h3>Reconciliation start date</h3>

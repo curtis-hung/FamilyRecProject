@@ -6,6 +6,8 @@
 
 import { useEffect, useState } from "react";
 import { api, type AiSettings } from "../api";
+import { askConfirm } from "./common/confirm";
+import { Help } from "./common/Help";
 
 export function SettingsPanel({ active = true }: { active?: boolean }) {
   const [s, setS] = useState<AiSettings | null>(null);
@@ -36,8 +38,13 @@ export function SettingsPanel({ active = true }: { active?: boolean }) {
   }
 
   async function clearKey() {
-    if (!window.confirm("Remove the stored Anthropic API key? AI features turn off until you add one again."))
-      return;
+    const ok = await askConfirm({
+      title: "Remove the stored Anthropic API key?",
+      message: "AI features turn off until you add one again.",
+      confirmLabel: "Remove key",
+      danger: true,
+    });
+    if (!ok) return;
     setBusy(true);
     setError(null);
     try {
@@ -61,22 +68,21 @@ export function SettingsPanel({ active = true }: { active?: boolean }) {
 
   if (s === null) {
     return (
-      <div className="panel">
+      <div className="panel panel-narrow">
         <p className="muted">{error ?? "Loading…"}</p>
       </div>
     );
   }
 
   return (
-    <div className="panel">
+    <div className="panel panel-narrow">
       <h2>AI categorization</h2>
-      <p className="panel-help">
-        When the rules, learned merchants, location rules, and card default all come up empty for a
-        transaction, the app can ask Claude for a category and a personal/business decision. It
-        sends only the merchant, a scrubbed description, amount, date, and (if found) the
-        city/state — <strong>never</strong> account numbers or family-member names. Which family
-        member a charge belongs to is always decided here on your machine, never by the AI.
-      </p>
+      <Help summary="When no rule can tag a transaction, the app can ask Claude for a category.">
+        It decides a category and personal vs business. It sends only the merchant, a scrubbed
+        description, amount, date, and (if found) the city/state — <strong>never</strong> account
+        numbers or family-member names. Which family member a charge belongs to is always decided
+        here on your machine, never by the AI.
+      </Help>
 
       {notice && <div className="rules-notice" onClick={() => setNotice(null)}>{notice}</div>}
       {error && <div className="panel-error">{error}</div>}

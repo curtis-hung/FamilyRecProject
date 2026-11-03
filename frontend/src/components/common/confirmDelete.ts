@@ -4,6 +4,9 @@
 // When `count > 0`, the item still has dependent children (transactions), so we
 // confirm a cascade delete with explicit language about what gets removed and
 // return `cascade: true`. Otherwise a plain confirm, `cascade: false`.
+// Asked through the in-app dialog (common/confirm.tsx), hence async.
+
+import { askConfirm } from "./confirm";
 
 export interface ConfirmDeleteOptions {
   /** The item's display name, e.g. a category or card name. */
@@ -21,18 +24,26 @@ export interface ConfirmDeleteResult {
   cascade: boolean;
 }
 
-export function confirmCascadeDelete(opts: ConfirmDeleteOptions): ConfirmDeleteResult {
+export async function confirmCascadeDelete(opts: ConfirmDeleteOptions): Promise<ConfirmDeleteResult> {
   const { name, count, childNoun, altNote } = opts;
   if (count > 0) {
     const noun = count === 1 ? childNoun : `${childNoun}s`;
-    const yes = window.confirm(
-      `Delete "${name}" AND its ${count} ${noun}?\n\n` +
-        `Choosing OK deletes it and every ${childNoun} tied to it. ` +
-        `(Deleted transactions can be re-imported from their original CSV; the dedupe slot is freed.)` +
-        (altNote ? `\n\n${altNote}` : ""),
-    );
+    const yes = await askConfirm({
+      title: `Delete "${name}" and its ${count} ${noun}?`,
+      message:
+        `This deletes it and every ${childNoun} tied to it. Deleted transactions can be ` +
+        `re-imported from their original file.` +
+        (altNote ? ` ${altNote}` : ""),
+      confirmLabel: `Delete ${count} ${noun}`,
+      danger: true,
+    });
     return { proceed: yes, cascade: true };
   }
-  const yes = window.confirm(`Delete "${name}"? This can't be undone.`);
+  const yes = await askConfirm({
+    title: `Delete "${name}"?`,
+    message: "This can't be undone.",
+    confirmLabel: "Delete",
+    danger: true,
+  });
   return { proceed: yes, cascade: false };
 }

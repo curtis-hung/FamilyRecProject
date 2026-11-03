@@ -5,6 +5,7 @@
 
 import { useEffect, useState } from "react";
 import { api, type ImportHistoryItem } from "../api";
+import { askConfirm } from "./common/confirm";
 
 // `onChanged` lets a parent refresh dependent views (e.g. the Reconcile tab's
 // attribution queue) after an upload is deleted.
@@ -43,14 +44,16 @@ export function ImportHistory({
   }, [refreshKey]);
 
   async function remove(item: ImportHistoryItem) {
-    if (
-      !window.confirm(
-        `Delete "${item.filename}"? Its ${item.imported_count} imported row` +
-          `${item.imported_count === 1 ? "" : "s"} (and any manual edits on them) will be removed. ` +
-          `You can re-import the file afterward.`,
-      )
-    )
-      return;
+    const ok = await askConfirm({
+      title: `Delete the import "${item.filename}"?`,
+      message:
+        `Its ${item.imported_count} imported row${item.imported_count === 1 ? "" : "s"} (and any ` +
+        `manual edits on them) are removed. You can re-import the file afterward; if another ` +
+        `statement overlapped this one, re-import that one too to restore shared rows.`,
+      confirmLabel: "Delete import",
+      danger: true,
+    });
+    if (!ok) return;
     setBusyId(item.id);
     setError(null);
     try {

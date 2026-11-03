@@ -10,6 +10,7 @@
 import { useEffect, useState } from "react";
 import { SortableList, SortableRow, DragHandle, type DragProps } from "./common/SortableList";
 import { confirmCascadeDelete } from "./common/confirmDelete";
+import { Help } from "./common/Help";
 import { api, type Category } from "../api";
 import { SortHeader, cycleSort, type SortState } from "./common/TableSort";
 
@@ -36,6 +37,8 @@ export function CategoriesPanel() {
   const [reassigningId, setReassigningId] = useState<number | null>(null);
   const [sort, setSort] = useState<SortState<SortKey>>(null); // null = manual (drag) order
   const [search, setSearch] = useState("");
+  // Success messages (green) — kept apart from errors, which render red.
+  const [notice, setNotice] = useState<string | null>(null);
 
   // First click sorts (name/status A→Z, tagged most-first), a second reverses, a
   // third returns to the manual drag order.
@@ -105,7 +108,7 @@ export function CategoriesPanel() {
 
   async function remove(row: Category) {
     setError(null);
-    const { proceed, cascade } = confirmCascadeDelete({
+    const { proceed, cascade } = await confirmCascadeDelete({
       name: row.name,
       count: row.transaction_count,
       childNoun: "transaction",
@@ -131,7 +134,7 @@ export function CategoriesPanel() {
       setReassigningId(null);
       await reload();
       const target = (rows ?? []).find((r) => r.id === toId);
-      setError(
+      setNotice(
         `Moved ${res.moved} transaction(s) from "${fromRow.name}" to "${target?.name ?? "selected category"}".`,
       );
     } catch (e) {
@@ -197,16 +200,16 @@ export function CategoriesPanel() {
   return (
     <div className="panel">
       <h2>Categories</h2>
-      <p className="panel-help">
+      <Help summary="Click a name to rename, drag to reorder, untick In totals for transfers.">
         <strong>Drag</strong> a row to set the manual order (used in category pickers). Or{" "}
         <strong>search</strong> / click a <strong>column header</strong> to sort — searching or
-        sorting pauses drag; hit <strong>Manual order</strong> to re-enable it. Click a name to
-        rename. <strong>Reassign all</strong> moves every transaction tagged with a category to
-        another — useful for emptying the sentinel "Uncategorized", or consolidating before a delete.
-        Untick <strong>In totals</strong> for money that only moves between the family's own
-        accounts (card payments, transfers, interest): those rows keep their tags but never count in
-        anyone's spending, a building's balance, or a reconciliation.
-      </p>
+        sorting pauses drag; hit <strong>Manual order</strong> to re-enable it.{" "}
+        <strong>Reassign all</strong> moves every transaction tagged with a category to another —
+        useful for emptying the sentinel "Uncategorized", or consolidating before a delete. Untick{" "}
+        <strong>In totals</strong> for money that only moves between the family's own accounts (card
+        payments, transfers, interest): those rows keep their tags but never count in anyone's
+        spending, a building's balance, or a reconciliation.
+      </Help>
 
       <form className="add-form" onSubmit={addCategory}>
         <input
@@ -220,6 +223,11 @@ export function CategoriesPanel() {
       </form>
 
       {error && <div className="panel-error">{error}</div>}
+      {notice && (
+        <div className="notice-ok" onClick={() => setNotice(null)}>
+          ✓ {notice}
+        </div>
+      )}
 
       <div className="list-toolbar">
         <input

@@ -188,8 +188,9 @@ test("a remembered layout can be undone and re-mapped", async () => {
   await expect(page.locator(".result-toast")).toContainText("Imported 0 new rows; 5 skipped");
 
   // "Undo & re-map" reopens the form with the remembered mapping, amount style included.
-  page.once("dialog", (d) => d.accept());
   await page.getByRole("button", { name: "Undo & re-map" }).click();
+  // Confirmed in the in-app dialog (no browser popups any more).
+  await page.getByRole("dialog", { name: "Undo & re-map?" }).getByRole("button", { name: "Undo & re-map" }).click();
   const form = page.locator(".mapping");
   await expect(form).toContainText("Fix the mapping for this layout");
   await expect(form.getByLabel(/Amount style/)).toHaveValue("positive_out");

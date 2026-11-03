@@ -10,23 +10,19 @@
 import { useEffect, useState } from "react";
 import { SortableList, SortableRow, DragHandle, type DragProps } from "./common/SortableList";
 import { confirmCascadeDelete } from "./common/confirmDelete";
-import { CoverageTimeline } from "./CoverageTimeline";
+import { Help } from "./common/Help";
 import { RemapPanel } from "./RemapPanel";
 import {
   api,
   type Account,
   type Bank,
   type CostCenter,
-  type CoverageResponse,
-  type ImportHistoryItem,
 } from "../api";
 
 export function AccountsPanel() {
   const [accounts, setAccounts] = useState<Account[] | null>(null);
   const [banks, setBanks] = useState<Bank[]>([]);
   const [costCenters, setCostCenters] = useState<CostCenter[]>([]);
-  const [imports, setImports] = useState<ImportHistoryItem[]>([]);
-  const [coverage, setCoverage] = useState<CoverageResponse | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [savingId, setSavingId] = useState<number | null>(null);
   // The card whose mapping is being fixed (RemapPanel), if any.
@@ -39,33 +35,12 @@ export function AccountsPanel() {
   const [defaultCc, setDefaultCc] = useState("");
 
   async function reload() {
-    const [accts, ccs, imps, cov] = await Promise.all([
+    const [accts, ccs] = await Promise.all([
       api.listAccounts(),
       api.listCostCenters({ only_active: true }),
-      api.listImports(),
-      api.coverage(),
     ]);
     setAccounts(accts);
     setCostCenters(ccs);
-    setImports(imps);
-    setCoverage(cov);
-  }
-
-  async function removeImport(item: ImportHistoryItem) {
-    const ok = window.confirm(
-      `Delete import "${item.filename}"?\n\n` +
-        `This removes its ${item.imported_count} transaction(s) and any manual edits ` +
-        `on them. You can re-import the file later. If another statement overlapped this ` +
-        `one, re-import that file afterward to restore shared rows.`,
-    );
-    if (!ok) return;
-    setError(null);
-    try {
-      await api.deleteImport(item.id);
-      await reload();
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
-    }
   }
 
   useEffect(() => {
@@ -118,7 +93,7 @@ export function AccountsPanel() {
 
   async function remove(a: Account) {
     setError(null);
-    const { proceed, cascade } = confirmCascadeDelete({
+    const { proceed, cascade } = await confirmCascadeDelete({
       name: a.display_name,
       count: a.transaction_count,
       childNoun: "transaction",
@@ -164,13 +139,12 @@ export function AccountsPanel() {
   return (
     <div className="panel accounts-panel">
       <h2>Accounts</h2>
-      <p className="panel-help">
-        Add each credit card you'll upload statements for. The <strong>bank</strong> selects
-        how we parse that card's CSV. <strong>Last 4</strong> helps spot the same card across
-        files. The optional <strong>default cost center</strong> is a gentle hint for whose
-        spend this card usually is — never a hard rule. Drag a row to reorder; click a name or
-        the last 4 to edit.
-      </p>
+      <Help summary="Each credit card you upload statements for. Click a name or the last 4 to edit.">
+        The <strong>bank</strong> selects how we parse that card's file. <strong>Last 4</strong> helps
+        spot the same card across files. The optional <strong>default cost center</strong> is a gentle
+        hint for whose spend this card usually is — never a hard rule. Drag a row to reorder.{" "}
+        <strong>Fix mapping</strong> corrects a column or amount style after import.
+      </Help>
 
       {banks.length === 0 && (
         <div className="panel-error">
@@ -264,67 +238,9 @@ export function AccountsPanel() {
 
       <CentralAccountSection />
 
-      {accounts.length > 0 && (
-        <div className="accounts-coverage">
-          <h3>Coverage &amp; imports</h3>
-          <p className="panel-help">
-            What date range each card has statements for. Solid bars are covered; red breaks are
-            gaps with no statement. Expand a card to see its imports and delete one (which removes
-            its transactions).
-          </p>
-          {coverage && <CoverageTimeline coverage={coverage} />}
-
-          {ordered.map((a) => {
-            const its = imports.filter((i) => i.account_id === a.id);
-            const cov = coverage?.accounts.find((c) => c.account_id === a.id);
-            const gapCount = cov?.gaps.length ?? 0;
-            return (
-              <details className="card-imports" key={a.id}>
-                <summary>
-                  {a.display_name}
-                  {a.last4 ? ` ••${a.last4}` : ""} — {its.length} import
-                  {its.length === 1 ? "" : "s"}
-                  {gapCount > 0 && <span className="gap-badge"> {gapCount} gap{gapCount === 1 ? "" : "s"}</span>}
-                </summary>
-                {its.length === 0 ? (
-                  <p className="muted">No imports for this card yet.</p>
-                ) : (
-                  <table className="ctable">
-                    <thead>
-                      <tr>
-                        <th>File</th>
-                        <th>Coverage</th>
-                        <th>Rows</th>
-                        <th>Uploaded</th>
-                        <th></th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {its.map((i) => (
-                        <tr key={i.id}>
-                          <td>{i.filename}</td>
-                          <td className="muted">
-                            {i.coverage_start && i.coverage_end
-                              ? `${i.coverage_start} → ${i.coverage_end}`
-                              : "—"}
-                          </td>
-                          <td>{i.imported_count}</td>
-                          <td className="muted">{new Date(i.uploaded_at).toLocaleDateString()}</td>
-                          <td className="actions">
-                            <button className="ghost danger" onClick={() => removeImport(i)}>
-                              Delete
-                            </button>
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                )}
-              </details>
-            );
-          })}
-        </div>
-      )}
+      <p className="muted accounts-imports-note">
+        Statements, import history and the coverage timeline are on the <strong>Import</strong> tab.
+      </p>
     </div>
   );
 }
@@ -374,8 +290,9 @@ function CentralAccountSection() {
     <div className="account-central">
       <h3>Reimbursement account</h3>
       <p className="panel-help">
-        The one bank account the building management company deposits reimbursements into. The{" "}
-        <strong>Reconcile</strong> tab imports its statement and matches each deposit to a building.
+        The one bank account the building management company deposits reimbursements into. Import
+        its statement on the <strong>Import</strong> tab (🏦); the <strong>Reconcile</strong> tab
+        matches each deposit to a building.
       </p>
       {error && <div className="panel-error">{error}</div>}
       {central === undefined ? (

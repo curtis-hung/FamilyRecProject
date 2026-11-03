@@ -24,6 +24,7 @@ import {
 import { CentralTagEditor } from "./CentralTagEditor";
 import { BalanceText } from "./common/Balance";
 import { ConfirmDialog, Dialog, SidePanel } from "./common/Dialog";
+import { askConfirm } from "./common/confirm";
 import { SortHeader, cycleSort, type SortState } from "./common/TableSort";
 
 export function ReconcilePanel({ onImportStatement }: { onImportStatement?: () => void } = {}) {
@@ -601,13 +602,12 @@ function DepositSplits({ reloadKey, onChanged }: { reloadKey: number; onChanged:
   useEffect(load, [reloadKey]);
 
   async function undo(id: number) {
-    if (
-      !window.confirm(
-        "Undo this split? The per-building portions are removed and the original deposit returns to " +
-          "the attribution queue.",
-      )
-    )
-      return;
+    const ok = await askConfirm({
+      title: "Undo this split?",
+      message: "The per-building portions are removed and the original deposit returns to the attribution queue.",
+      confirmLabel: "Undo split",
+    });
+    if (!ok) return;
     setError(null);
     try {
       await api.deleteDepositSplit(id);
@@ -711,12 +711,13 @@ function DepositAttributionRules({ reloadKey }: { reloadKey: number }) {
   }
 
   async function forget(id: number) {
-    if (
-      !window.confirm(
-        "Forget this deposit rule? Deposits it attributed go back to Needs-Review for you to reassign.",
-      )
-    )
-      return;
+    const ok = await askConfirm({
+      title: "Forget this deposit rule?",
+      message: "Deposits it attributed go back to Needs-Review for you to reassign.",
+      confirmLabel: "Forget rule",
+      danger: true,
+    });
+    if (!ok) return;
     setError(null);
     try {
       await api.deleteDepositMap(id);
