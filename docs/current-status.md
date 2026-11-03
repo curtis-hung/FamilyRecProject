@@ -2,7 +2,7 @@
 
 **One page, updated at the end of every session** (house rules). What was built and when: `docs/changelog.md`. Why: `docs/decisions.md` (start with its index).
 
-_Last updated: 2026-10-07._
+_Last updated: 2026-11-03._
 
 ## Phase
 
@@ -24,13 +24,9 @@ Nothing is marked approved unless the trainer said so. Record the date when they
 
 ## In progress
 
-- Session 2026-10-08: **UI overhaul** (trainer-approved batches 1, 3, 4). Part 1 (PR): Dashboards side by side + search, balances in words, Import tab with 💳/🏦 switch (bank import left Reconcile), searchable/scrolling review queues, reconciliation runs redesigned (presets, tiles, side panel, write-off dialog). Part 2 (PR): app-wide streamlining — in-app confirms everywhere, consistent controls/widths, imports listed once (Import tab), one Workspace view control, small fixes.
-- Session 2026-10-07: **Reimbursement account's other activity** (transfers, card payments, interest): "In totals" category switch (migration 0019), account-scoped rules first, "Not a reimbursement…" + **Money out to review** on the Reconcile tab. Needs the trainer's click-through (V9). Also: split editor opens under its deposit. PR #2.
-- Session 2026-10-07: **bug fix**, real database transactions (a failed request used to leave partial writes behind) + sessions take turns on the one connection. See the changelog and decisions of that date.
-- Session 2026-10-06 (later): **Fix mapping after import** built (Accounts tab; migration 0018), verified on real data (V8 closed 2026-10-07). PR #1. See the changelog and decision of that date.
-- Session 2026-10-06: Windows dev environment stood up; `dev.ps1` (Windows twin of the Makefile); e2e launcher made cross-platform. See the changelog.
-- Session 2026-10-05: project-management restructure, the **amount-style** sign fix, browser end-to-end tests (`make e2e`), and the Phase 3 plan audit. See the changelog and decisions of that date.
+Nothing in flight — everything is merged to `main` (2026-11-03).
 
+**Recently shipped** (details in the changelog): UI overhaul (PRs #3, #5: Dashboards side by side, balances in words, Import tab 💳/🏦, searchable review queues, reconciliation runs redesign, in-app confirm dialogs everywhere) · reimbursement account's other activity: "In totals" categories, account-scoped rules, Money out to review (PR #2) · real DB transactions · Fix mapping after import (PR #1) · Windows dev environment + `dev.ps1`.
 ## Verification owed (the ledger)
 
 Click-throughs the trainer still owes. **Gate (house rules): no new feature slice while more than 5 are open.** Tick off any you've already done in real use; the `e2e` column shows what the automated browser tests already cover.
