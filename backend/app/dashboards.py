@@ -5,8 +5,9 @@ Pure-ish: every function takes a Session and an injectable `today` (for tests).
 Two metrics, by cost-center kind:
 - **Business** — the running tally: the signed sum of everything tagged to the
   building **since `reconciliation_start_date`** (house-rules invariant: negative
-  = the management company owes the family; positive = overpaid). Plus a weekly
-  cumulative series over the last 90 days for a sparkline. Transactions before the
+  = the management company owes the family; positive = overpaid). Plus the balance
+  over time: one point per day it changed, since the reconciliation start, ending
+  today (the dashboard chart slices it to the selected window). Transactions before the
   reconciliation start are excluded from the tally (§8.2) — they're "already lived
   with".
 - **Personal** — spend by category over rolling windows (30 / 90 / 365 days, and
@@ -18,7 +19,8 @@ interest — migration 0019) count toward neither metric; they still appear in t
 recent list.
 
 Both kinds also get a "recent transactions" list — all-time, newest first,
-capped at 200; the dashboard's window selector filters it client-side.
+capped at 2,000 (searched and filtered client-side, so it must reach back far);
+the dashboard's window selector filters it client-side.
 """
 
 from __future__ import annotations
@@ -36,7 +38,7 @@ from app.settings_api import RECONCILIATION_START_DATE_KEY
 _SEVERITY = {"green": 0, "yellow": 1, "red": 2}
 # (days, label). days=0 means all-time.
 _WINDOWS: tuple[tuple[int, str], ...] = ((30, "30d"), (90, "90d"), (365, "1y"), (0, "All"))
-_SPARK_WEEKS = 12  # 13 points incl. today
+_RECENT_CAP = 2000
 
 
 @dataclass
@@ -92,7 +94,7 @@ class EntityDetail:
     tally_cents: int  # business: since recon start; personal: total spend all-time (out)
     tally_threshold_cents: Optional[int] = None  # business only; §10 2.9
     tally_flagged: bool = False  # business tally out of expected range
-    cumulative: list[SparkPoint] = field(default_factory=list)  # business sparkline
+    cumulative: list[SparkPoint] = field(default_factory=list)  # business balance over time
     windows: list[WindowSpend] = field(default_factory=list)  # personal by-category
     recent: list[RecentTxn] = field(default_factory=list)
     # Set only when the caller asked for a specific date range: spend-by-category
@@ -228,22 +230,22 @@ def entity_detail(
 
     cumulative: list[SparkPoint] = []
     if cc.kind == "business":
-        # Cumulative signed total at each weekly breakpoint (oldest → newest).
-        # One walk with a moving pointer over the recon-filtered, date-sorted
-        # points, instead of re-summing every transaction at all 13 breakpoints.
-        pts = sorted(
-            (t.posted_date, t.amount_cents)
-            for t in counted
-            if recon is None or t.posted_date >= recon
-        )
+        # The running balance after each day it changed (oldest → newest), plus a
+        # zero point the day before the first one and a closing point today, so
+        # the chart can show any window — not just the last 12 weeks, which drew a
+        # flat line for statements older than that.
+        by_day: dict[date, int] = {}
+        for t in counted:
+            if recon is None or t.posted_date >= recon:
+                by_day[t.posted_date] = by_day.get(t.posted_date, 0) + t.amount_cents
         running = 0
-        i = 0
-        for w in range(_SPARK_WEEKS, -1, -1):
-            d = today - timedelta(days=7 * w)
-            while i < len(pts) and pts[i][0] <= d:
-                running += pts[i][1]
-                i += 1
+        for d in sorted(by_day):
+            if not cumulative:
+                cumulative.append(SparkPoint(d - timedelta(days=1), 0))
+            running += by_day[d]
             cumulative.append(SparkPoint(d, running))
+        if cumulative and cumulative[-1].date < today:
+            cumulative.append(SparkPoint(today, running))
 
     windows: list[WindowSpend] = []
     if cc.kind == "personal":
@@ -285,7 +287,7 @@ def entity_detail(
     # Most-recent activity (capped). Without a range this is all-time and the
     # preset window (30d / 90d / 1y / All) filters it client-side; with a range
     # it's already scoped above.
-    recent = sorted(recent_src, key=lambda t: (t.posted_date, t.id), reverse=True)[:200]
+    recent = sorted(recent_src, key=lambda t: (t.posted_date, t.id), reverse=True)[:_RECENT_CAP]
     recent_out = [
         RecentTxn(
             id=t.id,

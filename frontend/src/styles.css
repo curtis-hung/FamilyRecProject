@@ -3274,3 +3274,72 @@ body.row-resizing * {
   font-size: 13px;
   margin: 0;
 }
+
+/* Dashboards: balance over time (BalanceChart) + filterable activity (2026-11-03). */
+.dash-chart {
+  margin-top: 14px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border);
+}
+.balance-chart {
+  margin-top: 6px;
+}
+.balance-chart svg {
+  display: block;
+  /* Never wider than the card (e.g. a scrollbar appearing after it was measured);
+     the mouse maths uses the SVG's own transform, so it stays exact when scaled. */
+  max-width: 100%;
+  height: auto;
+}
+.bc-grid {
+  stroke: var(--border);
+  stroke-width: 1;
+}
+.bc-zero {
+  stroke: var(--muted);
+  stroke-width: 1;
+  stroke-dasharray: 4 4;
+}
+.bc-line {
+  stroke: var(--flag-yellow);
+  stroke-width: 2;
+}
+.bc-area {
+  fill: rgba(224, 179, 65, 0.1);
+}
+.bc-label {
+  fill: var(--muted);
+  font-size: 11px;
+}
+.bc-cursor {
+  stroke: var(--accent-strong);
+  stroke-width: 1;
+}
+.bc-dot {
+  fill: var(--accent);
+}
+.bc-readout {
+  font-size: 12px;
+  margin-top: 2px;
+}
+.dash-activity-toolbar {
+  flex-wrap: wrap;
+  margin: 8px 0;
+}
+.dash-activity-toolbar .neg {
+  color: var(--neg);
+}
+.dash-activity-toolbar .pos {
+  color: var(--pos);
+}
+.balance-chart svg.bc-clickable {
+  cursor: pointer;
+}
+.bc-dot-jump {
+  fill: var(--flag-yellow);
+  stroke: var(--bg);
+  stroke-width: 2;
+}
+.ctable tr.focus-row td {
+  background: var(--accent-soft);
+}

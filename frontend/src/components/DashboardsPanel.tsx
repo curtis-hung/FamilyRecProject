@@ -2,21 +2,24 @@
 //
 // Left: a searchable list of cost centers (People + Buildings) that stays in view.
 // Right, side by side: the selected entity's dashboard — for a building, its balance
-// in words ("Owed to family" / "Overpaid", common/Balance.tsx) + a 90-day
-// cumulative sparkline; for a person, spend-by-category
-// over a window (30d / 90d / 1y / All) as a stacked bar; plus recent activity.
+// in words ("Owed to family" / "Overpaid", common/Balance.tsx) + its balance over
+// the selected window (BalanceChart); for a person, spend-by-category
+// over a window (30d / 90d / 1y / All) as a stacked bar; plus the window's activity,
+// searchable and filterable (charges / money in / category).
 // Charts are lightweight inline SVG/CSS — no charting dependency.
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   api,
   formatCents,
   type CategorySpend,
   type EntityDetail,
   type EntitySummary,
-  type SparkPoint,
+  type DashboardRecentTxn,
 } from "../api";
+import { BalanceChart } from "./BalanceChart";
 import { BalanceText } from "./common/Balance";
+import { SortHeader, cycleSort, type SortState } from "./common/TableSort";
 
 const PALETTE = [
   "#4f8cff", "#e0b341", "#4caf73", "#c77dff", "#ff6b6b",
@@ -264,6 +267,15 @@ function DashDetail({
     ? `${range.start} → ${range.end}`
     : (WINDOW_OPTIONS.find((w) => w.days === windowDays)?.label ?? "");
 
+  // A day picked on the balance chart: the Activity table narrows to it.
+  const [focusDate, setFocusDate] = useState<string | null>(null);
+  const activityRef = useRef<HTMLDivElement>(null);
+  useEffect(() => setFocusDate(null), [detail.cost_center_id, windowDays, range]);
+  function pickDate(date: string) {
+    setFocusDate(date);
+    activityRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+  }
+
   const recentFiltered = useMemo(() => {
     if (range) return detail.recent; // backend scoped it to the range already
     const cutoff = windowCutoffIso(windowDays);
@@ -316,7 +328,15 @@ function DashDetail({
                   ` Counting from ${detail.reconciliation_start_date} (change it under People & Buildings).`}
               </div>
             </div>
-            <Sparkline points={detail.cumulative} negative={detail.tally_cents < 0} />
+          </div>
+          <div className="dash-chart">
+            <div className="dash-tally-label">Balance over time · {winLabel}</div>
+            <BalanceChart
+              points={detail.cumulative}
+              start={range ? range.start : windowCutoffIso(windowDays)}
+              end={range ? range.end : isoToday()}
+              onPickDate={pickDate}
+            />
           </div>
           <ThresholdEditor detail={detail} onChanged={onChanged} />
         </div>
@@ -328,24 +348,134 @@ function DashDetail({
         </div>
       )}
 
-      <div className="dash-card">
-        <div className="dash-tally-label">Recent activity · {winLabel}</div>
+      <div className="dash-card" ref={activityRef}>
+        <div className="dash-tally-label">Activity · {winLabel}</div>
         {recentFiltered.length === 0 ? (
           <p className="muted">Nothing in this window.</p>
         ) : (
+          <ActivityTable
+            rows={recentFiltered}
+            focusDate={focusDate}
+            onClearFocus={() => setFocusDate(null)}
+          />
+        )}
+      </div>
+    </>
+  );
+}
+
+// The window's transactions, searchable and filterable (2026-11-03): by text
+// (merchant, category, date, amount), by direction (charges = money out; money in
+// = reimbursements, refunds, credits) and by category; sortable; own scroll box.
+type ActKey = "date" | "merchant" | "category" | "amount";
+type Dir = "all" | "out" | "in";
+
+function ActivityTable({
+  rows,
+  focusDate,
+  onClearFocus,
+}: {
+  rows: DashboardRecentTxn[];
+  /** A day picked on the balance chart: only that day's rows, highlighted. */
+  focusDate: string | null;
+  onClearFocus: () => void;
+}) {
+  const [search, setSearch] = useState("");
+  const [dir, setDir] = useState<Dir>("all");
+  const [category, setCategory] = useState("");
+  const [sort, setSort] = useState<SortState<ActKey>>(null);
+
+  const categories = useMemo(
+    () => [...new Set(rows.map((r) => r.category_name))].sort((a, b) => a.localeCompare(b)),
+    [rows],
+  );
+  const shown = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    const out = rows.filter(
+      (r) =>
+        (!focusDate || r.posted_date === focusDate) &&
+        (dir === "all" || (dir === "out" ? r.amount_cents < 0 : r.amount_cents > 0)) &&
+        (!category || r.category_name === category) &&
+        (!q ||
+          `${r.posted_date} ${r.merchant ?? ""} ${r.category_name} ${formatCents(r.amount_cents)}`
+            .toLowerCase()
+            .includes(q)),
+    );
+    if (sort) {
+      const s = sort.dir === "asc" ? 1 : -1;
+      out.sort((a, b) => {
+        if (sort.key === "amount") return s * (a.amount_cents - b.amount_cents);
+        if (sort.key === "merchant") return s * (a.merchant ?? "").localeCompare(b.merchant ?? "");
+        if (sort.key === "category") return s * a.category_name.localeCompare(b.category_name);
+        return s * a.posted_date.localeCompare(b.posted_date);
+      });
+    }
+    return out;
+  }, [rows, search, dir, category, sort, focusDate]);
+  const onSort = (k: ActKey) =>
+    setSort((cur) => cycleSort(cur, k, k === "date" || k === "amount" ? "desc" : "asc"));
+  const total = shown.reduce((a, r) => a + r.amount_cents, 0);
+
+  return (
+    <>
+      <div className="list-toolbar dash-activity-toolbar">
+        <input
+          type="search"
+          className="list-search"
+          placeholder="Search merchant, category, amount…"
+          value={search}
+          onChange={(e) => setSearch(e.target.value)}
+        />
+        <div className="seg" role="group" aria-label="Direction">
+          {([
+            ["all", "All"],
+            ["out", "Charges"],
+            ["in", "Money in"],
+          ] as const).map(([k, label]) => (
+            <button
+              key={k}
+              className={`seg-btn${dir === k ? " active" : ""}`}
+              onClick={() => setDir(k)}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+        <select value={category} onChange={(e) => setCategory(e.target.value)} aria-label="Category">
+          <option value="">All categories</option>
+          {categories.map((c) => (
+            <option key={c} value={c}>
+              {c}
+            </option>
+          ))}
+        </select>
+        {focusDate && (
+          <button className="dock-entity-chip" onClick={onClearFocus} title="Show the whole window again">
+            {focusDate} ✕
+          </button>
+        )}
+        <span className="muted queue-count">
+          {shown.length === rows.length ? `${rows.length} rows` : `${shown.length} of ${rows.length}`} ·{" "}
+          <span className={total < 0 ? "neg" : "pos"}>{formatCents(total)}</span>
+        </span>
+      </div>
+      {shown.length === 0 ? (
+        <p className="muted">No transactions match.</p>
+      ) : (
+        <div className="list-scroll">
           <table className="ctable">
             <thead>
               <tr>
                 <th></th>
-                <th>Date</th>
-                <th>Merchant</th>
-                <th>Category</th>
-                <th className="num">Amount</th>
+                <SortHeader label="Date" sortKey="date" sort={sort} onSort={onSort} />
+                <SortHeader label="Merchant" sortKey="merchant" sort={sort} onSort={onSort} />
+                <SortHeader label="Category" sortKey="category" sort={sort} onSort={onSort} />
+                <SortHeader label="Amount" sortKey="amount" sort={sort} onSort={onSort} className="num" />
               </tr>
             </thead>
             <tbody>
-              {recentFiltered.map((r) => (
-                <tr key={r.id}>
+              {shown.map((r) => (
+                <tr key={r.id} className={focusDate ? "focus-row" : undefined}>
                   <td>
                     <span className={`flag-pill flag-${r.flag}`} />
                   </td>
@@ -359,8 +489,8 @@ function DashDetail({
               ))}
             </tbody>
           </table>
-        )}
-      </div>
+        </div>
+      )}
     </>
   );
 }
@@ -411,26 +541,6 @@ function ThresholdEditor({ detail, onChanged }: { detail: EntityDetail; onChange
         Flags this building red when it's owed more than this (or overpaid). Blank = no alert.
       </span>
     </div>
-  );
-}
-
-function Sparkline({ points, negative }: { points: SparkPoint[]; negative: boolean }) {
-  if (points.length < 2) return <span className="muted">Not enough history yet.</span>;
-  const w = 260;
-  const h = 56;
-  const pad = 6;
-  const ys = points.map((p) => p.cents);
-  const minY = Math.min(...ys, 0);
-  const maxY = Math.max(...ys, 0);
-  const range = maxY - minY || 1;
-  const x = (i: number) => pad + (i / (points.length - 1)) * (w - 2 * pad);
-  const y = (v: number) => h - pad - ((v - minY) / range) * (h - 2 * pad);
-  const d = points.map((p, i) => `${i === 0 ? "M" : "L"}${x(i).toFixed(1)},${y(p.cents).toFixed(1)}`).join(" ");
-  return (
-    <svg className="spark" viewBox={`0 0 ${w} ${h}`} width={w} height={h} role="img" aria-label="90-day trend">
-      <line className="spark-zero" x1={pad} x2={w - pad} y1={y(0)} y2={y(0)} />
-      <path className={`spark-line${negative ? " neg" : ""}`} d={d} fill="none" />
-    </svg>
   );
 }
 

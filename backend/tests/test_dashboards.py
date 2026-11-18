@@ -80,8 +80,15 @@ def test_business_tally_excludes_pre_reconciliation(session):
     d = dashboards.entity_detail(session, _cc(session, "building-1"), today=TODAY)
     assert d.kind == "business"
     assert d.tally_cents == -15000  # -20000 + 5000 (the Feb charge is excluded)
-    assert d.cumulative  # sparkline present
-    assert d.cumulative[-1].cents == -15000  # ends at the current tally
+    # Balance over time: 0 the day before the first counted charge, then each
+    # day it changed, ending today at the current tally (the Feb charge predates
+    # the reconciliation start, so it's not part of the series).
+    assert [(p.date, p.cents) for p in d.cumulative] == [
+        (date(2026, 3, 9), 0),
+        (date(2026, 3, 10), -20000),
+        (date(2026, 3, 20), -15000),
+        (TODAY, -15000),
+    ]
 
 
 def test_personal_spend_by_category_and_windows(session):
