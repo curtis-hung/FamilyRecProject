@@ -273,8 +273,19 @@ class ClaudeClassifier:
         Reads the DB; run serially. Manual axes are never touched; by default only
         a sentinel axis is filled, while force=True re-asks any non-manual axis."""
         cat_is_sentinel = txn.category_id == self._ctx.uncategorized_id
-        do_category = txn.categorizer_source != "manual_user" and (force or cat_is_sentinel)
         ent_is_sentinel = txn.cost_center_id in self._ctx.entity_sentinel_ids
+        # Reimbursement-account rows (2026-11-18): the AI only fills a blank axis,
+        # even on "Ask AI". Their tags come from the central classifier (a deposit
+        # matched to a building by name or learned payer, "Reimbursement"), the
+        # account's own rules, or a split — re-guessing those would undo
+        # Reconcile-tab work. Split portions belong to their split: never touched.
+        from app.ingest.central import CENTRAL_ACCOUNT_SOURCE
+
+        if txn.source == CENTRAL_ACCOUNT_SOURCE:
+            force = False
+            if txn.deposit_split_id is not None:
+                cat_is_sentinel = ent_is_sentinel = False
+        do_category = txn.categorizer_source != "manual_user" and (force or cat_is_sentinel)
         do_entity = txn.entity_source != "manual_user" and (force or ent_is_sentinel)
         cat = s.get(Category, txn.category_id)
         return _Job(

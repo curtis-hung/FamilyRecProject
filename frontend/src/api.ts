@@ -264,6 +264,8 @@ export interface TransactionDetail extends Transaction {
   entity_confidence: number | null;
   entity_explanation: string | null;
   events: TxnEvent[];
+  reimbursement_account?: boolean; // a row of the reimbursement (central) account
+  split_portion?: boolean; // one building's part of a split deposit (managed on Reconcile)
 }
 
 export interface TransactionList {

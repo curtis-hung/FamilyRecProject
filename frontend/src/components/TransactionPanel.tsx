@@ -14,6 +14,7 @@ import {
   type FlagColor,
   type TransactionDetail,
 } from "../api";
+import { suggestPattern } from "./CentralTagEditor";
 
 const SOURCE_LABEL: Record<string, string> = {
   recurring_expectation: "Recurring bill",
@@ -25,7 +26,19 @@ const SOURCE_LABEL: Record<string, string> = {
   manual_user: "You set this",
   sentinel: "Unresolved",
   historical_seed: "Historical import",
+  // Reimbursement account (Reconcile tab).
+  central_deposit: "Reimbursement deposit",
+  deposit_map: "Learned payer (Reconcile)",
+  deposit_split: "Split deposit (Reconcile)",
 };
+
+// The "Make a rule" pattern. Reimbursement-account rows use the same short
+// pattern as the Reconcile tab ("CITI AUTOPAY", not the whole line with its
+// changing ID numbers), so the rule actually catches next month's rows.
+function rulePatternFor(d: TransactionDetail): string {
+  const text = d.merchant ?? d.description_raw;
+  return (d.reimbursement_account ? suggestPattern(d.description_raw) : text).toLowerCase().trim();
+}
 
 function Pill({ flag }: { flag: FlagColor }) {
   return <span className={`flag-pill flag-${flag}`} title={flag} />;
@@ -172,7 +185,7 @@ export function TransactionPanel({
       setError("Set a real category or cost center on this row first, then save the rule.");
       return;
     }
-    const pattern = (d.merchant ?? d.description_raw).toLowerCase().trim();
+    const pattern = rulePatternFor(d);
     setError(null);
     setRuleMsg(null);
     try {
@@ -225,6 +238,25 @@ export function TransactionPanel({
               </div>
             )}
           </div>
+
+          {/* Reimbursement-account rows: how tagging here maps to the Reconcile tab. */}
+          {d.split_portion ? (
+            <div className="why-central">
+              🏦 One building's part of a <strong>split deposit</strong>. Change or undo the split on the{" "}
+              <strong>Reconcile</strong> tab (Split deposits) — undoing it replaces this row with the
+              original deposit.
+            </div>
+          ) : (
+            d.reimbursement_account && (
+              <div className="why-central">
+                🏦 <strong>Reimbursement account.</strong>{" "}
+                {d.amount_cents > 0
+                  ? "A reimbursement: set its cost center to the building it reimburses — same as Assign on the Reconcile tab, and it teaches the payer for next time. Not a reimbursement (a transfer, interest)? Use a category left out of totals, e.g. Transfer + Joint."
+                  : "Money out: a card payment or transfer takes a category left out of totals (e.g. Transfer + Joint) so it isn't counted twice; a real expense takes its person or building."}{" "}
+                It leaves the Reconcile tab's review list as soon as it's tagged.
+              </div>
+            )
+          )}
 
           <div className="why-axes">
             <Axis
@@ -297,6 +329,8 @@ export function TransactionPanel({
               Sends a scrubbed summary (no names or card numbers) to Claude for a category and a
               personal/business guess. Always yellow until you confirm. Needs an API key in
               Settings.
+              {d.reimbursement_account &&
+                " On the reimbursement account it only fills a blank — a building match, a rule or a split is never re-guessed."}
             </p>
             {(() => {
               const ai = d.events.find((e) => e.kind === "claude_api");
@@ -320,8 +354,8 @@ export function TransactionPanel({
             </button>
             <p className="muted why-hint">
               Turns this row's category/cost-center into a one-off rule (vendor contains “
-              {(d.merchant ?? d.description_raw).toLowerCase()}”) and applies it now. Edit or broaden
-              it in the Rules tab.
+              {rulePatternFor(d)}”{d.reimbursement_account ? ", on the reimbursement account only" : ""}) and
+              applies it now. Edit or broaden it in the Rules tab.
             </p>
             {ruleMsg && (
               <div className="rules-notice" onClick={() => setRuleMsg(null)}>

@@ -2188,6 +2188,10 @@ body.row-resizing * {
 .kind-business {
   color: #ffcf9e;
 }
+.kind-review {
+  color: var(--flag-red);
+  border-color: rgba(255, 107, 107, 0.4);
+}
 .editable-cell {
   cursor: pointer;
 }
@@ -3383,4 +3387,14 @@ body.row-resizing * {
 }
 .ctable tr.focus-row td {
   background: var(--accent-soft);
+}
+
+/* Why panel: how a reimbursement-account row maps to the Reconcile tab. */
+.why-central {
+  border: 1px solid rgba(59, 201, 219, 0.45);
+  background: rgba(59, 201, 219, 0.08);
+  border-radius: var(--r-md);
+  padding: 8px 10px;
+  font-size: 13px;
+  line-height: 1.45;
 }

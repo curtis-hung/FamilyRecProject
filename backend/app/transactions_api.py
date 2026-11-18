@@ -256,6 +256,10 @@ class TransactionDetailOut(TransactionOut):
     entity_confidence: Optional[float] = None
     entity_explanation: Optional[str] = None
     events: list[EventOut] = []
+    # Reimbursement-account rows behave a little differently in the Why panel
+    # (rules from it suggest a short pattern; split portions point to Reconcile).
+    reimbursement_account: bool = False
+    split_portion: bool = False
 
 
 def _ref_name(s: Session, source: str, ref_id: Optional[int]) -> Optional[str]:
@@ -275,6 +279,14 @@ def _ref_name(s: Session, source: str, ref_id: Optional[int]) -> Optional[str]:
         if g is None:
             return None
         return g.name or g.match_city or g.match_state
+    if source == "deposit_map":  # a learned payer → building attribution (Reconcile)
+        from app.models import DepositAttributionMap
+
+        m = s.get(DepositAttributionMap, ref_id)
+        return m.payer_key if m else None
+    if source == "central_deposit":  # matched a building's name in the deposit
+        c = s.get(CostCenter, ref_id)
+        return c.name if c else None
     return None
 
 
@@ -306,6 +318,8 @@ def _detail(s: Session, t: Transaction) -> TransactionDetailOut:
             )
             for e in events
         ],
+        reimbursement_account=t.source == CENTRAL_ACCOUNT_SOURCE,
+        split_portion=t.deposit_split_id is not None,
     )
 
 
