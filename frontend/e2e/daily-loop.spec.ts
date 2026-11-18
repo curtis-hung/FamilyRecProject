@@ -134,6 +134,24 @@ test("dashboard: the building's running tally sums its charges", async () => {
   await nav("Dashboards").click();
   await page.locator(".dash-list").getByText(BUILDING).click();
   await expect(page.locator(".dash-tally")).toHaveText("Owed to family $427.44"); // 82.34 + 345.10
+
+  // Balance over time: sweep the mouse across the chart to a jump (a day with
+  // charges), click it, and the Activity table narrows to that day.
+  const chart = page.locator(".balance-chart svg");
+  const box = (await chart.boundingBox())!;
+  let found = false;
+  for (let px = box.x + 2; px < box.x + box.width && !found; px += 3) {
+    await page.mouse.move(px, box.y + box.height / 2);
+    found = (await page.locator(".bc-readout").textContent())?.includes("click") ?? false;
+  }
+  expect(found, "a clickable jump on the chart").toBeTruthy();
+  await page.mouse.down();
+  await page.mouse.up();
+  const chip = page.locator(".dash-activity-toolbar .dock-entity-chip");
+  await expect(chip).toContainText("2026-09-0");
+  await expect(page.locator("tr.focus-row")).toHaveCount(1);
+  await chip.click(); // clear → the whole window again
+  await expect(page.locator("tr.focus-row")).toHaveCount(0);
 });
 
 test("reconcile: a named deposit is attributed and a run reports the balance", async () => {

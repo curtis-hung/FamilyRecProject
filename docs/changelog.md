@@ -4,6 +4,13 @@ What was built, slice by slice — **newest first**. Moved out of `docs/current-
 
 ---
 
+### Dashboards: balance chart + filterable activity (2026-11-03)
+- **The building sparkline drew a flat line** for anything older than 12 weeks: it always plotted the last 12 weeks ending today, and the trainer's statements are from 2025. The backend now sends the balance after each day it changed (since the reconciliation start, ending today); the new `BalanceChart` plots the **selected window** (30d / 90d / 1y / All / Custom) as a step line of "owed to the family", with a settled (zero) line, labelled amounts and dates, hover readout in words, and "No change in this window" when flat.
+- **Activity table** (was "Recent activity"): search (merchant, category, date, amount), **All / Charges / Money in**, a category filter, sortable columns, own scroll box, and a "N of M · net $X" count. The list now reaches back 2,000 rows (was 200) so filtering doesn't miss older ones.
+- **Hover tracks the mouse exactly** (mouse → chart via the SVG's own transform; the first version assumed the drawing filled the element, which drifted once it was letterboxed), the chart is drawn at its card's measured width, and the cursor follows the mouse instead of snapping back to the last change.
+- **Click a jump → its transactions:** near a day the balance changed, the point is marked ("click to see that day's transactions"); clicking filters the Activity table to that day (a "date ✕" chip clears it), highlights the rows and scrolls to them.
+- Tests: `test_dashboards` asserts the new series; e2e test 4 sweeps the chart, clicks a jump and checks the Activity table narrows to it. 247 pytest, 8/8 Playwright, `tsc` + `vite build` clean.
+
 ### UI overhaul, part 2: app-wide streamlining (2026-10-08)
 - **No more browser popups:** all 14 `window.confirm` calls (deletes, undos, Ask AI, seed export, remove API key, cascade deletes) now use one in-app dialog, `askConfirm()` + `<ConfirmHost/>` (`common/confirm.tsx`), with clearly labelled buttons. Delete now works in the preview pane too.
 - **Consistent controls:** dark base styles for every input/select/textarea and for plain (primary) buttons, at zero specificity (`:where()`) so existing class rules and AG Grid win. Two page widths (`--w-page` 1120px, `--w-narrow` 760px for Settings and People & Buildings) instead of 720/860/960/1200. The table action column shrinks to fit (was a fixed 320px).
