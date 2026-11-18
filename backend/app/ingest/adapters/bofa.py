@@ -30,7 +30,9 @@ class BankOfAmericaAdapter(IngestAdapter):
     bank_display = "Bank of America"
     flip_sign = False  # charges already negative in BofA credit-card exports
 
-    def suggest_mapping(self, headers: list[str]) -> FieldMapping | None:
+    def guess_mapping(self, headers: list[str]) -> FieldMapping | None:
+        # The exact BofA layout is recognised by its template first (base class);
+        # this handles near-miss BofA layouts.
         lower = {h.strip().lower(): h for h in headers}
 
         date_col = lower.get("posted date") or next(
@@ -45,7 +47,7 @@ class BankOfAmericaAdapter(IngestAdapter):
 
         if not (date_col and amount_col and payee_col):
             # Fall back to the generic guesser for unexpected layouts.
-            return super().suggest_mapping(headers)
+            return super().guess_mapping(headers)
 
         description = [payee_col]
         if address_col:

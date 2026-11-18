@@ -403,6 +403,19 @@ export function MappingForm({
     [txDate, postedDate, amountStyle, amount, debit, credit, description.join("|"), reference, notes],
   );
 
+  // "Use the <issuer> layout": fill every field from the recognised layout.
+  function applyMapping(m: ColumnMapping) {
+    setTxDate(m.transaction_date ?? "");
+    setPostedDate(m.posted_date ?? "");
+    setAmountStyle(m.amount_style ?? "signed");
+    setAmount(m.amount ?? "");
+    setDebit(m.debit ?? "");
+    setCredit(m.credit ?? "");
+    setDescription(m.description ?? []);
+    setReference(m.reference ?? "");
+    setNotes(m.notes ?? "");
+  }
+
   function toggleDesc(col: string) {
     setDescription((d) => (d.includes(col) ? d.filter((c) => c !== col) : [...d, col]));
   }
@@ -489,7 +502,11 @@ export function MappingForm({
         </div>
       </div>
 
-      <LivePreview preview={livePreview} loading={loading} />
+      <LivePreview
+        preview={livePreview}
+        loading={loading}
+        onUseTemplate={() => livePreview?.template_mapping && applyMapping(livePreview.template_mapping)}
+      />
 
       {showSave && (
         <label className="save-mapping">
@@ -541,16 +558,22 @@ function ResultView({
         {result.mapping_saved && <span className="muted"> Mapping saved.</span>}
       </div>
 
-      {result.sign_warning && (
-        <div className="sign-warning">
-          ⚠️ {result.sign_warning}
-          {onRemap && (
+      {/* The sign check + the "looks mapped wrong" checks, over the whole file.
+          A remembered layout imports without the form, so this is where a
+          drifted export or the wrong card gets noticed. */}
+      {[
+        ...(result.sign_warning ? [{ code: "sign", message: result.sign_warning }] : []),
+        ...(result.warnings ?? []),
+      ].map((w, i) => (
+        <div key={w.code} className="sign-warning">
+          ⚠️ {w.message}
+          {i === 0 && onRemap && (
             <button className="ghost" onClick={onRemap}>
               Undo &amp; fix the mapping
             </button>
           )}
         </div>
-      )}
+      ))}
 
       <div className="result-links">
         {result.imported > 0 && (
@@ -568,7 +591,7 @@ function ResultView({
             Undo import
           </button>
         )}
-        {onRemap && !result.sign_warning && (
+        {onRemap && !result.sign_warning && !(result.warnings ?? []).length && (
           <button className="ghost" onClick={onRemap} title="Wrong columns or signs? Undo and fix the mapping">
             Undo &amp; re-map
           </button>

@@ -4,6 +4,13 @@ What was built, slice by slice — **newest first**. Moved out of `docs/current-
 
 ---
 
+### Issuer templates + "looks mapped wrong" warnings (2026-11-18)
+- **Templates** for Chase, Citi, American Express, Discover, Capital One, Bank of America, U.S. Bank, Apple Card, Barclays, Wells Fargo (`app/ingest/templates.py`), recognised from the file's header row; each is a Bank choice for a card (`adapters/issuers.py`). The suggested mapping for a recognised download is the issuer's layout, whatever the card's bank setting.
+- **Parsing:** banner lines before the header (Barclays, raw BofA checking) and header-less downloads (Wells Fargo) are handled (`service._split_header`). Known gap: "row N couldn't be read" line numbers don't count skipped banner lines.
+- **Warnings** (`app/ingest/checks.py`) in the live preview (with **Use the <issuer> layout**), on the import result and in Fix mapping: layout mismatch, card set to another issuer, card number ≠ last 4, payments as money out, blank amounts (Debit/Credit file), suspect description column, future / swapped dates.
+- **Bug fix:** the live preview never showed for Debit/Credit statements (the preview endpoint rejected `amount: null`).
+- Tests: `test_issuer_templates.py` (24: a sign test per issuer + parsing + every warning); e2e: a Citi download recognised → mis-mapped → "Use the Citi layout" → imported. **271 pytest, 9/9 Playwright**, `tsc` + `vite build` clean.
+
 ### Dashboards: balance chart + filterable activity (2026-11-03)
 - **The building sparkline drew a flat line** for anything older than 12 weeks: it always plotted the last 12 weeks ending today, and the trainer's statements are from 2025. The backend now sends the balance after each day it changed (since the reconciliation start, ending today); the new `BalanceChart` plots the **selected window** (30d / 90d / 1y / All / Custom) as a step line of "owed to the family", with a settled (zero) line, labelled amounts and dates, hover readout in words, and "No change in this window" when flat.
 - **Activity table** (was "Recent activity"): search (merchant, category, date, amount), **All / Charges / Money in**, a category filter, sortable columns, own scroll box, and a "N of M · net $X" count. The list now reaches back 2,000 rows (was 200) so filtering doesn't miss older ones.

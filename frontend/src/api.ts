@@ -124,6 +124,7 @@ export interface ImportResult {
   mapping_saved: boolean;
   // Set when a credit-card file is mostly money IN — its signs are probably reversed.
   sign_warning?: string | null;
+  warnings?: MappingWarning[]; // "looks mapped wrong" checks over the whole file
 }
 
 // One dry-run normalized preview row (what import *would* produce, no writes) —
@@ -150,6 +151,20 @@ export interface NormalizedPreview {
   mapping_error: string | null;
   // Credit-card files only: the signs look reversed (see ImportResult).
   sign_warning?: string | null;
+  // "This download looks mapped wrong" checks (backend app/ingest/checks.py).
+  warnings?: MappingWarning[];
+  // The recognised issuer layout (backend app/ingest/templates.py), in this
+  // file's column spelling — what "Use the <issuer> layout" applies.
+  template_key?: string | null;
+  template_display?: string | null;
+  template_mapping?: ColumnMapping | null;
+}
+
+export interface MappingWarning {
+  // template_mismatch | issuer_mismatch | card_mismatch | payments_reversed |
+  // empty_amount | description_suspect | dates_future | dates_swapped
+  code: string;
+  message: string;
 }
 
 // ─── Fix the mapping after import (re-map) ────────────────────────────────────

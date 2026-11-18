@@ -114,6 +114,24 @@ class ImportResult:
     signature: str | None = None
     mapping_saved: bool = False
     sign_warning: str | None = None  # see sign_check()
+    warnings: list = field(default_factory=list)  # checks.Check — "looks mapped wrong"
+
+
+def file_checks(account: Account, adapter, headers, rows, mapping, parsed, sign_warning):
+    """Run the "does this look mapped wrong?" checks (app/ingest/checks.py)."""
+    from app.ingest.checks import mapping_checks
+
+    return mapping_checks(
+        account_kind=account.kind,
+        account_bank=account.bank,
+        account_last4=account.last4,
+        default_style=adapter.default_amount_style,
+        headers=headers,
+        rows=rows,
+        mapping=mapping,
+        parsed=parsed,
+        sign_warning=sign_warning,
+    )
 
 
 # ─── Sign sanity check ─────────────────────────────────────────────────────────
@@ -186,13 +204,57 @@ def parse_csv(content: str) -> tuple[list[str], list[dict[str, str]]]:
     raw_rows = [r for r in csv.reader(io.StringIO(text, newline="")) if any(c.strip() for c in r)]
     if not raw_rows:
         return [], []
-    headers = [h.strip() for h in raw_rows[0]]
+    headers, data = _split_header(raw_rows)
     width = len(headers)
     rows: list[dict[str, str]] = []
-    for r in raw_rows[1:]:
+    for r in data:
         cells = (list(r) + [""] * width)[:width]
         rows.append(dict(zip(headers, cells, strict=True)))
     return headers, rows
+
+
+def _looks_like_date(cell: str) -> bool:
+    try:
+        parse_date(cell)
+        return True
+    except ValueError:
+        return False
+
+
+def _split_header(raw_rows: list[list[str]]) -> tuple[list[str], list[list[str]]]:
+    """Find the header row (decision 2026-11-18, issuer templates).
+
+    - Normally it's the first row — unchanged for every file that already imported.
+    - Some downloads start with summary lines (Barclays' account banner, a raw
+      Bank of America checking export's balance summary). If the first row has
+      no column named like a date, the first later row (within the top 15) with
+      at least 3 filled cells, one of them containing "date", is the header.
+    - Some have no header at all (Wells Fargo: the first row is already a
+      transaction). Then the columns are named — after the issuer's layout when
+      the column count matches one (templates.positional_headers), else
+      "Column 1", "Column 2", … — and every row is data."""
+    from app.ingest import templates
+
+    def is_header(r: list[str]) -> bool:
+        # A header names a date column but holds no actual date (a transaction
+        # row always does — so "ACCOUNT UPDATE FEE" can't pass for a header).
+        filled = [c.strip() for c in r if c.strip()]
+        return (
+            len(filled) >= 3
+            and any("date" in c.lower() for c in filled)
+            and not any(_looks_like_date(c) for c in filled)
+        )
+
+    first = raw_rows[0]
+    if not is_header(first):
+        for i, r in enumerate(raw_rows[1:15], start=1):
+            if is_header(r):
+                return [h.strip() for h in r], raw_rows[i + 1 :]
+        if first and _looks_like_date(first[0]):
+            t = templates.positional_template(first)
+            names = list(t.positional_headers) if t else [f"Column {i}" for i in range(1, len(first) + 1)]
+            return names, raw_rows
+    return [h.strip() for h in first], raw_rows[1:]
 
 
 def xlsx_to_csv_text(content_b64: str) -> str:
@@ -340,6 +402,12 @@ class NormalizedPreview:
     row_errors: list[ErrorRow]
     mapping_error: str | None = None
     sign_warning: str | None = None  # computed over the whole file, not just `rows`
+    warnings: list = field(default_factory=list)  # checks.Check, over the whole file
+    # The recognised issuer layout + its mapping in this file's spelling, so the
+    # form can offer "Use the <issuer> layout".
+    template_key: str | None = None
+    template_display: str | None = None
+    template_mapping: FieldMapping | None = None
 
 
 def preview_normalized_rows(
@@ -398,8 +466,22 @@ def preview_normalized_rows(
         out_rows.append(
             PreviewRow(nr, cat_names.get(r.category_id, "?"), cc_names.get(r.cost_center_id, "?"))
         )
+    sign_warning = sign_check(account, amounts)
+    # The "looks mapped wrong" checks read the whole file, not just the preview rows.
+    parsed, _ = normalize_rows(adapter, mapping, account.id, rows)
+    warnings, tmpl = file_checks(
+        account, adapter, headers, rows, mapping, [nr for _, nr in parsed], sign_warning
+    )
+    from app.ingest import templates
+
     return NormalizedPreview(
-        rows=out_rows, row_errors=errors, sign_warning=sign_check(account, amounts)
+        rows=out_rows,
+        row_errors=errors,
+        sign_warning=sign_warning,
+        warnings=warnings,
+        template_key=tmpl.key if tmpl else None,
+        template_display=tmpl.display if tmpl else None,
+        template_mapping=templates.resolve(tmpl, headers) if tmpl else None,
     )
 
 
@@ -663,6 +745,10 @@ def run_ingest(
 
     s.flush()
 
+    sign_warning = sign_check(account, [nr.amount_cents for _, nr in normalized])
+    warnings, _ = file_checks(
+        account, adapter, headers, rows, mapping, [nr for _, nr in normalized], sign_warning
+    )
     return ImportResult(
         imported=imported,
         skipped=len(skipped_rows),
@@ -673,5 +759,6 @@ def run_ingest(
         source_file_id=source_file.id,
         signature=sig,
         mapping_saved=mapping_saved,
-        sign_warning=sign_check(account, [nr.amount_cents for _, nr in normalized]),
+        sign_warning=sign_warning,
+        warnings=warnings,
     )

@@ -12,9 +12,14 @@ from __future__ import annotations
 from app.ingest.adapters.base import IngestAdapter
 from app.ingest.adapters.bofa import BankOfAmericaAdapter
 from app.ingest.adapters.generic import GenericAdapter
+from app.ingest.adapters.issuers import IssuerAdapter
+from app.ingest.templates import TEMPLATES
 
+# Bank of America keeps its own adapter (its near-miss guesser); every other
+# issuer comes from its template (decision 2026-11-18). Generic stays last.
 _ADAPTERS: list[IngestAdapter] = [
     BankOfAmericaAdapter(),
+    *(IssuerAdapter(t) for t in TEMPLATES if t.key != "bofa"),
     GenericAdapter(),
 ]
 

@@ -73,10 +73,22 @@ class IngestAdapter:
     def suggest_mapping(self, headers: list[str]) -> FieldMapping | None:
         """Best-guess mapping from a header row, or None if nothing fits.
 
-        The default implementation handles the common shape: a single column
-        whose name contains "date", a single "amount" column, and a single
-        text/description column. Banks with a more specific layout override
-        this (see BofA).
+        A recognised issuer layout (app/ingest/templates.py) wins — it's matched
+        on the file's own headers, so a Chase export gets Chase's mapping even on
+        a card set to "Generic". Otherwise the adapter's own guess."""
+        from app.ingest import templates
+
+        t = templates.detect(headers, prefer=self.bank_key)
+        if t is not None:
+            return templates.resolve(t, headers)
+        return self.guess_mapping(headers)
+
+    def guess_mapping(self, headers: list[str]) -> FieldMapping | None:
+        """Heuristic mapping for an unrecognised layout.
+
+        Handles the common shape: a single column whose name contains "date", a
+        single "amount" column (or Debit + Credit), and a single text/description
+        column. Banks with a more specific layout override this (see BofA).
         """
         lower = {h.strip().lower(): h for h in headers}
 
