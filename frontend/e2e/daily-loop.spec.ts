@@ -109,20 +109,25 @@ test("card import: reversed signs are flagged, then fixed with the amount style"
 });
 
 test("issuer template: a Citi download is recognised; a mis-mapping is flagged and fixed in one click", async () => {
-  await api("POST", "/api/accounts", { display_name: "Citi card", bank: "citi", last4: "7731" });
   const CITI_CSV = [
     "Status,Date,Description,Debit,Credit",
     "Cleared,09/12/2026,HOME DEPOT #4410,120.00,",
     "Cleared,09/20/2026,ONLINE PAYMENT THANK YOU,,-500.00",
   ].join("\n");
 
-  // The card was added through the API, so leave the Import tab and come back to
-  // reload its card list (as opening Import after adding a card on Accounts does).
+  // Add the card right on the Import tab, choosing its issuer; it's selected at once.
+  // (Step away first: the previous test left the tab on its import result.)
   await nav("Workspace").click();
   await openImport("cards");
-  const cardPick = page.getByLabel("Card");
-  const citiValue = await cardPick.locator("option", { hasText: "Citi card" }).getAttribute("value");
-  await cardPick.selectOption(citiValue!);
+  await page.getByRole("button", { name: "+ New card" }).click();
+  const newCard = page.locator(".new-card");
+  await newCard.getByLabel("Card name").fill("Citi card");
+  await newCard.getByLabel("Issuer").selectOption({ label: "Citi" });
+  await newCard.getByLabel("Last 4 (optional)").fill("7731");
+  await newCard.getByRole("button", { name: "Add card" }).click();
+  await expect(newCard).toHaveCount(0); // form closes once the card exists
+  const picker = page.locator(".import-account select");
+  await expect(picker.locator("option:checked")).toHaveText("Citi card (Citi ••7731)");
   await dropFile("citi.csv", CITI_CSV);
   const form = page.locator(".mapping");
   // Recognised from its headers → Citi's Debit/Credit layout, nothing to warn about.

@@ -2955,6 +2955,47 @@ body.row-resizing * {
 .import-tab > .panel {
   width: 100%;
 }
+/* Card picker + "+ New card" (Import tab, 2026-11-18). */
+.import-card-row {
+  display: flex;
+  align-items: flex-end;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.new-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px 14px;
+  border: 1px solid var(--accent-strong);
+  border-radius: var(--r-lg);
+  background: rgba(255, 255, 255, 0.015);
+}
+.new-card-title {
+  font-weight: 600;
+}
+.new-card-fields {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+.new-card-fields label {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 13px;
+  color: var(--muted);
+}
+.new-card-fields input:not(.last4) {
+  min-width: 240px;
+}
+.new-card-fields .last4 {
+  width: 80px;
+}
+.new-card-help {
+  margin: 0;
+  font-size: 12px;
+}
 .mode-switch {
   display: flex;
   gap: 8px;

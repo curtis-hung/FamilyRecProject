@@ -9,6 +9,7 @@ What was built, slice by slice — **newest first**. Moved out of `docs/current-
 - **Parsing:** banner lines before the header (Barclays, raw BofA checking) and header-less downloads (Wells Fargo) are handled (`service._split_header`). Known gap: "row N couldn't be read" line numbers don't count skipped banner lines.
 - **Warnings** (`app/ingest/checks.py`) in the live preview (with **Use the <issuer> layout**), on the import result and in Fix mapping: layout mismatch, card set to another issuer, card number ≠ last 4, payments as money out, blank amounts (Debit/Credit file), suspect description column, future / swapped dates.
 - **Bug fix:** the live preview never showed for Debit/Credit statements (the preview endpoint rejected `amount: null`).
+- **"+ New card" on the Import tab:** name, **issuer** and last 4, without a detour to Accounts; the new card is selected at once. The card picker shows issuer names ("Capital One", not "capital_one").
 - Tests: `test_issuer_templates.py` (24: a sign test per issuer + parsing + every warning); e2e: a Citi download recognised → mis-mapped → "Use the Citi layout" → imported. **271 pytest, 9/9 Playwright**, `tsc` + `vite build` clean.
 
 ### Dashboards: balance chart + filterable activity (2026-11-03)

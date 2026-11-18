@@ -23,6 +23,7 @@ import {
   formatCents,
   type Account,
   type AmountStyle,
+  type Bank,
   type ColumnMapping,
   type ImportPreview,
   type ImportResult,
@@ -71,6 +72,10 @@ export function ImportPanel({
   // mapping form after a saved layout was auto-applied.
   const previewRef = useRef<ImportPreview | null>(null);
 
+  // Issuers for the card picker's labels and the "+ New card" form.
+  const [banks, setBanks] = useState<Bank[]>([]);
+  const [addingCard, setAddingCard] = useState(false);
+
   useEffect(() => {
     if (pinned) return; // pinned to a specific account — nothing to fetch
     api
@@ -80,7 +85,20 @@ export function ImportPanel({
         if (a[0]) setAccountId(a[0].id);
       })
       .catch((e: Error) => setError(e.message));
+    api
+      .listBanks()
+      .then(setBanks)
+      .catch(() => setBanks([]));
   }, [pinned]);
+
+  const issuerName = (key: string | null) => banks.find((b) => b.key === key)?.display ?? key ?? "";
+
+  // A card created right here (no detour to Accounts) is selected straight away.
+  function cardAdded(card: Account) {
+    setAccounts((cur) => [...(cur ?? []), card]);
+    setAccountId(card.id);
+    setAddingCard(false);
+  }
 
   function reset() {
     fileRef.current = null;
@@ -243,9 +261,7 @@ export function ImportPanel({
       </p>
 
       {accounts.length === 0 ? (
-        <p className="muted">
-          No active cards yet. Add one under <strong>Accounts</strong> first.
-        </p>
+        <NewCardForm banks={banks} first onCreated={cardAdded} />
       ) : (
         <>
           {pinned ? (
@@ -257,21 +273,32 @@ export function ImportPanel({
               </strong>
             </div>
           ) : (
-            <label className="import-account">
-              <span>Card</span>
-              <select
-                value={accountId ?? ""}
-                onChange={(e) => setAccountId(Number(e.target.value))}
-                disabled={phase.kind === "previewing" || phase.kind === "importing"}
-              >
-                {accounts.map((a) => (
-                  <option key={a.id} value={a.id}>
-                    {a.display_name} ({a.bank}
-                    {a.last4 ? ` ••${a.last4}` : ""})
-                  </option>
-                ))}
-              </select>
-            </label>
+            <>
+              <div className="import-card-row">
+                <label className="import-account">
+                  <span>Card</span>
+                  <select
+                    value={accountId ?? ""}
+                    onChange={(e) => setAccountId(Number(e.target.value))}
+                    disabled={phase.kind === "previewing" || phase.kind === "importing"}
+                  >
+                    {accounts.map((a) => (
+                      <option key={a.id} value={a.id}>
+                        {`${a.display_name} (${issuerName(a.bank)}${a.last4 ? ` ••${a.last4}` : ""})`}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                {!addingCard && phase.kind === "idle" && (
+                  <button className="ghost" onClick={() => setAddingCard(true)}>
+                    + New card
+                  </button>
+                )}
+              </div>
+              {addingCard && (
+                <NewCardForm banks={banks} onCreated={cardAdded} onCancel={() => setAddingCard(false)} />
+              )}
+            </>
           )}
 
           {error && <div className="panel-error">{error}</div>}
@@ -330,6 +357,105 @@ export function ImportPanel({
         </>
       )}
     </div>
+  );
+}
+
+// ─── "+ New card" (2026-11-18) ──────────────────────────────────────────────────
+//
+// Add a card without leaving the Import tab: a name, its issuer (which picks the
+// issuer's download layout — app/ingest/templates.py) and, optionally, the last 4
+// (lets the import warn when a file's card numbers don't match). Everything else
+// about a card stays on the Accounts tab.
+
+function NewCardForm({
+  banks,
+  first = false,
+  onCreated,
+  onCancel,
+}: {
+  banks: Bank[];
+  /** No cards exist yet — this is the first one. */
+  first?: boolean;
+  onCreated: (card: Account) => void;
+  onCancel?: () => void;
+}) {
+  const [name, setName] = useState("");
+  const [bank, setBank] = useState("");
+  const [last4, setLast4] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  // Issuers first, A–Z; "Generic / Other" last.
+  const issuers = [...banks].sort((a, b) =>
+    a.key === "generic" ? 1 : b.key === "generic" ? -1 : a.display.localeCompare(b.display),
+  );
+  const last4Ok = last4 === "" || /^\d{4}$/.test(last4);
+
+  async function save(e: React.FormEvent) {
+    e.preventDefault();
+    if (!name.trim() || !bank || !last4Ok) return;
+    setBusy(true);
+    setError(null);
+    try {
+      onCreated(await api.createAccount({ display_name: name.trim(), bank, last4: last4 || null }));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+      setBusy(false);
+    }
+  }
+
+  return (
+    <form className="new-card" onSubmit={save}>
+      <div className="new-card-title">{first ? "Add your first card" : "New card"}</div>
+      {error && <div className="panel-error">{error}</div>}
+      <div className="new-card-fields">
+        <label>
+          <span>Card name</span>
+          <input
+            autoFocus
+            placeholder="e.g. Chase Sapphire — Mom"
+            value={name}
+            onChange={(e) => setName(e.target.value)}
+          />
+        </label>
+        <label>
+          <span>Issuer</span>
+          <select value={bank} onChange={(e) => setBank(e.target.value)}>
+            <option value="">Choose the issuer…</option>
+            {issuers.map((b) => (
+              <option key={b.key} value={b.key}>
+                {b.display}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label>
+          <span>Last 4 (optional)</span>
+          <input
+            className="last4"
+            inputMode="numeric"
+            maxLength={4}
+            placeholder="1234"
+            value={last4}
+            onChange={(e) => setLast4(e.target.value.replace(/\D/g, ""))}
+          />
+        </label>
+      </div>
+      {!last4Ok && <div className="panel-error">Last 4 must be exactly 4 digits (or left blank).</div>}
+      <p className="muted new-card-help">
+        The issuer picks how its downloads are read (columns and which way the amounts go). Not listed?
+        Choose <strong>Generic / Other</strong> and map the columns once.
+      </p>
+      <div className="mapping-actions">
+        {onCancel && (
+          <button type="button" className="ghost" onClick={onCancel} disabled={busy}>
+            Cancel
+          </button>
+        )}
+        <button type="submit" disabled={busy || !name.trim() || !bank || !last4Ok}>
+          {busy ? "Adding…" : "Add card"}
+        </button>
+      </div>
+    </form>
   );
 }
 
