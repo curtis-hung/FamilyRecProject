@@ -45,7 +45,10 @@ function ruleMatches(pattern: string, merchant: string | null, description: stri
 // building move needs only that deposit's building to be automatic, a category
 // change only its category (a hand-set category doesn't lock the building).
 // `targetCostCenterId` / `targetCategoryId` are what the rule sets (null = that
-// tag isn't set by the rule). Shared by the Reconcile tab's editor and the Why panel.
+// tag isn't set by the rule); `categories` supplies each one's "In totals"
+// setting. The headline counts distinct deposits; owner moves and deposits that
+// would stop counting in any building's balance are reported independently (one
+// deposit can be both). Shared by the Reconcile tab's editor and the Why panel.
 export function RulePatternReach({
   accountRows,
   pattern,
@@ -53,6 +56,7 @@ export function RulePatternReach({
   excludeId,
   targetCostCenterId,
   targetCategoryId,
+  categories,
 }: {
   accountRows: Transaction[] | null;
   pattern: string;
@@ -60,31 +64,41 @@ export function RulePatternReach({
   excludeId: number;
   targetCostCenterId: number | null;
   targetCategoryId: number | null;
+  categories: Category[];
 }) {
   const reach = useMemo(() => {
     if (!accountRows) return null;
+    const excluded = new Set(categories.filter((c) => c.exclude_from_totals).map((c) => c.id));
     const hits = accountRows.filter((t) => ruleMatches(pattern, t.merchant, t.description_raw));
     const onBuilding = hits.filter(
       (t) => t.id !== excludeId && t.amount_cents > 0 && t.cost_center_kind === "business",
     );
-    const moved = onBuilding.filter(
-      (t) =>
-        targetCostCenterId != null &&
-        t.cost_center_id !== targetCostCenterId &&
-        t.entity_source !== "manual_user",
-    );
-    const recategorized = onBuilding.filter(
-      (t) =>
-        targetCategoryId != null &&
-        t.category_id !== targetCategoryId &&
-        t.categorizer_source !== "manual_user",
-    );
-    return {
-      total: hits.length,
-      moved: moved.length,
-      recategorized: recategorized.filter((t) => !moved.includes(t)).length,
-    };
-  }, [accountRows, pattern, excludeId, targetCostCenterId, targetCategoryId]);
+    const moves = (t: Transaction) =>
+      targetCostCenterId != null &&
+      t.cost_center_id !== targetCostCenterId &&
+      t.entity_source !== "manual_user";
+    const recategorizes = (t: Transaction) =>
+      targetCategoryId != null &&
+      t.category_id !== targetCategoryId &&
+      t.categorizer_source !== "manual_user";
+    // Counted in a building's balance now, but not after the rule.
+    const leavesTotals = (t: Transaction) =>
+      !excluded.has(t.category_id) && recategorizes(t) && excluded.has(targetCategoryId as number);
+    const affected = onBuilding.filter((t) => moves(t) || recategorizes(t));
+    const moved = onBuilding.filter(moves).length;
+    const dropped = onBuilding.filter(leavesTotals).length;
+    const otherRecat = onBuilding.filter((t) => recategorizes(t) && !leavesTotals(t)).length;
+    return { total: hits.length, affected: affected.length, moved, dropped, otherRecat };
+  }, [accountRows, pattern, excludeId, targetCostCenterId, targetCategoryId, categories]);
+
+  const effects: string[] = [];
+  if (reach) {
+    const n = (k: number) => `${k} deposit${k === 1 ? "" : "s"}`;
+    if (reach.moved > 0) effects.push(`move ${n(reach.moved)} to a different owner`);
+    if (reach.dropped > 0)
+      effects.push(`take ${n(reach.dropped)} out of every building's balance (a category left out of totals)`);
+    if (reach.otherRecat > 0) effects.push(`change the category of ${n(reach.otherRecat)}`);
+  }
 
   return (
     <div className="tag-rule">
@@ -99,16 +113,11 @@ export function RulePatternReach({
           ? "Counting…"
           : `matches ${reach.total} row${reach.total === 1 ? "" : "s"} on this account (now and in future imports)`}
       </span>
-      {reach !== null && reach.moved + reach.recategorized > 0 && (
+      {reach !== null && reach.affected > 0 && (
         <div className="sign-warning">
-          ⚠️ It also matches {reach.moved + reach.recategorized} deposit
-          {reach.moved + reach.recategorized === 1 ? "" : "s"} already matched to a building — the
-          rule would{" "}
-          {reach.moved > 0 && `move ${reach.moved} to a different owner`}
-          {reach.moved > 0 && reach.recategorized > 0 && " and "}
-          {reach.recategorized > 0 &&
-            `change the category of ${reach.recategorized} (which can take it out of the building's balance)`}
-          . Make the pattern more specific.
+          ⚠️ It also matches {reach.affected} deposit{reach.affected === 1 ? "" : "s"} already
+          matched to a building. The rule would {effects.join("; ")}. Make the pattern more
+          specific.
         </div>
       )}
     </div>
@@ -276,6 +285,7 @@ export function CentralTagEditor({
           excludeId={row.id}
           targetCostCenterId={costCenterId}
           targetCategoryId={categoryId}
+          categories={categories}
         />
       )}
 

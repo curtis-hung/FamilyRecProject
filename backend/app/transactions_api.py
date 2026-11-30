@@ -472,16 +472,28 @@ def _validate_targets(
 
 
 def _only_rule_axes(
-    t: Transaction, res: categorizer.CategorizationResult, rule_id: int
+    t: Transaction, res: categorizer.CategorizationResult, rule
 ) -> categorizer.CategorizationResult:
-    """``res`` with every axis that rule ``rule_id`` did NOT win put back to the
-    row's current tags — so applying one new rule never disturbs AI / learned /
+    """``res`` with every axis that ``rule`` did NOT win put back to the row's
+    current tags — so applying one new rule never disturbs AI / learned /
     default tags, nor re-asserts an older rule's choice on an axis the new rule
-    says nothing about. Normal precedence still decides whether it wins."""
+    says nothing about. Normal precedence still decides whether it wins.
+
+    One exception: when the new rule sets an axis and *ties* the rule already
+    stored there (same winner, now flagged yellow as a conflict), the row keeps
+    its tag but takes the yellow flag, so the clash shows up for review."""
     import dataclasses
 
     def won(source: str, ref_id: Optional[int]) -> bool:
-        return source in categorizer.RULE_SOURCES and ref_id == rule_id
+        return source in categorizer.RULE_SOURCES and ref_id == rule.id
+
+    def tied(source, ref_id, flag, stored_source, stored_ref, sets_axis) -> bool:
+        return (
+            sets_axis
+            and source in categorizer.RULE_SOURCES
+            and (source, ref_id) == (stored_source, stored_ref)
+            and flag == "yellow"
+        )
 
     keep: dict = {}
     if not won(res.categorizer_source, res.categorizer_ref_id):
@@ -493,6 +505,11 @@ def _only_rule_axes(
             categorizer_confidence=t.categorizer_confidence,
             categorizer_explanation=t.categorizer_explanation,
         )
+        if tied(
+            res.categorizer_source, res.categorizer_ref_id, res.category_flag,
+            t.categorizer_source, t.categorizer_ref_id, rule.category_id is not None,
+        ):
+            keep["category_flag"] = "yellow"
     if not won(res.entity_source, res.entity_ref_id):
         keep.update(
             cost_center_id=t.cost_center_id,
@@ -502,12 +519,17 @@ def _only_rule_axes(
             entity_confidence=t.entity_confidence,
             entity_explanation=t.entity_explanation,
         )
+        if tied(
+            res.entity_source, res.entity_ref_id, res.entity_flag,
+            t.entity_source, t.entity_ref_id, rule.cost_center_id is not None,
+        ):
+            keep["entity_flag"] = "yellow"
     return dataclasses.replace(res, **keep) if keep else res
 
 
 def _recategorize_one(
     s: Session, t: Transaction, rules, learned_map, account_defaults, sentinels, geo_rules,
-    central=None, *, only_rule_id: Optional[int] = None,
+    central=None, *, only_rule=None,
 ) -> bool:
     """Re-run the cascade on one transaction, per axis, preserving manual edits.
     Returns True if anything changed. Shared by recategorize + propagation.
@@ -535,7 +557,7 @@ def _recategorize_one(
                 reference="",
             )
         )
-        return apply_result(t, res if only_rule_id is None else _only_rule_axes(t, res, only_rule_id))
+        return apply_result(t, res if only_rule is None else _only_rule_axes(t, res, only_rule))
     cat_manual = t.categorizer_source == "manual_user"
     ent_manual = t.entity_source == "manual_user"
     if cat_manual and ent_manual:
@@ -560,7 +582,7 @@ def _recategorize_one(
         sentinels,
         geo_rules,
     )
-    return apply_result(t, res if only_rule_id is None else _only_rule_axes(t, res, only_rule_id))
+    return apply_result(t, res if only_rule is None else _only_rule_axes(t, res, only_rule))
 
 
 def apply_result(
@@ -955,7 +977,7 @@ def apply_rule(rule_id: int, s: Session = Depends(get_session)) -> RecategorizeR
         for t in candidates
         if _recategorize_one(
             s, t, rules, learned_map, account_defaults, sentinels, geo_rules, central,
-            only_rule_id=rule.id,
+            only_rule=rule,
         )
     )
     s.flush()

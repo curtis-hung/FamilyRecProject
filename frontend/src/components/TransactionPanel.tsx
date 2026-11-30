@@ -409,6 +409,7 @@ export function TransactionPanel({
                   excludeId={d.id}
                   targetCostCenterId={ruleTargets(d).ccId}
                   targetCategoryId={ruleTargets(d).catId}
+                  categories={categories}
                 />
                 <div className="mapping-actions">
                   <button className="ghost" onClick={() => setReviewPattern(null)}>

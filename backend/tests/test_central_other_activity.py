@@ -193,6 +193,50 @@ def test_apply_rule_never_reasserts_an_older_rules_other_axis(session: Session):
     assert delta.entity_source == "claude_api"
 
 
+def test_apply_rule_flags_a_tie_with_the_stored_rule_yellow(session: Session):
+    # A new rule exactly as specific as the one already tagging a row: the older
+    # rule keeps winning, but the row turns yellow so the clash gets reviewed.
+    from app.ingest.service import run_ingest
+
+    card = session.query(Account).filter_by(kind="credit_card").one()
+    run_ingest(session, card, "card.csv", "Date,Description,Amount\n06/01/2026,DELTA AIR LINES,-300.00\n", CENTRAL_MAP)
+    for pattern, cat in (("DELTA", "travel"), ("DELTA AIR", "transfer")):
+        session.add(
+            CategorizationObject(
+                kind="one_off_rule", name=pattern, vendor_mode="substring", vendor_pattern=pattern,
+                category_id=_get(session, Category, cat).id, account_ids=json.dumps([card.id]),
+            )
+        )
+        session.flush()
+        if cat == "travel":
+            recategorize(session)
+    (delta,) = _by_desc(session, "DELTA")
+    assert (delta.category_id, delta.category_flag) == (_get(session, Category, "travel").id, "green")
+    entity_before = (delta.cost_center_id, delta.entity_flag, delta.entity_source)
+
+    new = session.query(CategorizationObject).filter_by(vendor_pattern="DELTA AIR").one()
+    apply_rule(new.id, session)
+    assert delta.category_id == _get(session, Category, "travel").id  # older rule still wins
+    assert delta.category_flag == "yellow"
+    assert (delta.cost_center_id, delta.entity_flag, delta.entity_source) == entity_before
+
+
+def test_tied_scoped_rules_on_import_record_the_conflict(session: Session):
+    from app.models import TransactionEvent
+
+    for pattern in ("CITI AUTOPAY", "CITI AUTOPAY DES"):
+        _rule(session, pattern, scoped=True)
+    session.query(CategorizationObject).filter_by(vendor_pattern="CITI AUTOPAY DES").one().category_id = (
+        _get(session, Category, "travel").id
+    )
+    session.flush()
+    run_central_ingest(session, _central(session), "c.csv", STATEMENT, CENTRAL_MAP)
+    first = _by_desc(session, "CITI AUTOPAY")[0]
+    assert first.category_flag == "yellow"
+    kinds = [e.kind for e in session.query(TransactionEvent).filter_by(transaction_id=first.id)]
+    assert "rule_conflict" in kinds
+
+
 def test_category_only_rule_keeps_building_attribution_at_import_and_rerun(session: Session):
     # A scoped category-only rule matching a deposit sets the category, but the
     # building still comes from the deposit's own name / learned payer.

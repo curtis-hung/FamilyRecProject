@@ -238,7 +238,9 @@ def build_central_classifier(s: Session) -> Callable[[NormalizedRow], Categoriza
                 entity_confidence=r.entity_confidence,
                 entity_explanation=r.entity_explanation,
             )
-        return dataclasses.replace(res, **overlay) if overlay else res
+        # Keep the rule layer's events (e.g. a "rule_conflict" when two scoped
+        # rules tie) so the Why panel's history shows them.
+        return dataclasses.replace(res, events=r.events, **overlay) if overlay else res
 
     def _base(nr: NormalizedRow) -> CategorizationResult:
         if nr.amount_cents > 0:  # a deposit into the reimbursement account
