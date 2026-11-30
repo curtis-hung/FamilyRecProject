@@ -471,14 +471,20 @@ def _validate_targets(
             raise HTTPException(status_code=400, detail=f"Cost center not found: {cost_center_id}")
 
 
-def _rule_axes_only(t: Transaction, res: categorizer.CategorizationResult) -> categorizer.CategorizationResult:
-    """``res`` with every axis a rule did NOT decide put back to the row's current
-    tags — so applying one new rule never disturbs AI / learned / default tags
-    on the other axis or on rows the rule doesn't win."""
+def _only_rule_axes(
+    t: Transaction, res: categorizer.CategorizationResult, rule_id: int
+) -> categorizer.CategorizationResult:
+    """``res`` with every axis that rule ``rule_id`` did NOT win put back to the
+    row's current tags — so applying one new rule never disturbs AI / learned /
+    default tags, nor re-asserts an older rule's choice on an axis the new rule
+    says nothing about. Normal precedence still decides whether it wins."""
     import dataclasses
 
+    def won(source: str, ref_id: Optional[int]) -> bool:
+        return source in categorizer.RULE_SOURCES and ref_id == rule_id
+
     keep: dict = {}
-    if res.categorizer_source not in categorizer.RULE_SOURCES:
+    if not won(res.categorizer_source, res.categorizer_ref_id):
         keep.update(
             category_id=t.category_id,
             category_flag=t.category_flag,
@@ -487,7 +493,7 @@ def _rule_axes_only(t: Transaction, res: categorizer.CategorizationResult) -> ca
             categorizer_confidence=t.categorizer_confidence,
             categorizer_explanation=t.categorizer_explanation,
         )
-    if res.entity_source not in categorizer.RULE_SOURCES:
+    if not won(res.entity_source, res.entity_ref_id):
         keep.update(
             cost_center_id=t.cost_center_id,
             entity_flag=t.entity_flag,
@@ -501,7 +507,7 @@ def _rule_axes_only(t: Transaction, res: categorizer.CategorizationResult) -> ca
 
 def _recategorize_one(
     s: Session, t: Transaction, rules, learned_map, account_defaults, sentinels, geo_rules,
-    central=None, *, rule_axes_only: bool = False,
+    central=None, *, only_rule_id: Optional[int] = None,
 ) -> bool:
     """Re-run the cascade on one transaction, per axis, preserving manual edits.
     Returns True if anything changed. Shared by recategorize + propagation.
@@ -529,7 +535,7 @@ def _recategorize_one(
                 reference="",
             )
         )
-        return apply_result(t, _rule_axes_only(t, res) if rule_axes_only else res)
+        return apply_result(t, res if only_rule_id is None else _only_rule_axes(t, res, only_rule_id))
     cat_manual = t.categorizer_source == "manual_user"
     ent_manual = t.entity_source == "manual_user"
     if cat_manual and ent_manual:
@@ -554,7 +560,7 @@ def _recategorize_one(
         sentinels,
         geo_rules,
     )
-    return apply_result(t, _rule_axes_only(t, res) if rule_axes_only else res)
+    return apply_result(t, res if only_rule_id is None else _only_rule_axes(t, res, only_rule_id))
 
 
 def apply_result(
@@ -949,7 +955,7 @@ def apply_rule(rule_id: int, s: Session = Depends(get_session)) -> RecategorizeR
         for t in candidates
         if _recategorize_one(
             s, t, rules, learned_map, account_defaults, sentinels, geo_rules, central,
-            rule_axes_only=True,
+            only_rule_id=rule.id,
         )
     )
     s.flush()

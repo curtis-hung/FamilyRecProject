@@ -40,36 +40,51 @@ function ruleMatches(pattern: string, merchant: string | null, description: stri
 }
 
 // The editable rule pattern for a reimbursement-account rule, with what it would
-// catch across the account — and a warning when it also catches deposits
-// already matched to a building (other than `targetCostCenterId`), which the
-// rule would re-tag. Shared by the Reconcile tab's editor and the Why panel.
+// catch across the account — and a warning when it would re-tag deposits already
+// matched to a building. Checked per tag, as the backend applies them: a
+// building move needs only that deposit's building to be automatic, a category
+// change only its category (a hand-set category doesn't lock the building).
+// `targetCostCenterId` / `targetCategoryId` are what the rule sets (null = that
+// tag isn't set by the rule). Shared by the Reconcile tab's editor and the Why panel.
 export function RulePatternReach({
   accountRows,
   pattern,
   onPattern,
   excludeId,
   targetCostCenterId,
+  targetCategoryId,
 }: {
   accountRows: Transaction[] | null;
   pattern: string;
   onPattern: (p: string) => void;
   excludeId: number;
-  targetCostCenterId?: number | null;
+  targetCostCenterId: number | null;
+  targetCategoryId: number | null;
 }) {
   const reach = useMemo(() => {
     if (!accountRows) return null;
     const hits = accountRows.filter((t) => ruleMatches(pattern, t.merchant, t.description_raw));
-    const reimbursements = hits.filter(
+    const onBuilding = hits.filter(
+      (t) => t.id !== excludeId && t.amount_cents > 0 && t.cost_center_kind === "business",
+    );
+    const moved = onBuilding.filter(
       (t) =>
-        t.id !== excludeId &&
-        t.amount_cents > 0 &&
-        t.cost_center_kind === "business" &&
+        targetCostCenterId != null &&
         t.cost_center_id !== targetCostCenterId &&
-        t.categorizer_source !== "manual_user" &&
         t.entity_source !== "manual_user",
     );
-    return { total: hits.length, reimbursements: reimbursements.length };
-  }, [accountRows, pattern, excludeId, targetCostCenterId]);
+    const recategorized = onBuilding.filter(
+      (t) =>
+        targetCategoryId != null &&
+        t.category_id !== targetCategoryId &&
+        t.categorizer_source !== "manual_user",
+    );
+    return {
+      total: hits.length,
+      moved: moved.length,
+      recategorized: recategorized.filter((t) => !moved.includes(t)).length,
+    };
+  }, [accountRows, pattern, excludeId, targetCostCenterId, targetCategoryId]);
 
   return (
     <div className="tag-rule">
@@ -84,12 +99,16 @@ export function RulePatternReach({
           ? "Counting…"
           : `matches ${reach.total} row${reach.total === 1 ? "" : "s"} on this account (now and in future imports)`}
       </span>
-      {reach !== null && reach.reimbursements > 0 && (
+      {reach !== null && reach.moved + reach.recategorized > 0 && (
         <div className="sign-warning">
-          ⚠️ It also matches {reach.reimbursements} deposit
-          {reach.reimbursements === 1 ? "" : "s"} already matched to{" "}
-          {targetCostCenterId != null ? "another" : "a"} building — the rule would re-tag{" "}
-          {reach.reimbursements === 1 ? "it" : "them"}. Make the pattern more specific.
+          ⚠️ It also matches {reach.moved + reach.recategorized} deposit
+          {reach.moved + reach.recategorized === 1 ? "" : "s"} already matched to a building — the
+          rule would{" "}
+          {reach.moved > 0 && `move ${reach.moved} to a different owner`}
+          {reach.moved > 0 && reach.recategorized > 0 && " and "}
+          {reach.recategorized > 0 &&
+            `change the category of ${reach.recategorized} (which can take it out of the building's balance)`}
+          . Make the pattern more specific.
         </div>
       )}
     </div>
@@ -250,12 +269,13 @@ export function CentralTagEditor({
         Make a rule: tag every reimbursement-account row containing
       </label>
       {makeRule && (
-        // Every row here is a non-reimbursement, so any building match is a re-tag.
         <RulePatternReach
           accountRows={accountRows}
           pattern={pattern}
           onPattern={setPattern}
           excludeId={row.id}
+          targetCostCenterId={costCenterId}
+          targetCategoryId={categoryId}
         />
       )}
 

@@ -160,6 +160,60 @@ def test_apply_rule_touches_only_its_matches_and_leaves_ai_tags_alone(session: S
     assert all(t.categorizer_source == "sentinel" for t in _by_desc(session, "CITI AUTOPAY"))
 
 
+def test_apply_rule_never_reasserts_an_older_rules_other_axis(session: Session):
+    # An older rule sets DELTA's owner (Joint); the operator then moved one DELTA
+    # charge elsewhere (e.g. Ask AI). Saving a NEW category-only rule for DELTA
+    # must not put that charge back on Joint — only the new rule's axis changes.
+    from app.ingest.service import run_ingest
+
+    card = session.query(Account).filter_by(kind="credit_card").one()
+    run_ingest(session, card, "card.csv", "Date,Description,Amount\n06/01/2026,DELTA AIR LINES,-300.00\n", CENTRAL_MAP)
+    session.add(
+        CategorizationObject(
+            kind="one_off_rule", name="old", vendor_mode="substring", vendor_pattern="DELTA AIR",
+            cost_center_id=_get(session, CostCenter, "joint").id,
+        )
+    )
+    session.flush()
+    recategorize(session)
+    (delta,) = _by_desc(session, "DELTA")
+    assert delta.cost_center_id == _get(session, CostCenter, "joint").id
+    delta.cost_center_id = _get(session, CostCenter, "maple-court").id
+    delta.entity_source, delta.entity_ref_id = "claude_api", None
+    session.flush()
+
+    _rule(session, "DELTA", scoped=False, category="travel", cc="needs-review")
+    new = session.query(CategorizationObject).filter_by(vendor_pattern="DELTA").one()
+    new.cost_center_id = None  # category-only
+    session.flush()
+    apply_rule(new.id, session)
+
+    assert delta.category_id == _get(session, Category, "travel").id
+    assert delta.cost_center_id == _get(session, CostCenter, "maple-court").id
+    assert delta.entity_source == "claude_api"
+
+
+def test_category_only_rule_keeps_building_attribution_at_import_and_rerun(session: Session):
+    # A scoped category-only rule matching a deposit sets the category, but the
+    # building still comes from the deposit's own name / learned payer.
+    central = _central(session)
+    session.add(
+        CategorizationObject(
+            kind="one_off_rule", name="ach", vendor_mode="substring", vendor_pattern="ACH DEPOSIT",
+            category_id=_get(session, Category, "travel").id, account_ids=json.dumps([central.id]),
+        )
+    )
+    session.flush()
+    run_central_ingest(session, central, "c.csv", STATEMENT, CENTRAL_MAP)
+    (dep,) = _by_desc(session, "ACH DEPOSIT")
+    maple = _get(session, CostCenter, "maple-court").id
+    assert dep.category_id == _get(session, Category, "travel").id
+    assert dep.cost_center_id == maple
+
+    recategorize(session)
+    assert dep.cost_center_id == maple
+
+
 # ─── Money out to review ───────────────────────────────────────────────────────
 
 

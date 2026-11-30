@@ -286,14 +286,13 @@ export function ImportPanel({
                 <label className="import-account">
                   <span>Card</span>
                   <select
-                    value={accountId ?? ""}
-                    onChange={(e) => {
-                      // A pending upload belongs to the card it was read for:
-                      // switching cards discards it (drop the file again).
-                      if (phase.kind === "mapping") reset();
-                      setAccountId(Number(e.target.value));
-                    }}
-                    disabled={phase.kind === "previewing" || phase.kind === "importing"}
+                    value={(phase.kind === "idle" ? accountId : uploadAccountRef.current ?? accountId) ?? ""}
+                    onChange={(e) => setAccountId(Number(e.target.value))}
+                    // An upload belongs to the card it was read for, through the
+                    // result screen and any Undo & re-map: switch cards once it's
+                    // done (Done / Cancel).
+                    disabled={phase.kind !== "idle"}
+                    title={phase.kind !== "idle" ? "Finish or cancel this import to switch cards" : undefined}
                   >
                     {accounts.map((a) => (
                       <option key={a.id} value={a.id}>
@@ -332,12 +331,12 @@ export function ImportPanel({
             />
           )}
 
-          {phase.kind === "mapping" && accountId != null && fileRef.current && (
+          {phase.kind === "mapping" && uploadAccountRef.current != null && fileRef.current && (
             <MappingForm
               key={phase.initial ? "remap" : "new"}
               preview={phase.preview}
               initial={phase.initial}
-              accountId={accountId}
+              accountId={uploadAccountRef.current}
               content={fileRef.current.content}
               contentB64={fileRef.current.contentB64}
               onCancel={reset}

@@ -26,6 +26,7 @@ deposits immediately move each building toward settled — no extra wiring.
 
 from __future__ import annotations
 
+import dataclasses
 import re
 from typing import Callable
 
@@ -199,23 +200,47 @@ def build_central_classifier(s: Session) -> Callable[[NormalizedRow], Categoriza
     rule_sentinels = categorizer.load_sentinels(s) if scoped_rules else None
 
     def classify(nr: NormalizedRow) -> CategorizationResult:
-        if scoped_rules and rule_sentinels is not None:
-            r = categorizer.categorize(
-                categorizer.TxnFacts(
-                    merchant=nr.merchant,
-                    description_raw=nr.description_raw,
-                    description_normalized=nr.description_normalized,
-                    amount_cents=nr.amount_cents,
-                    account_id=central_id,
-                ),
-                scoped_rules,
-                {},
-                rule_sentinels,
+        """The deposit / non-deposit classification below, with any scoped rule
+        laid over it **per axis**: a rule replaces only the axis it wins, so a
+        category-only rule still lets the payer map / building name set the
+        building (and vice versa)."""
+        res = _base(nr)
+        if not scoped_rules or rule_sentinels is None:
+            return res
+        r = categorizer.categorize(
+            categorizer.TxnFacts(
+                merchant=nr.merchant,
+                description_raw=nr.description_raw,
+                description_normalized=nr.description_normalized,
+                amount_cents=nr.amount_cents,
+                account_id=central_id,
+            ),
+            scoped_rules,
+            {},
+            rule_sentinels,
+        )
+        overlay: dict = {}
+        if r.categorizer_source in categorizer.RULE_SOURCES:
+            overlay.update(
+                category_id=r.category_id,
+                category_flag=r.category_flag,
+                categorizer_source=r.categorizer_source,
+                categorizer_ref_id=r.categorizer_ref_id,
+                categorizer_confidence=r.categorizer_confidence,
+                categorizer_explanation=r.categorizer_explanation,
             )
-            if r.categorizer_source in categorizer.RULE_SOURCES or (
-                r.entity_source in categorizer.RULE_SOURCES
-            ):
-                return r
+        if r.entity_source in categorizer.RULE_SOURCES:
+            overlay.update(
+                cost_center_id=r.cost_center_id,
+                entity_flag=r.entity_flag,
+                entity_source=r.entity_source,
+                entity_ref_id=r.entity_ref_id,
+                entity_confidence=r.entity_confidence,
+                entity_explanation=r.entity_explanation,
+            )
+        return dataclasses.replace(res, **overlay) if overlay else res
+
+    def _base(nr: NormalizedRow) -> CategorizationResult:
         if nr.amount_cents > 0:  # a deposit into the reimbursement account
             # 1) Learned payer → building map (the operator's explicit past
             # assignments) wins over the fuzzy name match — it's how a deposit
