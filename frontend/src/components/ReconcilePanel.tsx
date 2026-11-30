@@ -996,6 +996,7 @@ function ReconciliationRuns() {
                 <button
                   key={p.key}
                   className={`preset${preset === p.key ? " active" : ""}`}
+                  disabled={busy}
                   onClick={() => {
                     setPreset(p.key);
                     setGate(null);
@@ -1013,6 +1014,7 @@ function ReconciliationRuns() {
                     type="date"
                     className="field"
                     value={custom[0]}
+                    disabled={busy}
                     onChange={(e) => {
                       setCustom([e.target.value, custom[1]]);
                       setGate(null);
@@ -1025,6 +1027,7 @@ function ReconciliationRuns() {
                     type="date"
                     className="field"
                     value={custom[1]}
+                    disabled={busy}
                     onChange={(e) => {
                       setCustom([custom[0], e.target.value]);
                       setGate(null);
