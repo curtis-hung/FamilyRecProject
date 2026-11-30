@@ -398,3 +398,61 @@ def test_writeoff_endpoints_update_and_delete(session):
     with pytest.raises(HTTPException) as ei:
         delete_writeoff(999999, session)
     assert ei.value.status_code == 404
+
+
+# ─── Run continuity: skipped and overlapping periods ───────────────────────────
+
+
+AUG_START, AUG_END = date(2026, 8, 1), date(2026, 8, 31)
+
+
+def test_period_check_flags_a_skipped_month(session):
+    reconcile.compute_and_persist_run(session, WIN_START, WIN_END)  # June
+    # Running August next would leave July uncounted.
+    check = reconcile.period_check(session, AUG_START, AUG_END)
+    assert check.skipped == [(date(2026, 7, 1), date(2026, 7, 31))]
+    assert check.overlapping == []
+    # The very next month lines up.
+    assert reconcile.period_check(session, date(2026, 7, 1), date(2026, 7, 31)).skipped == []
+
+
+def test_period_check_flags_a_gap_before_a_later_run(session):
+    reconcile.compute_and_persist_run(session, AUG_START, AUG_END)
+    # A June run would become August's predecessor, dropping July.
+    assert reconcile.period_check(session, WIN_START, WIN_END).skipped == [
+        (date(2026, 7, 1), date(2026, 7, 31))
+    ]
+
+
+def test_period_check_ignores_days_another_run_covers(session):
+    reconcile.compute_and_persist_run(session, WIN_START, WIN_END)  # June
+    reconcile.compute_and_persist_run(session, date(2026, 7, 1), date(2026, 7, 15))
+    check = reconcile.period_check(session, AUG_START, AUG_END)
+    assert check.skipped == [(date(2026, 7, 16), date(2026, 7, 31))]
+
+
+def test_period_check_flags_overlap_but_not_a_rerun(session):
+    reconcile.compute_and_persist_run(session, WIN_START, WIN_END)
+    assert reconcile.period_check(session, WIN_START, WIN_END) == reconcile.PeriodCheck([], [])
+    check = reconcile.period_check(session, date(2026, 6, 15), date(2026, 7, 15))
+    assert check.overlapping == [(WIN_START, WIN_END)]
+
+
+def test_create_run_blocks_on_a_skipped_period_then_runs_when_ignored(session):
+    from fastapi import HTTPException
+
+    from app.reconcile_api import RunCreate, coverage_check, create_run
+
+    _txn(session, _cc(session, "maple-court"), -50000, d=date(2026, 8, 15))
+    create_run(RunCreate(window_start=WIN_START, window_end=WIN_END, ignore_coverage=True), session)
+
+    aug = RunCreate(window_start=AUG_START, window_end=AUG_END, ignore_coverage=True)
+    check = coverage_check(aug, session)
+    assert check.skipped_periods == [(date(2026, 7, 1), date(2026, 7, 31))]
+
+    with pytest.raises(HTTPException) as ei:
+        create_run(aug, session)
+    assert ei.value.status_code == 409 and "2026-07-01" in ei.value.detail
+
+    aug.ignore_period_check = True
+    assert create_run(aug, session).total_outstanding_cents == 50000

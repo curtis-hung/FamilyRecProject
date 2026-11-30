@@ -4,6 +4,11 @@ What was built, slice by slice — **newest first**. Moved out of `docs/current-
 
 ---
 
+### Runs must line up + CI (2026-11-29)
+- **Skipped / overlapping periods are caught before a run.** `reconcile.period_check` finds days between the new window and its neighbouring runs that no run covers, and saved runs that overlap it. The coverage check returns them (`skipped_periods`, `overlapping_runs`), `POST /runs` answers 409 unless `ignore_period_check`, and the Reconcile tab lists them in the coverage box with **Run anyway**.
+- **CI:** GitHub Actions (`.github/workflows/ci.yml`) runs pytest, `tsc` + `vite build`, and Playwright on every PR.
+- Tests: 5 new in `test_reconcile`; e2e test 5 checks that a November run after September flags October. 252 pytest, 8/8 Playwright, `tsc` + `vite build` clean.
+
 ### Dashboards: balance chart + filterable activity (2026-11-03)
 - **The building sparkline drew a flat line** for anything older than 12 weeks: it always plotted the last 12 weeks ending today, and the trainer's statements are from 2025. The backend now sends the balance after each day it changed (since the reconciliation start, ending today); the new `BalanceChart` plots the **selected window** (30d / 90d / 1y / All / Custom) as a step line of "owed to the family", with a settled (zero) line, labelled amounts and dates, hover readout in words, and "No change in this window" when flat.
 - **Activity table** (was "Recent activity"): search (merchant, category, date, amount), **All / Charges / Money in**, a category filter, sortable columns, own scroll box, and a "N of M · net $X" count. The list now reaches back 2,000 rows (was 200) so filtering doesn't miss older ones.

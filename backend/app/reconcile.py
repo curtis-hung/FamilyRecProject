@@ -187,6 +187,40 @@ def coverage_gaps(
     return gaps
 
 
+# ─── Run continuity: skipped and overlapping periods ───────────────────────────
+
+
+@dataclass
+class PeriodCheck:
+    skipped: list[tuple[date, date]]  # days next to this window that no run covers
+    overlapping: list[tuple[date, date]]  # windows of other runs that overlap this one
+
+
+def period_check(s: Session, window_start: date, window_end: date) -> PeriodCheck:
+    """Would a run over this window line up with the saved runs?
+
+    Carry-forward links each run to the latest run ending before it starts (see
+    :func:`recompute_all`), so days between two runs are never counted, and a run
+    that overlaps another doesn't receive that run's balance. Either way money
+    silently drops out of the chain. Re-running an identical window is an update,
+    not an overlap."""
+    others = [
+        (r.window_start, r.window_end)
+        for r in s.query(ReconciliationRun).all()
+        if (r.window_start, r.window_end) != (window_start, window_end)
+    ]
+    one_day = timedelta(days=1)
+    skipped: list[tuple[date, date]] = []
+    ends_before = [e for _, e in others if e < window_start]
+    if ends_before:
+        skipped += _uncovered(others, max(ends_before) + one_day, window_start - one_day)
+    starts_after = [st for st, _ in others if st > window_end]
+    if starts_after:
+        skipped += _uncovered(others, window_end + one_day, min(starts_after) - one_day)
+    overlapping = sorted((st, e) for st, e in others if st <= window_end and e >= window_start)
+    return PeriodCheck(skipped=skipped, overlapping=overlapping)
+
+
 # ─── Deposits awaiting a building (Reconcile-tab attribution queue) ─────────────
 
 

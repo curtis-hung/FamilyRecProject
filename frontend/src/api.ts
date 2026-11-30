@@ -749,6 +749,8 @@ export interface ReconCoverageGap {
 }
 export interface ReconCoverageCheck {
   gaps: ReconCoverageGap[];
+  skipped_periods: [string, string][]; // days between this window and the saved runs
+  overlapping_runs: [string, string][]; // saved runs' windows that overlap this one
 }
 export interface DepositMapEntry {
   id: number;
@@ -873,6 +875,7 @@ export const api = {
     window_end: string;
     lag_buffer_days?: number;
     ignore_coverage?: boolean;
+    ignore_period_check?: boolean;
   }) => sendJson<ReconRunDetail>("POST", "/api/reconciliation/runs", body),
   reconCoverageCheck: (body: { window_start: string; window_end: string; lag_buffer_days?: number }) =>
     sendJson<ReconCoverageCheck>("POST", "/api/reconciliation/coverage-check", body),

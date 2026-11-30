@@ -196,6 +196,14 @@ test("reconcile: a named deposit is attributed and a run reports the balance", a
   await expect(side).toContainText("Owed to family $327.44");
   await page.keyboard.press("Escape");
   await expect(report.locator("tr", { hasText: BUILDING })).toContainText("Owed to family $327.44");
+
+  // Skipping October would drop its activity from the carry-forward chain, so the run asks first.
+  await runForm.getByLabel("From").fill("2026-11-01");
+  await runForm.getByLabel("To").fill("2026-11-30");
+  await runForm.getByRole("button", { name: "Run reconciliation" }).click();
+  await expect(page.locator(".recon-coverage-gate")).toContainText("no run covers 2026-10-01 → 2026-10-31");
+  await page.locator(".recon-coverage-gate").getByRole("button", { name: "Cancel" }).click();
+  await expect(page.locator(".recon-coverage-gate")).toHaveCount(0);
 });
 
 test("a remembered layout can be undone and re-mapped", async () => {
