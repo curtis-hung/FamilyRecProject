@@ -12,8 +12,10 @@ import {
   type Category,
   type CostCenter,
   type FlagColor,
+  type Transaction,
   type TransactionDetail,
 } from "../api";
+import { RulePatternReach, suggestPattern } from "./CentralTagEditor";
 
 const SOURCE_LABEL: Record<string, string> = {
   recurring_expectation: "Recurring bill",
@@ -25,7 +27,19 @@ const SOURCE_LABEL: Record<string, string> = {
   manual_user: "You set this",
   sentinel: "Unresolved",
   historical_seed: "Historical import",
+  // Reimbursement account (Reconcile tab).
+  central_deposit: "Reimbursement deposit",
+  deposit_map: "Learned payer (Reconcile)",
+  deposit_split: "Split deposit (Reconcile)",
 };
+
+// The "Make a rule" pattern. Reimbursement-account rows use the same short
+// pattern as the Reconcile tab ("CITI AUTOPAY", not the whole line with its
+// changing ID numbers), so the rule actually catches next month's rows.
+function rulePatternFor(d: TransactionDetail): string {
+  const text = d.merchant ?? d.description_raw;
+  return (d.reimbursement_account ? suggestPattern(d.description_raw) : text).toLowerCase().trim();
+}
 
 function Pill({ flag }: { flag: FlagColor }) {
   return <span className={`flag-pill flag-${flag}`} title={flag} />;
@@ -84,6 +98,11 @@ export function TransactionPanel({
   const [confirming, setConfirming] = useState(false);
   const [asking, setAsking] = useState(false);
   const [ruleMsg, setRuleMsg] = useState<string | null>(null);
+  // Reimbursement-account rows review the rule first (editable pattern + what it
+  // would catch), as on the Reconcile tab: a short bank prefix like "ach deposit"
+  // could otherwise re-tag deposits that belong to other buildings.
+  const [reviewPattern, setReviewPattern] = useState<string | null>(null);
+  const [accountRows, setAccountRows] = useState<Transaction[] | null>(null);
   const closeRef = useRef<HTMLButtonElement>(null);
 
   const load = useCallback(async () => {
@@ -95,6 +114,8 @@ export function TransactionPanel({
 
   useEffect(() => {
     setD(null);
+    setReviewPattern(null);
+    setAccountRows(null);
     load().catch((e: Error) => setError(e.message));
   }, [load]);
 
@@ -162,21 +183,46 @@ export function TransactionPanel({
     }
   }
 
-  async function saveAsRule() {
+  function ruleTargets(row: TransactionDetail): { catId: number | null; ccId: number | null } {
+    const cat = categories.find((c) => c.id === row.category_id);
+    const cc = costCenters.find((c) => c.id === row.cost_center_id);
+    return {
+      catId: cat && !cat.is_sentinel ? row.category_id : null,
+      ccId: cc && !cc.is_sentinel ? row.cost_center_id : null,
+    };
+  }
+
+  // "Save as a rule": card rows save at once; reimbursement-account rows open the
+  // review step first.
+  function startRule() {
     if (!d) return;
-    const cat = categories.find((c) => c.id === d.category_id);
-    const cc = costCenters.find((c) => c.id === d.cost_center_id);
-    const catId = cat && !cat.is_sentinel ? d.category_id : null;
-    const ccId = cc && !cc.is_sentinel ? d.cost_center_id : null;
+    const { catId, ccId } = ruleTargets(d);
     if (!catId && !ccId) {
       setError("Set a real category or cost center on this row first, then save the rule.");
       return;
     }
-    const pattern = (d.merchant ?? d.description_raw).toLowerCase().trim();
     setError(null);
     setRuleMsg(null);
+    if (!d.reimbursement_account) {
+      saveAsRule(rulePatternFor(d));
+      return;
+    }
+    setReviewPattern(rulePatternFor(d));
+    if (accountRows === null) {
+      api
+        .listTransactions({ flag: "all", account_id: d.account_id, limit: 5000 })
+        .then((r) => setAccountRows(r.rows))
+        .catch((e: Error) => setError(e.message));
+    }
+  }
+
+  async function saveAsRule(rawPattern: string) {
+    if (!d) return;
+    const { catId, ccId } = ruleTargets(d);
+    const pattern = rawPattern.trim().toLowerCase();
+    if (!pattern) return;
     try {
-      await api.createRule({
+      const rule = await api.createRule({
         kind: "one_off_rule",
         name: `Rule: ${pattern}`.slice(0, 120),
         vendor_mode: "substring",
@@ -185,8 +231,14 @@ export function TransactionPanel({
         cost_center_id: ccId,
         account_ids: [d.account_id],
       });
-      await api.recategorize();
-      setRuleMsg(`Saved a rule — any “${pattern}” charge tags this way. Edit it in the Rules tab.`);
+      // Only the rows this rule matches change (not a global re-run).
+      const res = await api.applyRule(rule.id);
+      setReviewPattern(null);
+      setRuleMsg(
+        `Saved a rule — any “${pattern}” row tags this way` +
+          (res.updated > 0 ? ` (${res.updated} other row${res.updated === 1 ? "" : "s"} updated)` : "") +
+          ". Edit it in the Rules tab.",
+      );
       onSaved();
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
@@ -225,6 +277,25 @@ export function TransactionPanel({
               </div>
             )}
           </div>
+
+          {/* Reimbursement-account rows: how tagging here maps to the Reconcile tab. */}
+          {d.split_portion ? (
+            <div className="why-central">
+              🏦 One building's part of a <strong>split deposit</strong>. Change or undo the split on the{" "}
+              <strong>Reconcile</strong> tab (Split deposits) — undoing it replaces this row with the
+              original deposit.
+            </div>
+          ) : (
+            d.reimbursement_account && (
+              <div className="why-central">
+                🏦 <strong>Reimbursement account.</strong>{" "}
+                {d.amount_cents > 0
+                  ? "A reimbursement: set its cost center to the building it reimburses — same as Assign on the Reconcile tab, and it teaches the payer for next time. Not a reimbursement (a transfer, interest)? Use a category left out of totals, e.g. Transfer + Joint."
+                  : "Money out: a card payment or transfer takes a category left out of totals (e.g. Transfer + Joint) so it isn't counted twice; a real expense takes its person or building."}{" "}
+                It leaves the Reconcile tab's review list as soon as it's tagged.
+              </div>
+            )
+          )}
 
           <div className="why-axes">
             <Axis
@@ -297,6 +368,8 @@ export function TransactionPanel({
               Sends a scrubbed summary (no names or card numbers) to Claude for a category and a
               personal/business guess. Always yellow until you confirm. Needs an API key in
               Settings.
+              {d.reimbursement_account &&
+                " On the reimbursement account it only fills a blank — a building match, a rule or a split is never re-guessed."}
             </p>
             {(() => {
               const ai = d.events.find((e) => e.kind === "claude_api");
@@ -315,14 +388,39 @@ export function TransactionPanel({
 
           <div className="why-makerule">
             <h4>Make a rule</h4>
-            <button className="ghost" onClick={saveAsRule}>
-              Save as a rule
-            </button>
-            <p className="muted why-hint">
-              Turns this row's category/cost-center into a one-off rule (vendor contains “
-              {(d.merchant ?? d.description_raw).toLowerCase()}”) and applies it now. Edit or broaden
-              it in the Rules tab.
-            </p>
+            {reviewPattern === null ? (
+              <>
+                <button className="ghost" onClick={startRule}>
+                  Save as a rule
+                </button>
+                <p className="muted why-hint">
+                  {d.reimbursement_account
+                    ? "Turns this row's category/cost-center into a rule on the reimbursement account only. You'll check the pattern and what it matches before saving."
+                    : `Turns this row's category/cost-center into a one-off rule (vendor contains “${rulePatternFor(d)}”) and applies it to matching rows now. Edit or broaden it in the Rules tab.`}
+                </p>
+              </>
+            ) : (
+              <div className="why-rule-review">
+                <p className="muted why-hint">Tag every reimbursement-account row containing:</p>
+                <RulePatternReach
+                  accountRows={accountRows}
+                  pattern={reviewPattern}
+                  onPattern={setReviewPattern}
+                  excludeId={d.id}
+                  targetCostCenterId={ruleTargets(d).ccId}
+                  targetCategoryId={ruleTargets(d).catId}
+                  categories={categories}
+                />
+                <div className="mapping-actions">
+                  <button className="ghost" onClick={() => setReviewPattern(null)}>
+                    Cancel
+                  </button>
+                  <button onClick={() => saveAsRule(reviewPattern)} disabled={!reviewPattern.trim()}>
+                    Save rule
+                  </button>
+                </div>
+              </div>
+            )}
             {ruleMsg && (
               <div className="rules-notice" onClick={() => setRuleMsg(null)}>
                 {ruleMsg}
@@ -340,6 +438,10 @@ export function TransactionPanel({
                   <li key={i}>
                     <span className="muted">{new Date(e.created_at).toLocaleString()}</span> —{" "}
                     {e.kind.replace(/_/g, " ")}
+                    {/* A tie between two equally specific rules: name both. */}
+                    {e.kind === "rule_conflict" && e.payload?.tied_name
+                      ? ` (${e.payload.axis}): '${String(e.payload.name)}' ties with '${String(e.payload.tied_name)}'`
+                      : ""}
                   </li>
                 ))}
               </ul>

@@ -81,6 +81,12 @@ function FlagCell(params: ICellRendererParams<Transaction, FlagColor>) {
 function KindCell(params: ICellRendererParams<Transaction, string>) {
   const v = params.value;
   if (!v) return null;
+  // "Needs-Review" (a fixed, unrenameable placeholder) means personal vs business
+  // isn't decided yet — e.g. a reimbursement-account deposit not yet assigned.
+  // It's filed as personal internally, but calling it "Personal" misled.
+  if (params.data?.cost_center_name === "Needs-Review") {
+    return <span className="kind-badge kind-review">Needs review</span>;
+  }
   return <span className={`kind-badge kind-${v}`}>{v === "business" ? "Business" : "Personal"}</span>;
 }
 
@@ -495,7 +501,14 @@ export function TransactionsGrid({ active = true }: { active?: boolean }) {
           cost_center_id: patch.cost_center_id ?? null,
           account_ids: accountIds.size === 1 ? [[...accountIds][0]] : [],
         });
-        setNotice(`Saved rule "${rule.name}" — future matches tag automatically.`);
+        // Apply it to matching rows you didn't select too (as the Why panel and the
+        // Reconcile tab's "Make a rule" do), not just future imports. Only rows this
+        // rule matches change; other rows' tags (AI included) are left alone.
+        const res = await api.applyRule(rule.id);
+        setNotice(
+          `Saved rule "${rule.name}" — ${res.updated} more matching row${res.updated === 1 ? "" : "s"} ` +
+            "updated, and future matches tag automatically.",
+        );
       } else if (saveAsRule) {
         setNotice(
           "Applied. These rows don't share a common merchant, so no rule was saved — select rows from one merchant to auto-create one.",

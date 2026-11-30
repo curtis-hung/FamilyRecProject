@@ -108,6 +108,46 @@ test("card import: reversed signs are flagged, then fixed with the amount style"
   await expect(page.locator(".result-toast")).toContainText("Imported 5 new rows");
 });
 
+test("issuer template: a Citi download is recognised; a mis-mapping is flagged and fixed in one click", async () => {
+  const CITI_CSV = [
+    "Status,Date,Description,Debit,Credit",
+    "Cleared,09/12/2026,HOME DEPOT #4410,120.00,",
+    "Cleared,09/20/2026,ONLINE PAYMENT THANK YOU,,-500.00",
+  ].join("\n");
+
+  // Add the card right on the Import tab, choosing its issuer; it's selected at once.
+  // (Step away first: the previous test left the tab on its import result.)
+  await nav("Workspace").click();
+  await openImport("cards");
+  await page.getByRole("button", { name: "+ New card" }).click();
+  const newCard = page.locator(".new-card");
+  await newCard.getByLabel("Card name").fill("Citi card");
+  await newCard.getByLabel("Issuer").selectOption({ label: "Citi" });
+  await newCard.getByLabel("Last 4 (optional)").fill("7731");
+  await newCard.getByRole("button", { name: "Add card" }).click();
+  await expect(newCard).toHaveCount(0); // form closes once the card exists
+  const picker = page.locator(".import-account select");
+  await expect(picker.locator("option:checked")).toHaveText("Citi card (Citi ••7731)");
+  await dropFile("citi.csv", CITI_CSV);
+  const form = page.locator(".mapping");
+  // Recognised from its headers → Citi's Debit/Credit layout, nothing to warn about.
+  await expect(form.getByLabel(/Amount style/)).toHaveValue("debit_credit");
+  await expect(form.locator(".live-preview")).toContainText("-$120.00");
+  await expect(form.locator(".sign-warning")).toHaveCount(0);
+
+  // Mis-map it as one amount column → "looks like a Citi download", with the fix.
+  await form.getByLabel(/Amount style/).selectOption("positive_out");
+  await form.getByRole("combobox", { name: "Amount *", exact: true }).selectOption("Debit");
+  await expect(form.locator(".sign-warning").first()).toContainText("looks like a Citi download");
+  await form.getByRole("button", { name: "Use the Citi layout" }).click();
+  await expect(form.getByLabel(/Amount style/)).toHaveValue("debit_credit");
+  await expect(form.locator(".sign-warning")).toHaveCount(0);
+  await expect(form.locator(".live-preview")).toContainText("$500.00");
+
+  await form.getByRole("button", { name: "Import", exact: true }).click();
+  await expect(page.locator(".result-toast")).toContainText("Imported 2 new rows");
+});
+
 test("workspace grid shows the imported charges as money out", async () => {
   await nav("Workspace").click();
   const grid = page.locator(".ag-root");

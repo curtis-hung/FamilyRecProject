@@ -256,6 +256,10 @@ class TransactionDetailOut(TransactionOut):
     entity_confidence: Optional[float] = None
     entity_explanation: Optional[str] = None
     events: list[EventOut] = []
+    # Reimbursement-account rows behave a little differently in the Why panel
+    # (rules from it suggest a short pattern; split portions point to Reconcile).
+    reimbursement_account: bool = False
+    split_portion: bool = False
 
 
 def _ref_name(s: Session, source: str, ref_id: Optional[int]) -> Optional[str]:
@@ -275,6 +279,14 @@ def _ref_name(s: Session, source: str, ref_id: Optional[int]) -> Optional[str]:
         if g is None:
             return None
         return g.name or g.match_city or g.match_state
+    if source == "deposit_map":  # a learned payer → building attribution (Reconcile)
+        from app.models import DepositAttributionMap
+
+        m = s.get(DepositAttributionMap, ref_id)
+        return m.payer_key if m else None
+    if source == "central_deposit":  # matched a building's name in the deposit
+        c = s.get(CostCenter, ref_id)
+        return c.name if c else None
     return None
 
 
@@ -306,6 +318,8 @@ def _detail(s: Session, t: Transaction) -> TransactionDetailOut:
             )
             for e in events
         ],
+        reimbursement_account=t.source == CENTRAL_ACCOUNT_SOURCE,
+        split_portion=t.deposit_split_id is not None,
     )
 
 
@@ -457,9 +471,95 @@ def _validate_targets(
             raise HTTPException(status_code=400, detail=f"Cost center not found: {cost_center_id}")
 
 
+def _only_rule_axes(
+    t: Transaction, res: categorizer.CategorizationResult, rule
+) -> categorizer.CategorizationResult:
+    """``res`` with every axis that ``rule`` did NOT win put back to the row's
+    current tags — so applying one new rule never disturbs AI / learned /
+    default tags, nor re-asserts an older rule's choice on an axis the new rule
+    says nothing about. Normal precedence still decides whether it wins.
+
+    One exception: when the new rule sets an axis and *ties* the rule already
+    stored there (same winner, now flagged yellow as a conflict), the row keeps
+    its tag but takes the yellow flag, so the clash shows up for review."""
+    import dataclasses
+
+    def won(source: str, ref_id: Optional[int]) -> bool:
+        return source in categorizer.RULE_SOURCES and ref_id == rule.id
+
+    def tied(source, ref_id, flag, stored_source, stored_ref, sets_axis) -> bool:
+        return (
+            sets_axis
+            and source in categorizer.RULE_SOURCES
+            and (source, ref_id) == (stored_source, stored_ref)
+            and flag == "yellow"
+        )
+
+    # On a tie the categorizer's own explanation names both rules (winner +
+    # "Ties with …"), the same text a later "Re-run rules" writes, so it's used as is.
+    keep: dict = {}
+    # The rule-conflict events worth recording: only for axes this apply changes
+    # (one the new rule won, or a tie with the stored winner).
+    live_axes: set[str] = set()
+    if won(res.categorizer_source, res.categorizer_ref_id):
+        live_axes.add("category")
+    else:
+        keep.update(
+            category_id=t.category_id,
+            category_flag=t.category_flag,
+            categorizer_source=t.categorizer_source,
+            categorizer_ref_id=t.categorizer_ref_id,
+            categorizer_confidence=t.categorizer_confidence,
+            categorizer_explanation=t.categorizer_explanation,
+        )
+        if tied(
+            res.categorizer_source, res.categorizer_ref_id, res.category_flag,
+            t.categorizer_source, t.categorizer_ref_id, rule.category_id is not None,
+        ) and t.category_flag != "yellow":
+            keep["category_flag"] = "yellow"
+            keep["categorizer_explanation"] = res.categorizer_explanation
+            live_axes.add("category")
+    if won(res.entity_source, res.entity_ref_id):
+        live_axes.add("entity")
+    else:
+        keep.update(
+            cost_center_id=t.cost_center_id,
+            entity_flag=t.entity_flag,
+            entity_source=t.entity_source,
+            entity_ref_id=t.entity_ref_id,
+            entity_confidence=t.entity_confidence,
+            entity_explanation=t.entity_explanation,
+        )
+        if tied(
+            res.entity_source, res.entity_ref_id, res.entity_flag,
+            t.entity_source, t.entity_ref_id, rule.cost_center_id is not None,
+        ) and t.entity_flag != "yellow":
+            keep["entity_flag"] = "yellow"
+            keep["entity_explanation"] = res.entity_explanation
+            live_axes.add("entity")
+    keep["events"] = [
+        (kind, payload)
+        for kind, payload in res.events
+        if kind == "rule_conflict" and payload.get("axis") in live_axes
+    ]
+    return dataclasses.replace(res, **keep)
+
+
+def _apply_one_rule_result(s: Session, t: Transaction, res: categorizer.CategorizationResult, rule) -> bool:
+    """apply_result for "apply this one rule", which also records the rule
+    conflicts it surfaces (so the Why panel can say why a row turned yellow —
+    ingest does the same for new rows)."""
+    filtered = _only_rule_axes(t, res, rule)
+    changed = apply_result(t, filtered)
+    if changed:
+        for kind, payload in filtered.events:
+            s.add(TransactionEvent(transaction_id=t.id, kind=kind, payload_json=json.dumps(payload)))
+    return changed
+
+
 def _recategorize_one(
     s: Session, t: Transaction, rules, learned_map, account_defaults, sentinels, geo_rules,
-    central=None,
+    central=None, *, only_rule=None,
 ) -> bool:
     """Re-run the cascade on one transaction, per axis, preserving manual edits.
     Returns True if anything changed. Shared by recategorize + propagation.
@@ -476,20 +576,18 @@ def _recategorize_one(
     if t.source == CENTRAL_ACCOUNT_SOURCE:
         if central is None or t.deposit_split_id is not None:
             return False
-        return apply_result(
-            t,
-            central(
-                NormalizedRow(
-                    posted_date=t.posted_date,
-                    transaction_date=t.transaction_date,
-                    amount_cents=t.amount_cents,
-                    description_raw=t.description_raw,
-                    description_normalized=t.description_normalized,
-                    merchant=t.merchant,
-                    reference="",
-                )
-            ),
+        res = central(
+            NormalizedRow(
+                posted_date=t.posted_date,
+                transaction_date=t.transaction_date,
+                amount_cents=t.amount_cents,
+                description_raw=t.description_raw,
+                description_normalized=t.description_normalized,
+                merchant=t.merchant,
+                reference="",
+            )
         )
+        return apply_result(t, res) if only_rule is None else _apply_one_rule_result(s, t, res, only_rule)
     cat_manual = t.categorizer_source == "manual_user"
     ent_manual = t.entity_source == "manual_user"
     if cat_manual and ent_manual:
@@ -514,7 +612,7 @@ def _recategorize_one(
         sentinels,
         geo_rules,
     )
-    return apply_result(t, res)
+    return apply_result(t, res) if only_rule is None else _apply_one_rule_result(s, t, res, only_rule)
 
 
 def apply_result(
@@ -860,3 +958,57 @@ def recategorize(s: Session = Depends(get_session)) -> RecategorizeResult:
     )
     s.flush()
     return RecategorizeResult(updated=updated, total=len(txns))
+
+
+@router.post("/apply-rule/{rule_id}", response_model=RecategorizeResult)
+def apply_rule(rule_id: int, s: Session = Depends(get_session)) -> RecategorizeResult:
+    """Apply ONE rule to the rows it matches — the "Make a rule" / "Save as a
+    rule" follow-up in the grid, the Why panel and the Reconcile tab. Unlike the
+    global "Re-run rules", it touches only rows this rule matches, and on those
+    only the axes a rule decides (manual edits still win), so AI-assigned and
+    learned tags elsewhere are left alone. ``total`` is how many rows matched."""
+    from app.models import CategorizationObject
+
+    rule = s.get(CategorizationObject, rule_id)
+    if rule is None:
+        raise HTTPException(status_code=404, detail="Rule not found")
+    central_acct = s.query(Account).filter_by(kind="central").first()
+    central_id = central_acct.id if central_acct else None
+    candidates = [
+        t
+        for t in s.query(Transaction).all()
+        if categorizer.matches(
+            rule,
+            categorizer.TxnFacts(
+                merchant=t.merchant,
+                description_raw=t.description_raw,
+                description_normalized=t.description_normalized,
+                amount_cents=t.amount_cents,
+                account_id=t.account_id,
+            ),
+        )
+        # On the reimbursement account only rules that name it apply (decision
+        # 2026-10-07); an unscoped rule's match there is ignored.
+        and (
+            t.source != CENTRAL_ACCOUNT_SOURCE
+            or central_id in categorizer.rule_account_ids(rule)
+        )
+    ]
+    if not candidates:
+        return RecategorizeResult(updated=0, total=0)
+    rules = categorizer.load_rules(s)
+    learned_map = categorizer.load_learned_map(s)
+    account_defaults = categorizer.load_account_defaults(s)
+    geo_rules = categorizer.load_geography_rules(s)
+    sentinels = categorizer.load_sentinels(s)
+    central = _central_classifier(s) if any(t.source == CENTRAL_ACCOUNT_SOURCE for t in candidates) else None
+    updated = sum(
+        1
+        for t in candidates
+        if _recategorize_one(
+            s, t, rules, learned_map, account_defaults, sentinels, geo_rules, central,
+            only_rule=rule,
+        )
+    )
+    s.flush()
+    return RecategorizeResult(updated=updated, total=len(candidates))

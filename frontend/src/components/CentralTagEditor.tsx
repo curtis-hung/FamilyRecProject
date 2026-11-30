@@ -39,6 +39,91 @@ function ruleMatches(pattern: string, merchant: string | null, description: stri
   return p !== "" && `${merchant ?? ""} ${description}`.toLowerCase().includes(p);
 }
 
+// The editable rule pattern for a reimbursement-account rule, with what it would
+// catch across the account — and a warning when it would re-tag deposits already
+// matched to a building. Checked per tag, as the backend applies them: a
+// building move needs only that deposit's building to be automatic, a category
+// change only its category (a hand-set category doesn't lock the building).
+// `targetCostCenterId` / `targetCategoryId` are what the rule sets (null = that
+// tag isn't set by the rule); `categories` supplies each one's "In totals"
+// setting. The headline counts distinct deposits; owner moves and deposits that
+// would stop counting in any building's balance are reported independently (one
+// deposit can be both). Shared by the Reconcile tab's editor and the Why panel.
+export function RulePatternReach({
+  accountRows,
+  pattern,
+  onPattern,
+  excludeId,
+  targetCostCenterId,
+  targetCategoryId,
+  categories,
+}: {
+  accountRows: Transaction[] | null;
+  pattern: string;
+  onPattern: (p: string) => void;
+  excludeId: number;
+  targetCostCenterId: number | null;
+  targetCategoryId: number | null;
+  categories: Category[];
+}) {
+  const reach = useMemo(() => {
+    if (!accountRows) return null;
+    const excluded = new Set(categories.filter((c) => c.exclude_from_totals).map((c) => c.id));
+    const hits = accountRows.filter((t) => ruleMatches(pattern, t.merchant, t.description_raw));
+    const onBuilding = hits.filter(
+      (t) => t.id !== excludeId && t.amount_cents > 0 && t.cost_center_kind === "business",
+    );
+    const moves = (t: Transaction) =>
+      targetCostCenterId != null &&
+      t.cost_center_id !== targetCostCenterId &&
+      t.entity_source !== "manual_user";
+    const recategorizes = (t: Transaction) =>
+      targetCategoryId != null &&
+      t.category_id !== targetCategoryId &&
+      t.categorizer_source !== "manual_user";
+    // Counted in a building's balance now, but not after the rule.
+    const leavesTotals = (t: Transaction) =>
+      !excluded.has(t.category_id) && recategorizes(t) && excluded.has(targetCategoryId as number);
+    const affected = onBuilding.filter((t) => moves(t) || recategorizes(t));
+    const moved = onBuilding.filter(moves).length;
+    const dropped = onBuilding.filter(leavesTotals).length;
+    const otherRecat = onBuilding.filter((t) => recategorizes(t) && !leavesTotals(t)).length;
+    return { total: hits.length, affected: affected.length, moved, dropped, otherRecat };
+  }, [accountRows, pattern, excludeId, targetCostCenterId, targetCategoryId, categories]);
+
+  const effects: string[] = [];
+  if (reach) {
+    const n = (k: number) => `${k} deposit${k === 1 ? "" : "s"}`;
+    if (reach.moved > 0) effects.push(`move ${n(reach.moved)} to a different owner`);
+    if (reach.dropped > 0)
+      effects.push(`take ${n(reach.dropped)} out of every building's balance (a category left out of totals)`);
+    if (reach.otherRecat > 0) effects.push(`change the category of ${n(reach.otherRecat)}`);
+  }
+
+  return (
+    <div className="tag-rule">
+      <input
+        value={pattern}
+        onChange={(e) => onPattern(e.target.value)}
+        maxLength={200}
+        aria-label="Rule pattern"
+      />
+      <span className="muted">
+        {reach === null
+          ? "Counting…"
+          : `matches ${reach.total} row${reach.total === 1 ? "" : "s"} on this account (now and in future imports)`}
+      </span>
+      {reach !== null && reach.affected > 0 && (
+        <div className="sign-warning">
+          ⚠️ It also matches {reach.affected} deposit{reach.affected === 1 ? "" : "s"} already
+          matched to a building. The rule would {effects.join("; ")}. Make the pattern more
+          specific.
+        </div>
+      )}
+    </div>
+  );
+}
+
 export function CentralTagEditor({
   row,
   centralId,
@@ -88,22 +173,6 @@ export function CentralTagEditor({
   const category = categories.find((c) => c.id === categoryId);
   const who = costCenters.find((c) => c.id === costCenterId);
 
-  // What the rule would catch across this account — including reimbursements
-  // already matched to a building, which it would re-tag (not hand-set ones).
-  const reach = useMemo(() => {
-    if (!accountRows) return null;
-    const hits = accountRows.filter((t) => ruleMatches(pattern, t.merchant, t.description_raw));
-    const reimbursements = hits.filter(
-      (t) =>
-        t.id !== row.id &&
-        t.amount_cents > 0 &&
-        t.cost_center_kind === "business" &&
-        t.categorizer_source !== "manual_user" &&
-        t.entity_source !== "manual_user",
-    );
-    return { total: hits.length, reimbursements: reimbursements.length };
-  }, [accountRows, pattern, row.id]);
-
   async function save() {
     if (categoryId == null || costCenterId == null || !category || !who) return;
     setBusy(true);
@@ -114,7 +183,7 @@ export function CentralTagEditor({
         cost_center_id: costCenterId,
       });
       if (makeRule && pattern.trim()) {
-        await api.createRule({
+        const rule = await api.createRule({
           kind: "one_off_rule",
           name: `${pattern.trim()} → ${category.name}, ${who.name}`.slice(0, 120),
           vendor_mode: "substring",
@@ -124,7 +193,7 @@ export function CentralTagEditor({
           cost_center_id: costCenterId,
           notes: "Created from the Reconcile tab (reimbursement account).",
         });
-        const res = await api.recategorize();
+        const res = await api.applyRule(rule.id);
         onDone(
           `Tagged as ${category.name}, ${who.name}. Rule "${pattern.trim()}" created — ` +
             `${res.updated} more row${res.updated === 1 ? "" : "s"} updated.`,
@@ -209,26 +278,15 @@ export function CentralTagEditor({
         Make a rule: tag every reimbursement-account row containing
       </label>
       {makeRule && (
-        <div className="tag-rule">
-          <input
-            value={pattern}
-            onChange={(e) => setPattern(e.target.value)}
-            maxLength={200}
-            aria-label="Rule pattern"
-          />
-          <span className="muted">
-            {reach === null
-              ? "Counting…"
-              : `matches ${reach.total} row${reach.total === 1 ? "" : "s"} on this account (now and in future imports)`}
-          </span>
-          {reach !== null && reach.reimbursements > 0 && (
-            <div className="sign-warning">
-              ⚠️ It also matches {reach.reimbursements} deposit
-              {reach.reimbursements === 1 ? "" : "s"} already matched to a building — the rule would
-              re-tag {reach.reimbursements === 1 ? "it" : "them"}. Make the pattern more specific.
-            </div>
-          )}
-        </div>
+        <RulePatternReach
+          accountRows={accountRows}
+          pattern={pattern}
+          onPattern={setPattern}
+          excludeId={row.id}
+          targetCostCenterId={costCenterId}
+          targetCategoryId={categoryId}
+          categories={categories}
+        />
       )}
 
       <div className="split-summary">

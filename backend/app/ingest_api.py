@@ -81,7 +81,10 @@ class PreviewMappingIn(BaseModel):
     transaction_date: str = ""
     posted_date: Optional[str] = None
     amount_style: Optional[AmountStyle] = None
-    amount: str = ""
+    # Optional: the form sends null for a Debit/Credit layout. (Was `str = ""`,
+    # which rejected that with a 422, so the live preview never showed for any
+    # Debit/Credit statement — found 2026-11-18 by the Citi template e2e test.)
+    amount: Optional[str] = None
     debit: Optional[str] = None
     credit: Optional[str] = None
     description: list[str] = Field(default_factory=list)
@@ -131,6 +134,17 @@ class ErrorRowOut(BaseModel):
     reason: str
 
 
+class MappingWarningOut(BaseModel):
+    """A "this download looks mapped wrong" warning (app/ingest/checks.py)."""
+
+    code: str
+    message: str
+
+
+def _warnings_out(ws: list) -> list[MappingWarningOut]:
+    return [MappingWarningOut(code=w.code, message=w.message) for w in ws]
+
+
 class ImportResultOut(BaseModel):
     imported: int
     skipped: int
@@ -142,6 +156,7 @@ class ImportResultOut(BaseModel):
     signature: Optional[str]
     mapping_saved: bool
     sign_warning: Optional[str] = None
+    warnings: list[MappingWarningOut] = Field(default_factory=list)
 
 
 class NormalizedPreviewRowOut(BaseModel):
@@ -163,6 +178,11 @@ class NormalizedPreviewOut(BaseModel):
     row_errors: list[ErrorRowOut]
     mapping_error: Optional[str] = None
     sign_warning: Optional[str] = None
+    warnings: list[MappingWarningOut] = Field(default_factory=list)
+    # The recognised issuer layout, for the form's "Use the <issuer> layout".
+    template_key: Optional[str] = None
+    template_display: Optional[str] = None
+    template_mapping: Optional[dict] = None
 
 
 # ─── Helpers ───────────────────────────────────────────────────────────────────
@@ -275,6 +295,10 @@ def preview_import_rows(
         row_errors=[ErrorRowOut(line=e.line, reason=e.reason) for e in result.row_errors],
         mapping_error=result.mapping_error,
         sign_warning=result.sign_warning,
+        warnings=_warnings_out(result.warnings),
+        template_key=result.template_key,
+        template_display=result.template_display,
+        template_mapping=result.template_mapping,
     )
 
 
@@ -317,6 +341,7 @@ def run_import(
         signature=result.signature,
         mapping_saved=result.mapping_saved,
         sign_warning=result.sign_warning,
+        warnings=_warnings_out(result.warnings),
     )
 
 
@@ -400,7 +425,9 @@ def remap_info(account_id: int, s: Session = Depends(get_session)) -> RemapInfoO
                 signature=lay.signature,
                 headers=lay.headers,
                 mapping=lay.mapping,
-                suggested_mapping=adapter.suggest_mapping(lay.headers),
+                suggested_mapping=adapter.suggest_mapping(
+                    lay.headers, card_templates=acct.kind == "credit_card"
+                ),
                 files=[_file_out(f) for f in lay.files],
                 sample_content=lay.sample_content,
             )

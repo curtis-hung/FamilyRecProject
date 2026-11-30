@@ -256,17 +256,33 @@ def _specificity_key(rule: CategorizationObject) -> tuple:
 
 def _pick_best(
     matches: list[CategorizationObject],
-) -> tuple[Optional[CategorizationObject], bool]:
-    """Return (best, is_conflict). Conflict = the top two are equally specific."""
+) -> tuple[Optional[CategorizationObject], Optional[CategorizationObject]]:
+    """Return (best, rival). ``rival`` is the runner-up when the top two are
+    equally specific (a conflict: best wins only on the id tiebreaker), else None."""
     if not matches:
-        return None, False
+        return None, None
     ordered = sorted(matches, key=_specificity_key)
     best = ordered[0]
     if len(ordered) > 1:
         # Ignore the id tiebreaker when deciding "equally specific".
         if _specificity_key(best)[:3] == _specificity_key(ordered[1])[:3]:
-            return best, True
-    return best, False
+            return best, ordered[1]
+    return best, None
+
+
+def _conflict_note(rival: CategorizationObject) -> str:
+    """Appended to a rule match's explanation when another rule ties it."""
+    return f" Ties with the rule '{rival.name}' (equally specific) — check which one should apply."
+
+
+def _conflict_payload(axis: str, best: CategorizationObject, rival: CategorizationObject) -> dict:
+    return {
+        "axis": axis,
+        "rule_id": best.id,
+        "name": best.name,
+        "tied_rule_id": rival.id,
+        "tied_name": rival.name,
+    }
 
 
 # ─── Geography matching (entity-cascade layer 3, §3.2 / §3.3) ──────────────────
@@ -343,7 +359,7 @@ def _match_geography(
 
 def _resolve_axis(
     matching: list[CategorizationObject], attr: str
-) -> tuple[Optional[CategorizationObject], str, bool]:
+) -> tuple[Optional[CategorizationObject], str, Optional[CategorizationObject]]:
     """Best matching rule that *sets* this axis (recurring beats one-off).
 
     `attr` is 'category_id' or 'cost_center_id'. A rule that leaves the axis
@@ -358,7 +374,7 @@ def _resolve_axis(
     best_one, one_conflict = _pick_best(one)
     if best_one is not None:
         return best_one, "one_off_rule", one_conflict
-    return None, "", False
+    return None, "", None
 
 
 def categorize(
@@ -383,7 +399,8 @@ def categorize(
         categorizer_confidence: Optional[float] = 1.0
         categorizer_explanation = f"Matched {cat_source.replace('_', ' ')} '{cat_rule.name}'."
         if cat_conflict:
-            events.append(("rule_conflict", {"axis": "category", "rule_id": cat_rule.id, "name": cat_rule.name}))
+            categorizer_explanation += _conflict_note(cat_conflict)
+            events.append(("rule_conflict", _conflict_payload("category", cat_rule, cat_conflict)))
     elif learned is not None:
         conf = learned_confidence(learned.occurrence_count)
         category_id = learned.category_id
@@ -412,7 +429,8 @@ def categorize(
         entity_confidence: Optional[float] = 1.0
         entity_explanation = f"Matched {ent_source.replace('_', ' ')} '{ent_rule.name}'."
         if ent_conflict:
-            events.append(("rule_conflict", {"axis": "entity", "rule_id": ent_rule.id, "name": ent_rule.name}))
+            entity_explanation += _conflict_note(ent_conflict)
+            events.append(("rule_conflict", _conflict_payload("entity", ent_rule, ent_conflict)))
         # A recurring expectation on an unexpected card still matches, but yellow (§3.2).
         if (
             ent_source == "recurring_expectation"

@@ -24,9 +24,9 @@ Nothing is marked approved unless the trainer said so. Record the date when they
 
 ## In progress
 
-Nothing in flight — everything is merged to `main` (2026-11-03).
+- 2026-11-18: **Issuer templates + "looks mapped wrong" warnings** (Chase, Citi, Amex, Discover, Capital One, BofA, U.S. Bank, Apple Card, Barclays, Wells Fargo), plus a fix for Debit/Credit files never getting a live preview. PR open; needs V10.
 
-**Recently shipped** (details in the changelog): UI overhaul (PRs #3, #5: Dashboards side by side, balances in words, Import tab 💳/🏦, searchable review queues, reconciliation runs redesign, in-app confirm dialogs everywhere) · reimbursement account's other activity: "In totals" categories, account-scoped rules, Money out to review (PR #2) · real DB transactions · Fix mapping after import (PR #1) · Windows dev environment + `dev.ps1`.
+**Recently shipped** (details in the changelog): Dashboards balance chart + filterable activity (PR #7) · UI overhaul (PRs #3, #5: Dashboards side by side, balances in words, Import tab 💳/🏦, searchable review queues, reconciliation runs redesign, in-app confirm dialogs everywhere) · reimbursement account's other activity: "In totals" categories, account-scoped rules, Money out to review (PR #2) · real DB transactions · Fix mapping after import (PR #1) · Windows dev environment + `dev.ps1`.
 ## Verification owed (the ledger)
 
 Click-throughs the trainer still owes. **Gate (house rules): no new feature slice while more than 5 are open.** Tick off any you've already done in real use; the `e2e` column shows what the automated browser tests already cover.
@@ -34,6 +34,7 @@ Click-throughs the trainer still owes. **Gate (house rules): no new feature slic
 | # | Area (slices) | What to click through | e2e covers |
 |---|---|---|---|
 | V5 | Historical tab (1B.1) | Steps 1–4 on the real workbook; open the exported `seed.db` | — |
+| V10 | Issuer templates + warnings (2026-11-18) | Import a real download from each issuer you use: it's recognised (right columns + amount style suggested), no warnings when it's right; set a card's Bank to its issuer; try one wrong card / wrong style and see the warning + "Use the <issuer> layout" | Citi download recognised → mis-mapped → one-click fix → imported |
 | V6 | Reconcile tab (Phase 2 A–C; redesigned 2026-10-08) | Bank statement via **Import → 🏦**, queue search/sort, run "Next unreconciled" + coverage gate, write-off dialog (partial amount) + undo in the side panel, split a deposit + undo; Dashboards side by side | Bank import → auto-attribution → custom-window run via coverage gate → report → partial write-off → undo |
 
 **Closed:** V7 import amount styles (trainer confirmed real files import with correct signs, 2026-10-06). V3 accounts + import history (trainer confirmed 2026-10-06; delete needs a regular browser — the in-app preview pane auto-cancels `window.confirm`). V8 fix mapping (trainer confirmed on the real Cap1 file, 2026-10-07). V2 rules tab (trainer confirmed 2026-10-07). V4 dashboards (trainer confirmed 2026-10-07). V1 workspace grid (trainer confirmed 2026-11-03). V9 reimbursement account's other activity (trainer confirmed 2026-11-18).

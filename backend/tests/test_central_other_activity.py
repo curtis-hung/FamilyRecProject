@@ -21,7 +21,7 @@ from sqlalchemy.orm import Session
 from app import dashboards, reconcile
 from app.ingest.central import run_central_ingest
 from app.models import Account, Base, CategorizationObject, Category, CostCenter, Transaction
-from app.transactions_api import recategorize
+from app.transactions_api import apply_rule, recategorize
 
 CENTRAL_MAP = {"transaction_date": "Date", "amount": "Amount", "description": ["Description"]}
 STATEMENT = """Date,Description,Amount
@@ -124,6 +124,160 @@ def test_rerun_rules_reaches_existing_central_rows_but_not_manual_or_split(sessi
     assert second.category_id == _get(session, Category, "travel").id  # hand-set wins
     (dep,) = _by_desc(session, "ACH DEPOSIT")
     assert dep.cost_center_id == _get(session, CostCenter, "maple-court").id
+
+
+def test_apply_rule_touches_only_its_matches_and_leaves_ai_tags_alone(session: Session):
+    # "Make a rule" (grid / Why panel / Reconcile) applies just the new rule: rows
+    # it doesn't match keep their AI tags, which a global "Re-run rules" would reset.
+    from app.ingest.service import run_ingest
+
+    card = session.query(Account).filter_by(kind="credit_card").one()
+    run_ingest(
+        session, card, "card.csv",
+        "Date,Description,Amount\n06/01/2026,DELTA AIR LINES,-300.00\n06/02/2026,CORNER BISTRO,-40.00\n",
+        CENTRAL_MAP,
+    )
+    run_central_ingest(session, _central(session), "c.csv", STATEMENT, CENTRAL_MAP)
+    (bistro,) = _by_desc(session, "CORNER BISTRO")
+    bistro.category_id = _get(session, Category, "travel").id
+    bistro.categorizer_source, bistro.category_flag = "claude_api", "yellow"
+    session.flush()
+
+    # An unscoped card rule matching "DELTA" — and, by substring, nothing else.
+    _rule(session, "DELTA", scoped=False, category="travel")
+    rule = session.query(CategorizationObject).filter_by(vendor_pattern="DELTA").one()
+    res = apply_rule(rule.id, session)
+
+    (delta,) = _by_desc(session, "DELTA")
+    assert delta.categorizer_source == "one_off_rule"
+    assert (bistro.categorizer_source, bistro.category_flag) == ("claude_api", "yellow")
+    assert res.total == 1 and res.updated == 1
+
+    # An unscoped rule never reaches reimbursement-account rows, even on a match.
+    _rule(session, "CITI AUTOPAY", scoped=False, category="travel")
+    rule = session.query(CategorizationObject).filter_by(vendor_pattern="CITI AUTOPAY").one()
+    assert apply_rule(rule.id, session).total == 0
+    assert all(t.categorizer_source == "sentinel" for t in _by_desc(session, "CITI AUTOPAY"))
+
+
+def test_apply_rule_never_reasserts_an_older_rules_other_axis(session: Session):
+    # An older rule sets DELTA's owner (Joint); the operator then moved one DELTA
+    # charge elsewhere (e.g. Ask AI). Saving a NEW category-only rule for DELTA
+    # must not put that charge back on Joint — only the new rule's axis changes.
+    from app.ingest.service import run_ingest
+
+    card = session.query(Account).filter_by(kind="credit_card").one()
+    run_ingest(session, card, "card.csv", "Date,Description,Amount\n06/01/2026,DELTA AIR LINES,-300.00\n", CENTRAL_MAP)
+    session.add(
+        CategorizationObject(
+            kind="one_off_rule", name="old", vendor_mode="substring", vendor_pattern="DELTA AIR",
+            cost_center_id=_get(session, CostCenter, "joint").id,
+        )
+    )
+    session.flush()
+    recategorize(session)
+    (delta,) = _by_desc(session, "DELTA")
+    assert delta.cost_center_id == _get(session, CostCenter, "joint").id
+    delta.cost_center_id = _get(session, CostCenter, "maple-court").id
+    delta.entity_source, delta.entity_ref_id = "claude_api", None
+    session.flush()
+
+    _rule(session, "DELTA", scoped=False, category="travel", cc="needs-review")
+    new = session.query(CategorizationObject).filter_by(vendor_pattern="DELTA").one()
+    new.cost_center_id = None  # category-only
+    session.flush()
+    apply_rule(new.id, session)
+
+    assert delta.category_id == _get(session, Category, "travel").id
+    assert delta.cost_center_id == _get(session, CostCenter, "maple-court").id
+    assert delta.entity_source == "claude_api"
+
+
+def test_apply_rule_flags_a_tie_with_the_stored_rule_yellow(session: Session):
+    # A new rule exactly as specific as the one already tagging a row: the older
+    # rule keeps winning, but the row turns yellow so the clash gets reviewed.
+    from app.ingest.service import run_ingest
+
+    card = session.query(Account).filter_by(kind="credit_card").one()
+    run_ingest(session, card, "card.csv", "Date,Description,Amount\n06/01/2026,DELTA AIR LINES,-300.00\n", CENTRAL_MAP)
+    for pattern, cat in (("DELTA", "travel"), ("DELTA AIR", "transfer")):
+        session.add(
+            CategorizationObject(
+                kind="one_off_rule", name=pattern, vendor_mode="substring", vendor_pattern=pattern,
+                category_id=_get(session, Category, cat).id, account_ids=json.dumps([card.id]),
+            )
+        )
+        session.flush()
+        if cat == "travel":
+            recategorize(session)
+    (delta,) = _by_desc(session, "DELTA")
+    assert (delta.category_id, delta.category_flag) == (_get(session, Category, "travel").id, "green")
+    entity_before = (delta.cost_center_id, delta.entity_flag, delta.entity_source)
+
+    new = session.query(CategorizationObject).filter_by(vendor_pattern="DELTA AIR").one()
+    apply_rule(new.id, session)
+    assert delta.category_id == _get(session, Category, "travel").id  # older rule still wins
+    assert delta.category_flag == "yellow"
+    assert (delta.cost_center_id, delta.entity_flag, delta.entity_source) == entity_before
+    # …and says why: the explanation names the tying rule, and the history has it.
+    from app.models import TransactionEvent
+
+    assert "Ties with the rule 'DELTA AIR'" in delta.categorizer_explanation
+    conflicts = lambda: session.query(TransactionEvent).filter_by(  # noqa: E731
+        transaction_id=delta.id, kind="rule_conflict"
+    ).count()
+    session.flush()
+    assert conflicts() == 1
+    apply_rule(new.id, session)  # applying again changes nothing
+    session.flush()
+    assert conflicts() == 1
+    assert delta.categorizer_explanation.count("Ties with") == 1
+    # A later global "Re-run rules" keeps naming the rival (the categorizer itself
+    # does), and the history entry carries both rules.
+    recategorize(session)
+    assert "Ties with the rule 'DELTA AIR'" in delta.categorizer_explanation
+    import json as _json
+
+    ev = session.query(TransactionEvent).filter_by(transaction_id=delta.id, kind="rule_conflict").first()
+    payload = _json.loads(ev.payload_json)
+    assert (payload["name"], payload["tied_name"]) == ("DELTA", "DELTA AIR")
+
+
+def test_tied_scoped_rules_on_import_record_the_conflict(session: Session):
+    from app.models import TransactionEvent
+
+    for pattern in ("CITI AUTOPAY", "CITI AUTOPAY DES"):
+        _rule(session, pattern, scoped=True)
+    session.query(CategorizationObject).filter_by(vendor_pattern="CITI AUTOPAY DES").one().category_id = (
+        _get(session, Category, "travel").id
+    )
+    session.flush()
+    run_central_ingest(session, _central(session), "c.csv", STATEMENT, CENTRAL_MAP)
+    first = _by_desc(session, "CITI AUTOPAY")[0]
+    assert first.category_flag == "yellow"
+    kinds = [e.kind for e in session.query(TransactionEvent).filter_by(transaction_id=first.id)]
+    assert "rule_conflict" in kinds
+
+
+def test_category_only_rule_keeps_building_attribution_at_import_and_rerun(session: Session):
+    # A scoped category-only rule matching a deposit sets the category, but the
+    # building still comes from the deposit's own name / learned payer.
+    central = _central(session)
+    session.add(
+        CategorizationObject(
+            kind="one_off_rule", name="ach", vendor_mode="substring", vendor_pattern="ACH DEPOSIT",
+            category_id=_get(session, Category, "travel").id, account_ids=json.dumps([central.id]),
+        )
+    )
+    session.flush()
+    run_central_ingest(session, central, "c.csv", STATEMENT, CENTRAL_MAP)
+    (dep,) = _by_desc(session, "ACH DEPOSIT")
+    maple = _get(session, CostCenter, "maple-court").id
+    assert dep.category_id == _get(session, Category, "travel").id
+    assert dep.cost_center_id == maple
+
+    recategorize(session)
+    assert dep.cost_center_id == maple
 
 
 # ─── Money out to review ───────────────────────────────────────────────────────

@@ -124,6 +124,35 @@ def test_canonical_category_and_personal_entity(session):
     assert t.entity_source == "claude_api" and t.entity_flag == "yellow"
 
 
+def test_ask_ai_never_reguesses_reimbursement_account_attribution(session):
+    # A reimbursement-account deposit matched to Building 1 (by the central
+    # classifier) must survive "Ask AI" (force=True): on that account the AI only
+    # fills a blank axis, so Reconcile-tab work isn't undone (2026-11-18).
+    t = _sentinel_txn(
+        session,
+        amount_cents=50000,
+        category_id=_cat(session, "travel"),  # any non-sentinel category
+        cost_center_id=_cc(session, "building-1"),
+        category_flag="green",
+        entity_flag="green",
+        categorizer_source="central_deposit",
+        entity_source="central_deposit",
+        source="csv_central",
+    )
+    clf = _classifier(
+        session,
+        category=CategoryDecision(category="Groceries", is_new_category=False, confidence=0.95, reasoning="x"),
+        entity=EntityDecision(cost_center="personal", confidence=0.9, reasoning="x"),
+    )
+    assert clf.classify_txn(session, t, force=True).changed is False
+    assert (t.category_id, t.cost_center_id) == (_cat(session, "travel"), _cc(session, "building-1"))
+
+    # …but a blank axis on that account is still filled.
+    u = _sentinel_txn(session, source="csv_central", dedupe_key="k2", amount_cents=-90000)
+    assert clf.classify_txn(session, u, force=True).changed is True
+    assert u.category_id == _cat(session, "groceries")
+
+
 def test_low_confidence_is_red(session):
     t = _sentinel_txn(session)
     clf = _classifier(

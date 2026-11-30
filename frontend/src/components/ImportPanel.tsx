@@ -23,6 +23,7 @@ import {
   formatCents,
   type Account,
   type AmountStyle,
+  type Bank,
   type ColumnMapping,
   type ImportPreview,
   type ImportResult,
@@ -70,6 +71,13 @@ export function ImportPanel({
   // The file's preview (headers etc.), kept so "Undo & re-map" can reopen the
   // mapping form after a saved layout was auto-applied.
   const previewRef = useRef<ImportPreview | null>(null);
+  // The card this upload was previewed for. Imports always go there, so changing
+  // the picker (or adding a card) can never retarget a pending file.
+  const uploadAccountRef = useRef<number | null>(null);
+
+  // Issuers for the card picker's labels and the "+ New card" form.
+  const [banks, setBanks] = useState<Bank[]>([]);
+  const [addingCard, setAddingCard] = useState(false);
 
   useEffect(() => {
     if (pinned) return; // pinned to a specific account — nothing to fetch
@@ -80,10 +88,24 @@ export function ImportPanel({
         if (a[0]) setAccountId(a[0].id);
       })
       .catch((e: Error) => setError(e.message));
+    api
+      .listBanks()
+      .then(setBanks)
+      .catch(() => setBanks([]));
   }, [pinned]);
+
+  const issuerName = (key: string | null) => banks.find((b) => b.key === key)?.display ?? key ?? "";
+
+  // A card created right here (no detour to Accounts) is selected straight away.
+  function cardAdded(card: Account) {
+    setAccounts((cur) => [...(cur ?? []), card]);
+    setAccountId(card.id);
+    setAddingCard(false);
+  }
 
   function reset() {
     fileRef.current = null;
+    uploadAccountRef.current = null;
     importedFileIdsRef.current = new Set();
     setPhase({ kind: "idle" });
     setError(null);
@@ -142,6 +164,8 @@ export function ImportPanel({
     const content = isXlsx ? "" : await file.text();
     const contentB64 = isXlsx ? await fileToBase64(file) : null;
     fileRef.current = { filename: file.name, content, contentB64 };
+    uploadAccountRef.current = accountId;
+    setAddingCard(false);
     setPhase({ kind: "previewing" });
     try {
       const preview = await api.previewImport(accountId, file.name, content, contentB64);
@@ -159,11 +183,12 @@ export function ImportPanel({
   }
 
   async function doImport(mapping: ColumnMapping, saveMapping: boolean, forceKeys: string[] = []) {
-    if (accountId == null || !fileRef.current) return;
+    const target = uploadAccountRef.current;
+    if (target == null || !fileRef.current) return;
     importMappingRef.current = mapping;
     setPhase({ kind: "importing" });
     try {
-      const result = await api.runImport(accountId, {
+      const result = await api.runImport(target, {
         filename: fileRef.current.filename,
         content: fileRef.current.content,
         content_b64: fileRef.current.contentB64,
@@ -185,9 +210,10 @@ export function ImportPanel({
   }
 
   async function forceImport(mapping: ColumnMapping, key: string, prior: ImportResult) {
-    if (accountId == null || !fileRef.current) return;
+    const target = uploadAccountRef.current;
+    if (target == null || !fileRef.current) return;
     try {
-      const res = await api.runImport(accountId, {
+      const res = await api.runImport(target, {
         filename: fileRef.current.filename,
         content: fileRef.current.content,
         content_b64: fileRef.current.contentB64,
@@ -243,9 +269,7 @@ export function ImportPanel({
       </p>
 
       {accounts.length === 0 ? (
-        <p className="muted">
-          No active cards yet. Add one under <strong>Accounts</strong> first.
-        </p>
+        <NewCardForm banks={banks} first onCreated={cardAdded} />
       ) : (
         <>
           {pinned ? (
@@ -257,28 +281,43 @@ export function ImportPanel({
               </strong>
             </div>
           ) : (
-            <label className="import-account">
-              <span>Card</span>
-              <select
-                value={accountId ?? ""}
-                onChange={(e) => setAccountId(Number(e.target.value))}
-                disabled={phase.kind === "previewing" || phase.kind === "importing"}
-              >
-                {accounts.map((a) => (
-                  <option key={a.id} value={a.id}>
-                    {a.display_name} ({a.bank}
-                    {a.last4 ? ` ••${a.last4}` : ""})
-                  </option>
-                ))}
-              </select>
-            </label>
+            <>
+              <div className="import-card-row">
+                <label className="import-account">
+                  <span>Card</span>
+                  <select
+                    value={(phase.kind === "idle" ? accountId : uploadAccountRef.current ?? accountId) ?? ""}
+                    onChange={(e) => setAccountId(Number(e.target.value))}
+                    // An upload belongs to the card it was read for, through the
+                    // result screen and any Undo & re-map: switch cards once it's
+                    // done (Done / Cancel).
+                    disabled={phase.kind !== "idle"}
+                    title={phase.kind !== "idle" ? "Finish or cancel this import to switch cards" : undefined}
+                  >
+                    {accounts.map((a) => (
+                      <option key={a.id} value={a.id}>
+                        {`${a.display_name} (${issuerName(a.bank)}${a.last4 ? ` ••${a.last4}` : ""})`}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                {!addingCard && phase.kind === "idle" && (
+                  <button className="ghost" onClick={() => setAddingCard(true)}>
+                    + New card
+                  </button>
+                )}
+              </div>
+              {addingCard && phase.kind === "idle" && (
+                <NewCardForm banks={banks} onCreated={cardAdded} onCancel={() => setAddingCard(false)} />
+              )}
+            </>
           )}
 
           {error && <div className="panel-error">{error}</div>}
 
-          {(phase.kind === "idle" ||
-            phase.kind === "previewing" ||
-            phase.kind === "importing") && (
+          {/* Adding a card and uploading a statement never overlap. */}
+          {!addingCard &&
+            (phase.kind === "idle" || phase.kind === "previewing" || phase.kind === "importing") && (
             <FileDropzone
               accept=".csv,text/csv,.xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
               onFile={handleFile}
@@ -292,12 +331,12 @@ export function ImportPanel({
             />
           )}
 
-          {phase.kind === "mapping" && accountId != null && fileRef.current && (
+          {phase.kind === "mapping" && uploadAccountRef.current != null && fileRef.current && (
             <MappingForm
               key={phase.initial ? "remap" : "new"}
               preview={phase.preview}
               initial={phase.initial}
-              accountId={accountId}
+              accountId={uploadAccountRef.current}
               content={fileRef.current.content}
               contentB64={fileRef.current.contentB64}
               onCancel={reset}
@@ -330,6 +369,105 @@ export function ImportPanel({
         </>
       )}
     </div>
+  );
+}
+
+// ─── "+ New card" (2026-11-18) ──────────────────────────────────────────────────
+//
+// Add a card without leaving the Import tab: a name, its issuer (which picks the
+// issuer's download layout — app/ingest/templates.py) and, optionally, the last 4
+// (lets the import warn when a file's card numbers don't match). Everything else
+// about a card stays on the Accounts tab.
+
+function NewCardForm({
+  banks,
+  first = false,
+  onCreated,
+  onCancel,
+}: {
+  banks: Bank[];
+  /** No cards exist yet — this is the first one. */
+  first?: boolean;
+  onCreated: (card: Account) => void;
+  onCancel?: () => void;
+}) {
+  const [name, setName] = useState("");
+  const [bank, setBank] = useState("");
+  const [last4, setLast4] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  // Issuers first, A–Z; "Generic / Other" last.
+  const issuers = [...banks].sort((a, b) =>
+    a.key === "generic" ? 1 : b.key === "generic" ? -1 : a.display.localeCompare(b.display),
+  );
+  const last4Ok = last4 === "" || /^\d{4}$/.test(last4);
+
+  async function save(e: React.FormEvent) {
+    e.preventDefault();
+    if (!name.trim() || !bank || !last4Ok) return;
+    setBusy(true);
+    setError(null);
+    try {
+      onCreated(await api.createAccount({ display_name: name.trim(), bank, last4: last4 || null }));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+      setBusy(false);
+    }
+  }
+
+  return (
+    <form className="new-card" onSubmit={save}>
+      <div className="new-card-title">{first ? "Add your first card" : "New card"}</div>
+      {error && <div className="panel-error">{error}</div>}
+      <div className="new-card-fields">
+        <label>
+          <span>Card name</span>
+          <input
+            autoFocus
+            placeholder="e.g. Chase Sapphire — Mom"
+            value={name}
+            onChange={(e) => setName(e.target.value)}
+          />
+        </label>
+        <label>
+          <span>Issuer</span>
+          <select value={bank} onChange={(e) => setBank(e.target.value)}>
+            <option value="">Choose the issuer…</option>
+            {issuers.map((b) => (
+              <option key={b.key} value={b.key}>
+                {b.display}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label>
+          <span>Last 4 (optional)</span>
+          <input
+            className="last4"
+            inputMode="numeric"
+            maxLength={4}
+            placeholder="1234"
+            value={last4}
+            onChange={(e) => setLast4(e.target.value.replace(/\D/g, ""))}
+          />
+        </label>
+      </div>
+      {!last4Ok && <div className="panel-error">Last 4 must be exactly 4 digits (or left blank).</div>}
+      <p className="muted new-card-help">
+        The issuer picks how its downloads are read (columns and which way the amounts go). Not listed?
+        Choose <strong>Generic / Other</strong> and map the columns once.
+      </p>
+      <div className="mapping-actions">
+        {onCancel && (
+          <button type="button" className="ghost" onClick={onCancel} disabled={busy}>
+            Cancel
+          </button>
+        )}
+        <button type="submit" disabled={busy || !name.trim() || !bank || !last4Ok}>
+          {busy ? "Adding…" : "Add card"}
+        </button>
+      </div>
+    </form>
   );
 }
 
@@ -402,6 +540,19 @@ export function MappingForm({
     () => (valid ? api.previewImportRows(accountId, content, contentB64, buildMapping()) : null),
     [txDate, postedDate, amountStyle, amount, debit, credit, description.join("|"), reference, notes],
   );
+
+  // "Use the <issuer> layout": fill every field from the recognised layout.
+  function applyMapping(m: ColumnMapping) {
+    setTxDate(m.transaction_date ?? "");
+    setPostedDate(m.posted_date ?? "");
+    setAmountStyle(m.amount_style ?? "signed");
+    setAmount(m.amount ?? "");
+    setDebit(m.debit ?? "");
+    setCredit(m.credit ?? "");
+    setDescription(m.description ?? []);
+    setReference(m.reference ?? "");
+    setNotes(m.notes ?? "");
+  }
 
   function toggleDesc(col: string) {
     setDescription((d) => (d.includes(col) ? d.filter((c) => c !== col) : [...d, col]));
@@ -489,7 +640,11 @@ export function MappingForm({
         </div>
       </div>
 
-      <LivePreview preview={livePreview} loading={loading} />
+      <LivePreview
+        preview={livePreview}
+        loading={loading}
+        onUseTemplate={() => livePreview?.template_mapping && applyMapping(livePreview.template_mapping)}
+      />
 
       {showSave && (
         <label className="save-mapping">
@@ -541,16 +696,22 @@ function ResultView({
         {result.mapping_saved && <span className="muted"> Mapping saved.</span>}
       </div>
 
-      {result.sign_warning && (
-        <div className="sign-warning">
-          ⚠️ {result.sign_warning}
-          {onRemap && (
+      {/* The sign check + the "looks mapped wrong" checks, over the whole file.
+          A remembered layout imports without the form, so this is where a
+          drifted export or the wrong card gets noticed. */}
+      {[
+        ...(result.sign_warning ? [{ code: "sign", message: result.sign_warning }] : []),
+        ...(result.warnings ?? []),
+      ].map((w, i) => (
+        <div key={w.code} className="sign-warning">
+          ⚠️ {w.message}
+          {i === 0 && onRemap && (
             <button className="ghost" onClick={onRemap}>
               Undo &amp; fix the mapping
             </button>
           )}
         </div>
-      )}
+      ))}
 
       <div className="result-links">
         {result.imported > 0 && (
@@ -568,7 +729,7 @@ function ResultView({
             Undo import
           </button>
         )}
-        {onRemap && !result.sign_warning && (
+        {onRemap && !result.sign_warning && !(result.warnings ?? []).length && (
           <button className="ghost" onClick={onRemap} title="Wrong columns or signs? Undo and fix the mapping">
             Undo &amp; re-map
           </button>

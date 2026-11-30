@@ -68,15 +68,39 @@ class IngestAdapter:
 
     @property
     def default_amount_style(self) -> str:
+        """The style for a saved mapping that has none (saved before 2026-10-05).
+        Must not change when a card's bank changes, or remembered mappings would
+        flip sign."""
         return "positive_out" if self.flip_sign else "signed"
 
-    def suggest_mapping(self, headers: list[str]) -> FieldMapping | None:
+    @property
+    def suggested_amount_style(self) -> str:
+        """The style suggested for a new, unrecognised layout on this bank."""
+        return self.default_amount_style
+
+    def suggest_mapping(
+        self, headers: list[str], *, card_templates: bool = True
+    ) -> FieldMapping | None:
         """Best-guess mapping from a header row, or None if nothing fits.
 
-        The default implementation handles the common shape: a single column
-        whose name contains "date", a single "amount" column, and a single
-        text/description column. Banks with a more specific layout override
-        this (see BofA).
+        A recognised issuer layout (app/ingest/templates.py) wins — it's matched
+        on the file's own headers, so a Chase export gets Chase's mapping even on
+        a card set to "Generic". Otherwise the adapter's own guess.
+        ``card_templates=False`` (the reimbursement bank account) skips the card
+        issuer layouts: a bank statement is never a card export."""
+        from app.ingest import templates
+
+        t = templates.detect(headers, prefer=self.bank_key) if card_templates else None
+        if t is not None:
+            return templates.resolve(t, headers)
+        return self.guess_mapping(headers)
+
+    def guess_mapping(self, headers: list[str]) -> FieldMapping | None:
+        """Heuristic mapping for an unrecognised layout.
+
+        Handles the common shape: a single column whose name contains "date", a
+        single "amount" column (or Debit + Credit), and a single text/description
+        column. Banks with a more specific layout override this (see BofA).
         """
         lower = {h.strip().lower(): h for h in headers}
 
@@ -120,7 +144,7 @@ class IngestAdapter:
         if split:
             mapping.update(amount_style="debit_credit", debit=debit_col, credit=credit_col)
         else:
-            mapping.update(amount_style=self.default_amount_style, amount=amount_col)
+            mapping.update(amount_style=self.suggested_amount_style, amount=amount_col)
         if ref_col:
             mapping["reference"] = ref_col
         if notes_col:

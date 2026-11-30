@@ -52,10 +52,13 @@ export function LivePreview({
   preview,
   loading,
   incompleteHint,
+  onUseTemplate,
 }: {
   preview: NormalizedPreview | null;
   loading: boolean;
   incompleteHint?: string;
+  /** Apply the recognised issuer layout (shown on a "looks like <issuer>" warning). */
+  onUseTemplate?: () => void;
 }) {
   if (!preview) {
     return (
@@ -72,6 +75,17 @@ export function LivePreview({
   return (
     <div className="live-preview">
       {preview.sign_warning && <div className="sign-warning">⚠️ {preview.sign_warning}</div>}
+      {/* "Does this download look mapped wrong?" — each with its fix where there's one. */}
+      {(preview.warnings ?? []).map((w) => (
+        <div key={w.code} className="sign-warning">
+          ⚠️ {w.message}
+          {w.code === "template_mismatch" && onUseTemplate && preview.template_mapping && (
+            <button className="ghost" onClick={onUseTemplate}>
+              Use the {preview.template_display} layout
+            </button>
+          )}
+        </div>
+      ))}
       <div className="live-preview-head">
         <strong>Preview</strong> — first {preview.rows.length} row
         {preview.rows.length === 1 ? "" : "s"} as they'll import
