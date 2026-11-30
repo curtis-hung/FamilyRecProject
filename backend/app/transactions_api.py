@@ -495,8 +495,19 @@ def _only_rule_axes(
             and flag == "yellow"
         )
 
+    def tie_note(explanation: Optional[str]) -> str:
+        return (
+            f"{explanation or ''} Ties with the rule '{rule.name}' (equally specific) — "
+            "check which one should apply."
+        ).strip()
+
     keep: dict = {}
-    if not won(res.categorizer_source, res.categorizer_ref_id):
+    # The rule-conflict events worth recording: only for axes this apply changes
+    # (one the new rule won, or a tie with the stored winner).
+    live_axes: set[str] = set()
+    if won(res.categorizer_source, res.categorizer_ref_id):
+        live_axes.add("category")
+    else:
         keep.update(
             category_id=t.category_id,
             category_flag=t.category_flag,
@@ -508,9 +519,13 @@ def _only_rule_axes(
         if tied(
             res.categorizer_source, res.categorizer_ref_id, res.category_flag,
             t.categorizer_source, t.categorizer_ref_id, rule.category_id is not None,
-        ):
+        ) and t.category_flag != "yellow":
             keep["category_flag"] = "yellow"
-    if not won(res.entity_source, res.entity_ref_id):
+            keep["categorizer_explanation"] = tie_note(t.categorizer_explanation)
+            live_axes.add("category")
+    if won(res.entity_source, res.entity_ref_id):
+        live_axes.add("entity")
+    else:
         keep.update(
             cost_center_id=t.cost_center_id,
             entity_flag=t.entity_flag,
@@ -522,9 +537,28 @@ def _only_rule_axes(
         if tied(
             res.entity_source, res.entity_ref_id, res.entity_flag,
             t.entity_source, t.entity_ref_id, rule.cost_center_id is not None,
-        ):
+        ) and t.entity_flag != "yellow":
             keep["entity_flag"] = "yellow"
-    return dataclasses.replace(res, **keep) if keep else res
+            keep["entity_explanation"] = tie_note(t.entity_explanation)
+            live_axes.add("entity")
+    keep["events"] = [
+        (kind, payload)
+        for kind, payload in res.events
+        if kind == "rule_conflict" and payload.get("axis") in live_axes
+    ]
+    return dataclasses.replace(res, **keep)
+
+
+def _apply_one_rule_result(s: Session, t: Transaction, res: categorizer.CategorizationResult, rule) -> bool:
+    """apply_result for "apply this one rule", which also records the rule
+    conflicts it surfaces (so the Why panel can say why a row turned yellow —
+    ingest does the same for new rows)."""
+    filtered = _only_rule_axes(t, res, rule)
+    changed = apply_result(t, filtered)
+    if changed:
+        for kind, payload in filtered.events:
+            s.add(TransactionEvent(transaction_id=t.id, kind=kind, payload_json=json.dumps(payload)))
+    return changed
 
 
 def _recategorize_one(
@@ -557,7 +591,7 @@ def _recategorize_one(
                 reference="",
             )
         )
-        return apply_result(t, res if only_rule is None else _only_rule_axes(t, res, only_rule))
+        return apply_result(t, res) if only_rule is None else _apply_one_rule_result(s, t, res, only_rule)
     cat_manual = t.categorizer_source == "manual_user"
     ent_manual = t.entity_source == "manual_user"
     if cat_manual and ent_manual:
@@ -582,7 +616,7 @@ def _recategorize_one(
         sentinels,
         geo_rules,
     )
-    return apply_result(t, res if only_rule is None else _only_rule_axes(t, res, only_rule))
+    return apply_result(t, res) if only_rule is None else _apply_one_rule_result(s, t, res, only_rule)
 
 
 def apply_result(

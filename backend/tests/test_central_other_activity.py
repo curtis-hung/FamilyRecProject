@@ -219,6 +219,19 @@ def test_apply_rule_flags_a_tie_with_the_stored_rule_yellow(session: Session):
     assert delta.category_id == _get(session, Category, "travel").id  # older rule still wins
     assert delta.category_flag == "yellow"
     assert (delta.cost_center_id, delta.entity_flag, delta.entity_source) == entity_before
+    # …and says why: the explanation names the tying rule, and the history has it.
+    from app.models import TransactionEvent
+
+    assert "Ties with the rule 'DELTA AIR'" in delta.categorizer_explanation
+    conflicts = lambda: session.query(TransactionEvent).filter_by(  # noqa: E731
+        transaction_id=delta.id, kind="rule_conflict"
+    ).count()
+    session.flush()
+    assert conflicts() == 1
+    apply_rule(new.id, session)  # applying again changes nothing
+    session.flush()
+    assert conflicts() == 1
+    assert delta.categorizer_explanation.count("Ties with") == 1
 
 
 def test_tied_scoped_rules_on_import_record_the_conflict(session: Session):
