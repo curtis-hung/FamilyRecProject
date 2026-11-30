@@ -21,7 +21,7 @@ from sqlalchemy.orm import Session
 from app import dashboards, reconcile
 from app.ingest.central import run_central_ingest
 from app.models import Account, Base, CategorizationObject, Category, CostCenter, Transaction
-from app.transactions_api import recategorize
+from app.transactions_api import apply_rule, recategorize
 
 CENTRAL_MAP = {"transaction_date": "Date", "amount": "Amount", "description": ["Description"]}
 STATEMENT = """Date,Description,Amount
@@ -124,6 +124,40 @@ def test_rerun_rules_reaches_existing_central_rows_but_not_manual_or_split(sessi
     assert second.category_id == _get(session, Category, "travel").id  # hand-set wins
     (dep,) = _by_desc(session, "ACH DEPOSIT")
     assert dep.cost_center_id == _get(session, CostCenter, "maple-court").id
+
+
+def test_apply_rule_touches_only_its_matches_and_leaves_ai_tags_alone(session: Session):
+    # "Make a rule" (grid / Why panel / Reconcile) applies just the new rule: rows
+    # it doesn't match keep their AI tags, which a global "Re-run rules" would reset.
+    from app.ingest.service import run_ingest
+
+    card = session.query(Account).filter_by(kind="credit_card").one()
+    run_ingest(
+        session, card, "card.csv",
+        "Date,Description,Amount\n06/01/2026,DELTA AIR LINES,-300.00\n06/02/2026,CORNER BISTRO,-40.00\n",
+        CENTRAL_MAP,
+    )
+    run_central_ingest(session, _central(session), "c.csv", STATEMENT, CENTRAL_MAP)
+    (bistro,) = _by_desc(session, "CORNER BISTRO")
+    bistro.category_id = _get(session, Category, "travel").id
+    bistro.categorizer_source, bistro.category_flag = "claude_api", "yellow"
+    session.flush()
+
+    # An unscoped card rule matching "DELTA" — and, by substring, nothing else.
+    _rule(session, "DELTA", scoped=False, category="travel")
+    rule = session.query(CategorizationObject).filter_by(vendor_pattern="DELTA").one()
+    res = apply_rule(rule.id, session)
+
+    (delta,) = _by_desc(session, "DELTA")
+    assert delta.categorizer_source == "one_off_rule"
+    assert (bistro.categorizer_source, bistro.category_flag) == ("claude_api", "yellow")
+    assert res.total == 1 and res.updated == 1
+
+    # An unscoped rule never reaches reimbursement-account rows, even on a match.
+    _rule(session, "CITI AUTOPAY", scoped=False, category="travel")
+    rule = session.query(CategorizationObject).filter_by(vendor_pattern="CITI AUTOPAY").one()
+    assert apply_rule(rule.id, session).total == 0
+    assert all(t.categorizer_source == "sentinel" for t in _by_desc(session, "CITI AUTOPAY"))
 
 
 # ─── Money out to review ───────────────────────────────────────────────────────

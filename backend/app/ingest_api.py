@@ -425,7 +425,9 @@ def remap_info(account_id: int, s: Session = Depends(get_session)) -> RemapInfoO
                 signature=lay.signature,
                 headers=lay.headers,
                 mapping=lay.mapping,
-                suggested_mapping=adapter.suggest_mapping(lay.headers),
+                suggested_mapping=adapter.suggest_mapping(
+                    lay.headers, card_templates=acct.kind == "credit_card"
+                ),
                 files=[_file_out(f) for f in lay.files],
                 sample_content=lay.sample_content,
             )

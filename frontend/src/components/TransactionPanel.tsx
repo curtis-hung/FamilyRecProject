@@ -12,9 +12,10 @@ import {
   type Category,
   type CostCenter,
   type FlagColor,
+  type Transaction,
   type TransactionDetail,
 } from "../api";
-import { suggestPattern } from "./CentralTagEditor";
+import { RulePatternReach, suggestPattern } from "./CentralTagEditor";
 
 const SOURCE_LABEL: Record<string, string> = {
   recurring_expectation: "Recurring bill",
@@ -97,6 +98,11 @@ export function TransactionPanel({
   const [confirming, setConfirming] = useState(false);
   const [asking, setAsking] = useState(false);
   const [ruleMsg, setRuleMsg] = useState<string | null>(null);
+  // Reimbursement-account rows review the rule first (editable pattern + what it
+  // would catch), as on the Reconcile tab: a short bank prefix like "ach deposit"
+  // could otherwise re-tag deposits that belong to other buildings.
+  const [reviewPattern, setReviewPattern] = useState<string | null>(null);
+  const [accountRows, setAccountRows] = useState<Transaction[] | null>(null);
   const closeRef = useRef<HTMLButtonElement>(null);
 
   const load = useCallback(async () => {
@@ -108,6 +114,8 @@ export function TransactionPanel({
 
   useEffect(() => {
     setD(null);
+    setReviewPattern(null);
+    setAccountRows(null);
     load().catch((e: Error) => setError(e.message));
   }, [load]);
 
@@ -175,21 +183,46 @@ export function TransactionPanel({
     }
   }
 
-  async function saveAsRule() {
+  function ruleTargets(row: TransactionDetail): { catId: number | null; ccId: number | null } {
+    const cat = categories.find((c) => c.id === row.category_id);
+    const cc = costCenters.find((c) => c.id === row.cost_center_id);
+    return {
+      catId: cat && !cat.is_sentinel ? row.category_id : null,
+      ccId: cc && !cc.is_sentinel ? row.cost_center_id : null,
+    };
+  }
+
+  // "Save as a rule": card rows save at once; reimbursement-account rows open the
+  // review step first.
+  function startRule() {
     if (!d) return;
-    const cat = categories.find((c) => c.id === d.category_id);
-    const cc = costCenters.find((c) => c.id === d.cost_center_id);
-    const catId = cat && !cat.is_sentinel ? d.category_id : null;
-    const ccId = cc && !cc.is_sentinel ? d.cost_center_id : null;
+    const { catId, ccId } = ruleTargets(d);
     if (!catId && !ccId) {
       setError("Set a real category or cost center on this row first, then save the rule.");
       return;
     }
-    const pattern = rulePatternFor(d);
     setError(null);
     setRuleMsg(null);
+    if (!d.reimbursement_account) {
+      saveAsRule(rulePatternFor(d));
+      return;
+    }
+    setReviewPattern(rulePatternFor(d));
+    if (accountRows === null) {
+      api
+        .listTransactions({ flag: "all", account_id: d.account_id, limit: 5000 })
+        .then((r) => setAccountRows(r.rows))
+        .catch((e: Error) => setError(e.message));
+    }
+  }
+
+  async function saveAsRule(rawPattern: string) {
+    if (!d) return;
+    const { catId, ccId } = ruleTargets(d);
+    const pattern = rawPattern.trim().toLowerCase();
+    if (!pattern) return;
     try {
-      await api.createRule({
+      const rule = await api.createRule({
         kind: "one_off_rule",
         name: `Rule: ${pattern}`.slice(0, 120),
         vendor_mode: "substring",
@@ -198,8 +231,14 @@ export function TransactionPanel({
         cost_center_id: ccId,
         account_ids: [d.account_id],
       });
-      await api.recategorize();
-      setRuleMsg(`Saved a rule — any “${pattern}” charge tags this way. Edit it in the Rules tab.`);
+      // Only the rows this rule matches change (not a global re-run).
+      const res = await api.applyRule(rule.id);
+      setReviewPattern(null);
+      setRuleMsg(
+        `Saved a rule — any “${pattern}” row tags this way` +
+          (res.updated > 0 ? ` (${res.updated} other row${res.updated === 1 ? "" : "s"} updated)` : "") +
+          ". Edit it in the Rules tab.",
+      );
       onSaved();
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
@@ -349,14 +388,37 @@ export function TransactionPanel({
 
           <div className="why-makerule">
             <h4>Make a rule</h4>
-            <button className="ghost" onClick={saveAsRule}>
-              Save as a rule
-            </button>
-            <p className="muted why-hint">
-              Turns this row's category/cost-center into a one-off rule (vendor contains “
-              {rulePatternFor(d)}”{d.reimbursement_account ? ", on the reimbursement account only" : ""}) and
-              applies it now. Edit or broaden it in the Rules tab.
-            </p>
+            {reviewPattern === null ? (
+              <>
+                <button className="ghost" onClick={startRule}>
+                  Save as a rule
+                </button>
+                <p className="muted why-hint">
+                  {d.reimbursement_account
+                    ? "Turns this row's category/cost-center into a rule on the reimbursement account only. You'll check the pattern and what it matches before saving."
+                    : `Turns this row's category/cost-center into a one-off rule (vendor contains “${rulePatternFor(d)}”) and applies it to matching rows now. Edit or broaden it in the Rules tab.`}
+                </p>
+              </>
+            ) : (
+              <div className="why-rule-review">
+                <p className="muted why-hint">Tag every reimbursement-account row containing:</p>
+                <RulePatternReach
+                  accountRows={accountRows}
+                  pattern={reviewPattern}
+                  onPattern={setReviewPattern}
+                  excludeId={d.id}
+                  targetCostCenterId={ruleTargets(d).ccId}
+                />
+                <div className="mapping-actions">
+                  <button className="ghost" onClick={() => setReviewPattern(null)}>
+                    Cancel
+                  </button>
+                  <button onClick={() => saveAsRule(reviewPattern)} disabled={!reviewPattern.trim()}>
+                    Save rule
+                  </button>
+                </div>
+              </div>
+            )}
             {ruleMsg && (
               <div className="rules-notice" onClick={() => setRuleMsg(null)}>
                 {ruleMsg}

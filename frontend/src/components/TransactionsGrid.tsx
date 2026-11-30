@@ -502,8 +502,9 @@ export function TransactionsGrid({ active = true }: { active?: boolean }) {
           account_ids: accountIds.size === 1 ? [[...accountIds][0]] : [],
         });
         // Apply it to matching rows you didn't select too (as the Why panel and the
-        // Reconcile tab's "Make a rule" do), not just future imports.
-        const res = await api.recategorize();
+        // Reconcile tab's "Make a rule" do), not just future imports. Only rows this
+        // rule matches change; other rows' tags (AI included) are left alone.
+        const res = await api.applyRule(rule.id);
         setNotice(
           `Saved rule "${rule.name}" — ${res.updated} more matching row${res.updated === 1 ? "" : "s"} ` +
             "updated, and future matches tag automatically.",

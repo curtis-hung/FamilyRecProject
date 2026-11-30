@@ -1109,6 +1109,14 @@ export const api = {
   ) => sendJson<{ updated: number }>("POST", "/api/transactions/bulk", { ids, ...patch }),
   recategorize: () =>
     sendJson<{ updated: number; total: number }>("POST", "/api/transactions/recategorize", {}),
+  // Apply one just-saved rule to the rows it matches (only the axes a rule
+  // decides) — unlike recategorize, other rows' AI / learned tags are untouched.
+  applyRule: (ruleId: number) =>
+    sendJson<{ updated: number; total: number }>(
+      "POST",
+      `/api/transactions/apply-rule/${ruleId}`,
+      {},
+    ),
 
   listRules: (kind?: RuleKind) =>
     getJson<Rule[]>(`/api/rules${kind ? `?kind=${kind}` : ""}`),

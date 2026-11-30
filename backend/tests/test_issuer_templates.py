@@ -143,6 +143,43 @@ def test_barclays_layout_is_only_assumed_for_a_barclays_card():
     assert templates.detect(headers, prefer="barclays").key == "barclays"
 
 
+def test_account_number_alone_is_not_amex():
+    # A plain signed bank statement with an "Account #" column must not be read as
+    # Amex's positive-out layout (deposits would become withdrawals).
+    headers = ["Date", "Description", "Account #", "Amount"]
+    assert templates.detect(headers) is None
+    m = get_adapter("generic").suggest_mapping(headers)
+    assert m["amount_style"] == "signed"
+
+
+def test_reimbursement_account_never_gets_a_card_layout(session: Session):
+    from app.ingest.service import build_preview
+
+    central = Account(kind="central", display_name="Family Reimbursement", bank="generic")
+    session.add(central)
+    session.flush()
+    # Even a file that looks exactly like an Amex export: it's a bank statement.
+    p = build_preview(session, central, SAMPLES["amex"])
+    assert p.suggested_mapping["amount_style"] == "signed"
+
+
+def test_switching_a_card_to_an_issuer_keeps_old_mappings_signs(session: Session):
+    # A mapping saved before amount styles existed has no amount_style. Changing
+    # the card from Generic to Amex must not flip it: a re-upload would otherwise
+    # add reversed duplicates instead of skipping the rows already imported.
+    legacy = {"transaction_date": "Date", "description": ["Description"], "amount": "Amount"}
+    csv = "Date,Description,Amount\n10/01/2026,STARBUCKS STORE 1234,-5.25\n"
+    card = _card(session, "generic")
+    run_ingest(session, card, "a.csv", csv, legacy)
+    card.bank = "amex"
+    session.flush()
+    res = run_ingest(session, card, "a-again.csv", csv, legacy)
+    assert res.imported == 0
+    assert [t.amount_cents for t in session.query(Transaction)] == [-525]
+    # New, unrecognised layouts on an Amex card still get Amex's style suggested.
+    assert get_adapter("amex").suggest_mapping(["Date", "Payee", "Amount"])["amount_style"] == "positive_out"
+
+
 def test_a_description_containing_date_is_not_mistaken_for_a_header():
     csv = "Posted,Desc,Amt\n10/01/2026,ACCOUNT UPDATE FEE,-5.00\n10/02/2026,STARBUCKS,-5.25\n"
     headers, rows = parse_csv(csv)

@@ -88,7 +88,10 @@ TEMPLATES: tuple[IssuerTemplate, ...] = (
         key="amex",
         display="American Express",
         required=("date", "description", "amount"),
-        any_of=("card member", "appears on your statement as", "extended details", "account #"),
+        # Amex-specific columns only: "Account #" is common on bank statements
+        # too, and on its own it would read a signed bank file as Amex's
+        # positive-out layout (deposits as withdrawals).
+        any_of=("card member", "appears on your statement as", "extended details"),
         mapping={
             "transaction_date": "date",
             "posted_date": "date",

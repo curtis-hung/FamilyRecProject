@@ -471,9 +471,37 @@ def _validate_targets(
             raise HTTPException(status_code=400, detail=f"Cost center not found: {cost_center_id}")
 
 
+def _rule_axes_only(t: Transaction, res: categorizer.CategorizationResult) -> categorizer.CategorizationResult:
+    """``res`` with every axis a rule did NOT decide put back to the row's current
+    tags — so applying one new rule never disturbs AI / learned / default tags
+    on the other axis or on rows the rule doesn't win."""
+    import dataclasses
+
+    keep: dict = {}
+    if res.categorizer_source not in categorizer.RULE_SOURCES:
+        keep.update(
+            category_id=t.category_id,
+            category_flag=t.category_flag,
+            categorizer_source=t.categorizer_source,
+            categorizer_ref_id=t.categorizer_ref_id,
+            categorizer_confidence=t.categorizer_confidence,
+            categorizer_explanation=t.categorizer_explanation,
+        )
+    if res.entity_source not in categorizer.RULE_SOURCES:
+        keep.update(
+            cost_center_id=t.cost_center_id,
+            entity_flag=t.entity_flag,
+            entity_source=t.entity_source,
+            entity_ref_id=t.entity_ref_id,
+            entity_confidence=t.entity_confidence,
+            entity_explanation=t.entity_explanation,
+        )
+    return dataclasses.replace(res, **keep) if keep else res
+
+
 def _recategorize_one(
     s: Session, t: Transaction, rules, learned_map, account_defaults, sentinels, geo_rules,
-    central=None,
+    central=None, *, rule_axes_only: bool = False,
 ) -> bool:
     """Re-run the cascade on one transaction, per axis, preserving manual edits.
     Returns True if anything changed. Shared by recategorize + propagation.
@@ -490,20 +518,18 @@ def _recategorize_one(
     if t.source == CENTRAL_ACCOUNT_SOURCE:
         if central is None or t.deposit_split_id is not None:
             return False
-        return apply_result(
-            t,
-            central(
-                NormalizedRow(
-                    posted_date=t.posted_date,
-                    transaction_date=t.transaction_date,
-                    amount_cents=t.amount_cents,
-                    description_raw=t.description_raw,
-                    description_normalized=t.description_normalized,
-                    merchant=t.merchant,
-                    reference="",
-                )
-            ),
+        res = central(
+            NormalizedRow(
+                posted_date=t.posted_date,
+                transaction_date=t.transaction_date,
+                amount_cents=t.amount_cents,
+                description_raw=t.description_raw,
+                description_normalized=t.description_normalized,
+                merchant=t.merchant,
+                reference="",
+            )
         )
+        return apply_result(t, _rule_axes_only(t, res) if rule_axes_only else res)
     cat_manual = t.categorizer_source == "manual_user"
     ent_manual = t.entity_source == "manual_user"
     if cat_manual and ent_manual:
@@ -528,7 +554,7 @@ def _recategorize_one(
         sentinels,
         geo_rules,
     )
-    return apply_result(t, res)
+    return apply_result(t, _rule_axes_only(t, res) if rule_axes_only else res)
 
 
 def apply_result(
@@ -874,3 +900,57 @@ def recategorize(s: Session = Depends(get_session)) -> RecategorizeResult:
     )
     s.flush()
     return RecategorizeResult(updated=updated, total=len(txns))
+
+
+@router.post("/apply-rule/{rule_id}", response_model=RecategorizeResult)
+def apply_rule(rule_id: int, s: Session = Depends(get_session)) -> RecategorizeResult:
+    """Apply ONE rule to the rows it matches — the "Make a rule" / "Save as a
+    rule" follow-up in the grid, the Why panel and the Reconcile tab. Unlike the
+    global "Re-run rules", it touches only rows this rule matches, and on those
+    only the axes a rule decides (manual edits still win), so AI-assigned and
+    learned tags elsewhere are left alone. ``total`` is how many rows matched."""
+    from app.models import CategorizationObject
+
+    rule = s.get(CategorizationObject, rule_id)
+    if rule is None:
+        raise HTTPException(status_code=404, detail="Rule not found")
+    central_acct = s.query(Account).filter_by(kind="central").first()
+    central_id = central_acct.id if central_acct else None
+    candidates = [
+        t
+        for t in s.query(Transaction).all()
+        if categorizer.matches(
+            rule,
+            categorizer.TxnFacts(
+                merchant=t.merchant,
+                description_raw=t.description_raw,
+                description_normalized=t.description_normalized,
+                amount_cents=t.amount_cents,
+                account_id=t.account_id,
+            ),
+        )
+        # On the reimbursement account only rules that name it apply (decision
+        # 2026-10-07); an unscoped rule's match there is ignored.
+        and (
+            t.source != CENTRAL_ACCOUNT_SOURCE
+            or central_id in categorizer.rule_account_ids(rule)
+        )
+    ]
+    if not candidates:
+        return RecategorizeResult(updated=0, total=0)
+    rules = categorizer.load_rules(s)
+    learned_map = categorizer.load_learned_map(s)
+    account_defaults = categorizer.load_account_defaults(s)
+    geo_rules = categorizer.load_geography_rules(s)
+    sentinels = categorizer.load_sentinels(s)
+    central = _central_classifier(s) if any(t.source == CENTRAL_ACCOUNT_SOURCE for t in candidates) else None
+    updated = sum(
+        1
+        for t in candidates
+        if _recategorize_one(
+            s, t, rules, learned_map, account_defaults, sentinels, geo_rules, central,
+            rule_axes_only=True,
+        )
+    )
+    s.flush()
+    return RecategorizeResult(updated=updated, total=len(candidates))

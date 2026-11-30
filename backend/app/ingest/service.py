@@ -383,7 +383,9 @@ def build_preview(s: Session, account: Account, content: str) -> PreviewResult:
         signature=sig,
         bank_display=adapter.bank_display,
         saved_mapping=saved_mapping,
-        suggested_mapping=adapter.suggest_mapping(headers),
+        suggested_mapping=adapter.suggest_mapping(
+            headers, card_templates=account.kind == "credit_card"
+        ),
         sample_rows=rows[:5],
         row_count=len(rows),
     )

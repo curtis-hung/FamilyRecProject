@@ -71,6 +71,9 @@ export function ImportPanel({
   // The file's preview (headers etc.), kept so "Undo & re-map" can reopen the
   // mapping form after a saved layout was auto-applied.
   const previewRef = useRef<ImportPreview | null>(null);
+  // The card this upload was previewed for. Imports always go there, so changing
+  // the picker (or adding a card) can never retarget a pending file.
+  const uploadAccountRef = useRef<number | null>(null);
 
   // Issuers for the card picker's labels and the "+ New card" form.
   const [banks, setBanks] = useState<Bank[]>([]);
@@ -102,6 +105,7 @@ export function ImportPanel({
 
   function reset() {
     fileRef.current = null;
+    uploadAccountRef.current = null;
     importedFileIdsRef.current = new Set();
     setPhase({ kind: "idle" });
     setError(null);
@@ -160,6 +164,8 @@ export function ImportPanel({
     const content = isXlsx ? "" : await file.text();
     const contentB64 = isXlsx ? await fileToBase64(file) : null;
     fileRef.current = { filename: file.name, content, contentB64 };
+    uploadAccountRef.current = accountId;
+    setAddingCard(false);
     setPhase({ kind: "previewing" });
     try {
       const preview = await api.previewImport(accountId, file.name, content, contentB64);
@@ -177,11 +183,12 @@ export function ImportPanel({
   }
 
   async function doImport(mapping: ColumnMapping, saveMapping: boolean, forceKeys: string[] = []) {
-    if (accountId == null || !fileRef.current) return;
+    const target = uploadAccountRef.current;
+    if (target == null || !fileRef.current) return;
     importMappingRef.current = mapping;
     setPhase({ kind: "importing" });
     try {
-      const result = await api.runImport(accountId, {
+      const result = await api.runImport(target, {
         filename: fileRef.current.filename,
         content: fileRef.current.content,
         content_b64: fileRef.current.contentB64,
@@ -203,9 +210,10 @@ export function ImportPanel({
   }
 
   async function forceImport(mapping: ColumnMapping, key: string, prior: ImportResult) {
-    if (accountId == null || !fileRef.current) return;
+    const target = uploadAccountRef.current;
+    if (target == null || !fileRef.current) return;
     try {
-      const res = await api.runImport(accountId, {
+      const res = await api.runImport(target, {
         filename: fileRef.current.filename,
         content: fileRef.current.content,
         content_b64: fileRef.current.contentB64,
@@ -279,7 +287,12 @@ export function ImportPanel({
                   <span>Card</span>
                   <select
                     value={accountId ?? ""}
-                    onChange={(e) => setAccountId(Number(e.target.value))}
+                    onChange={(e) => {
+                      // A pending upload belongs to the card it was read for:
+                      // switching cards discards it (drop the file again).
+                      if (phase.kind === "mapping") reset();
+                      setAccountId(Number(e.target.value));
+                    }}
                     disabled={phase.kind === "previewing" || phase.kind === "importing"}
                   >
                     {accounts.map((a) => (
@@ -295,7 +308,7 @@ export function ImportPanel({
                   </button>
                 )}
               </div>
-              {addingCard && (
+              {addingCard && phase.kind === "idle" && (
                 <NewCardForm banks={banks} onCreated={cardAdded} onCancel={() => setAddingCard(false)} />
               )}
             </>
@@ -303,9 +316,9 @@ export function ImportPanel({
 
           {error && <div className="panel-error">{error}</div>}
 
-          {(phase.kind === "idle" ||
-            phase.kind === "previewing" ||
-            phase.kind === "importing") && (
+          {/* Adding a card and uploading a statement never overlap. */}
+          {!addingCard &&
+            (phase.kind === "idle" || phase.kind === "previewing" || phase.kind === "importing") && (
             <FileDropzone
               accept=".csv,text/csv,.xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
               onFile={handleFile}
