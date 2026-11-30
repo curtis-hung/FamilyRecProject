@@ -232,6 +232,15 @@ def test_apply_rule_flags_a_tie_with_the_stored_rule_yellow(session: Session):
     session.flush()
     assert conflicts() == 1
     assert delta.categorizer_explanation.count("Ties with") == 1
+    # A later global "Re-run rules" keeps naming the rival (the categorizer itself
+    # does), and the history entry carries both rules.
+    recategorize(session)
+    assert "Ties with the rule 'DELTA AIR'" in delta.categorizer_explanation
+    import json as _json
+
+    ev = session.query(TransactionEvent).filter_by(transaction_id=delta.id, kind="rule_conflict").first()
+    payload = _json.loads(ev.payload_json)
+    assert (payload["name"], payload["tied_name"]) == ("DELTA", "DELTA AIR")
 
 
 def test_tied_scoped_rules_on_import_record_the_conflict(session: Session):

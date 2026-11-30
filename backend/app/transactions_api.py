@@ -495,12 +495,8 @@ def _only_rule_axes(
             and flag == "yellow"
         )
 
-    def tie_note(explanation: Optional[str]) -> str:
-        return (
-            f"{explanation or ''} Ties with the rule '{rule.name}' (equally specific) — "
-            "check which one should apply."
-        ).strip()
-
+    # On a tie the categorizer's own explanation names both rules (winner +
+    # "Ties with …"), the same text a later "Re-run rules" writes, so it's used as is.
     keep: dict = {}
     # The rule-conflict events worth recording: only for axes this apply changes
     # (one the new rule won, or a tie with the stored winner).
@@ -521,7 +517,7 @@ def _only_rule_axes(
             t.categorizer_source, t.categorizer_ref_id, rule.category_id is not None,
         ) and t.category_flag != "yellow":
             keep["category_flag"] = "yellow"
-            keep["categorizer_explanation"] = tie_note(t.categorizer_explanation)
+            keep["categorizer_explanation"] = res.categorizer_explanation
             live_axes.add("category")
     if won(res.entity_source, res.entity_ref_id):
         live_axes.add("entity")
@@ -539,7 +535,7 @@ def _only_rule_axes(
             t.entity_source, t.entity_ref_id, rule.cost_center_id is not None,
         ) and t.entity_flag != "yellow":
             keep["entity_flag"] = "yellow"
-            keep["entity_explanation"] = tie_note(t.entity_explanation)
+            keep["entity_explanation"] = res.entity_explanation
             live_axes.add("entity")
     keep["events"] = [
         (kind, payload)

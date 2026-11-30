@@ -438,6 +438,10 @@ export function TransactionPanel({
                   <li key={i}>
                     <span className="muted">{new Date(e.created_at).toLocaleString()}</span> —{" "}
                     {e.kind.replace(/_/g, " ")}
+                    {/* A tie between two equally specific rules: name both. */}
+                    {e.kind === "rule_conflict" && e.payload?.tied_name
+                      ? ` (${e.payload.axis}): '${String(e.payload.name)}' ties with '${String(e.payload.tied_name)}'`
+                      : ""}
                   </li>
                 ))}
               </ul>
