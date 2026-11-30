@@ -890,7 +890,8 @@ function ReconciliationRuns() {
   const [error, setError] = useState<string | null>(null);
   // Non-null → the pre-run check stopped the run (missing statements, or a window
   // that skips or overlaps saved runs); show what's wrong + "Run anyway".
-  const [gate, setGate] = useState<ReconCoverageCheck | null>(null);
+  // `win` is the window that was checked, so "Run anyway" runs exactly that window.
+  const [gate, setGate] = useState<(ReconCoverageCheck & { win: [string, string] }) | null>(null);
   const [confirmDelete, setConfirmDelete] = useState<ReconRunSummary | null>(null);
 
   async function loadRuns(selectFirst = false) {
@@ -923,7 +924,7 @@ function ReconciliationRuns() {
       if (!ignoreCoverage) {
         const check = await api.reconCoverageCheck({ window_start: win[0], window_end: win[1] });
         if (check.gaps.length + check.skipped_periods.length + check.overlapping_runs.length > 0) {
-          setGate(check);
+          setGate({ ...check, win });
           return;
         }
       }
@@ -1012,7 +1013,10 @@ function ReconciliationRuns() {
                     type="date"
                     className="field"
                     value={custom[0]}
-                    onChange={(e) => setCustom([e.target.value, custom[1]])}
+                    onChange={(e) => {
+                      setCustom([e.target.value, custom[1]]);
+                      setGate(null);
+                    }}
                   />
                 </label>
                 <label>
@@ -1021,7 +1025,10 @@ function ReconciliationRuns() {
                     type="date"
                     className="field"
                     value={custom[1]}
-                    onChange={(e) => setCustom([custom[0], e.target.value])}
+                    onChange={(e) => {
+                      setCustom([custom[0], e.target.value]);
+                      setGate(null);
+                    }}
                   />
                 </label>
               </div>
@@ -1079,7 +1086,7 @@ function ReconciliationRuns() {
                   <button className="ghost" onClick={() => setGate(null)} disabled={busy}>
                     Cancel
                   </button>
-                  <button className="btn-primary" onClick={() => run(true)} disabled={busy}>
+                  <button className="btn-primary" onClick={() => run(true, gate.win)} disabled={busy}>
                     {busy ? "Running…" : "Run anyway"}
                   </button>
                 </div>
