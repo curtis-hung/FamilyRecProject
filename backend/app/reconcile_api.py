@@ -29,6 +29,8 @@ class RunCreate(BaseModel):
     lag_buffer_days: int = Field(default=0, ge=0)
     # Skip the CSV-coverage gate (the operator confirmed "run anyway").
     ignore_coverage: bool = False
+    # Skip the skipped/overlapping-period check (the operator confirmed "run anyway").
+    ignore_period_check: bool = False
 
 
 class CoverageGapOut(BaseModel):
@@ -39,6 +41,8 @@ class CoverageGapOut(BaseModel):
 
 class CoverageCheckOut(BaseModel):
     gaps: list[CoverageGapOut]
+    skipped_periods: list[tuple[date, date]] = []  # days between this window and saved runs
+    overlapping_runs: list[tuple[date, date]] = []  # saved runs' windows that overlap it
 
 
 class WriteoffOut(BaseModel):
@@ -141,6 +145,17 @@ def _coverage_message(gaps: list[reconcile.CoverageGap]) -> str:
     )
 
 
+def _period_message(check: reconcile.PeriodCheck) -> str:
+    lines = [f"• No run covers {a.isoformat()} → {b.isoformat()}" for a, b in check.skipped]
+    lines += [
+        f"• Overlaps the run {a.isoformat()} → {b.isoformat()}" for a, b in check.overlapping
+    ]
+    return (
+        "This window doesn't line up with the saved runs, so a balance could be lost. "
+        "Run the missing period first, or run anyway:\n" + "\n".join(lines)
+    )
+
+
 class UnmatchedDepositOut(BaseModel):
     id: int
     posted_date: date
@@ -170,9 +185,13 @@ def unreviewed_outgoing(s: Session = Depends(get_session)) -> list[UnmatchedDepo
 def coverage_check(body: RunCreate, s: Session = Depends(get_session)) -> CoverageCheckOut:
     """Which active accounts lack imported statements covering the window + lag —
     the frontend calls this before running so it can show the gaps and offer
-    "Run anyway". Empty ``gaps`` = fully covered (§10 slice 2.4)."""
+    "Run anyway". Empty ``gaps`` = fully covered (§10 slice 2.4). Also reports
+    days skipped between this window and the saved runs, and runs it overlaps."""
     gaps = reconcile.coverage_gaps(s, body.window_start, body.window_end, body.lag_buffer_days)
+    period = reconcile.period_check(s, body.window_start, body.window_end)
     return CoverageCheckOut(
+        skipped_periods=period.skipped,
+        overlapping_runs=period.overlapping,
         gaps=[
             CoverageGapOut(
                 account_id=g.account_id,
@@ -195,6 +214,10 @@ def create_run(body: RunCreate, s: Session = Depends(get_session)) -> RunDetailO
         )
         if gaps:
             raise HTTPException(status_code=409, detail=_coverage_message(gaps))
+    if not body.ignore_period_check:
+        period = reconcile.period_check(s, body.window_start, body.window_end)
+        if period.skipped or period.overlapping:
+            raise HTTPException(status_code=409, detail=_period_message(period))
     try:
         run = reconcile.compute_and_persist_run(
             s, body.window_start, body.window_end, lag_buffer_days=body.lag_buffer_days

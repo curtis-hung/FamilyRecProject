@@ -12,7 +12,7 @@ import {
   type Account,
   type CostCenter,
   type DepositMapEntry,
-  type ReconCoverageGap,
+  type ReconCoverageCheck,
   type ReconDrillTxn,
   type ReconEntityResult,
   type ReconRunDetail,
@@ -888,8 +888,10 @@ function ReconciliationRuns() {
   const [detail, setDetail] = useState<ReconRunDetail | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  // Non-null → the coverage gate stopped the run; show the gaps + "Run anyway".
-  const [coverageGaps, setCoverageGaps] = useState<ReconCoverageGap[] | null>(null);
+  // Non-null → the pre-run check stopped the run (missing statements, or a window
+  // that skips or overlaps saved runs); show what's wrong + "Run anyway".
+  // `win` is the window that was checked, so "Run anyway" runs exactly that window.
+  const [gate, setGate] = useState<(ReconCoverageCheck & { win: [string, string] }) | null>(null);
   const [confirmDelete, setConfirmDelete] = useState<ReconRunSummary | null>(null);
 
   async function loadRuns(selectFirst = false) {
@@ -918,11 +920,11 @@ function ReconciliationRuns() {
     setBusy(true);
     setError(null);
     try {
-      // Gate on statement coverage first (unless the operator said run anyway).
+      // Check statement coverage and run continuity first (unless the operator said run anyway).
       if (!ignoreCoverage) {
-        const { gaps } = await api.reconCoverageCheck({ window_start: win[0], window_end: win[1] });
-        if (gaps.length > 0) {
-          setCoverageGaps(gaps);
+        const check = await api.reconCoverageCheck({ window_start: win[0], window_end: win[1] });
+        if (check.gaps.length + check.skipped_periods.length + check.overlapping_runs.length > 0) {
+          setGate({ ...check, win });
           return;
         }
       }
@@ -930,8 +932,9 @@ function ReconciliationRuns() {
         window_start: win[0],
         window_end: win[1],
         ignore_coverage: ignoreCoverage,
+        ignore_period_check: ignoreCoverage,
       });
-      setCoverageGaps(null);
+      setGate(null);
       setDetail(d); // re-running the same window updates it in place (no duplicate run)
       loadRuns();
     } catch (e) {
@@ -993,9 +996,10 @@ function ReconciliationRuns() {
                 <button
                   key={p.key}
                   className={`preset${preset === p.key ? " active" : ""}`}
+                  disabled={busy}
                   onClick={() => {
                     setPreset(p.key);
-                    setCoverageGaps(null);
+                    setGate(null);
                   }}
                 >
                   {p.label}
@@ -1010,7 +1014,11 @@ function ReconciliationRuns() {
                     type="date"
                     className="field"
                     value={custom[0]}
-                    onChange={(e) => setCustom([e.target.value, custom[1]])}
+                    disabled={busy}
+                    onChange={(e) => {
+                      setCustom([e.target.value, custom[1]]);
+                      setGate(null);
+                    }}
                   />
                 </label>
                 <label>
@@ -1019,7 +1027,11 @@ function ReconciliationRuns() {
                     type="date"
                     className="field"
                     value={custom[1]}
-                    onChange={(e) => setCustom([custom[0], e.target.value])}
+                    disabled={busy}
+                    onChange={(e) => {
+                      setCustom([custom[0], e.target.value]);
+                      setGate(null);
+                    }}
                   />
                 </label>
               </div>
@@ -1034,27 +1046,50 @@ function ReconciliationRuns() {
               {busy ? "Running…" : "Run reconciliation"}
             </button>
 
-            {coverageGaps && coverageGaps.length > 0 && (
+            {gate && (
               <div className="recon-coverage-gate">
-                <strong>Some statements don't cover this window.</strong>
-                <ul className="recon-gap-list">
-                  {coverageGaps.map((g) => (
-                    <li key={g.account_id}>
-                      <strong>{g.account_display_name}</strong>: missing{" "}
-                      {g.missing.map(([a, b], i) => (
-                        <span key={i}>
-                          {i > 0 ? "; " : ""}
-                          {a} → {b}
-                        </span>
+                {gate.gaps.length > 0 && (
+                  <>
+                    <strong>Some statements don't cover this window.</strong>
+                    <ul className="recon-gap-list">
+                      {gate.gaps.map((g) => (
+                        <li key={g.account_id}>
+                          <strong>{g.account_display_name}</strong>: missing{" "}
+                          {g.missing.map(([a, b], i) => (
+                            <span key={i}>
+                              {i > 0 ? "; " : ""}
+                              {a} → {b}
+                            </span>
+                          ))}
+                        </li>
                       ))}
-                    </li>
-                  ))}
-                </ul>
+                    </ul>
+                  </>
+                )}
+                {gate.skipped_periods.length + gate.overlapping_runs.length > 0 && (
+                  <>
+                    <strong>This window doesn't line up with your saved runs.</strong>
+                    <ul className="recon-gap-list">
+                      {gate.skipped_periods.map(([a, b]) => (
+                        <li key={`skip-${a}`}>
+                          <strong>Skipped</strong>: no run covers {a} → {b}, so that period's charges
+                          and reimbursements would never be counted.
+                        </li>
+                      ))}
+                      {gate.overlapping_runs.map(([a, b]) => (
+                        <li key={`over-${a}-${b}`}>
+                          <strong>Overlap</strong>: the saved run {a} → {b} overlaps this one, so its
+                          balance won't carry into this run.
+                        </li>
+                      ))}
+                    </ul>
+                  </>
+                )}
                 <div className="mapping-actions">
-                  <button className="ghost" onClick={() => setCoverageGaps(null)} disabled={busy}>
+                  <button className="ghost" onClick={() => setGate(null)} disabled={busy}>
                     Cancel
                   </button>
-                  <button className="btn-primary" onClick={() => run(true)} disabled={busy}>
+                  <button className="btn-primary" onClick={() => run(true, gate.win)} disabled={busy}>
                     {busy ? "Running…" : "Run anyway"}
                   </button>
                 </div>

@@ -2,7 +2,7 @@
 
 **One page, updated at the end of every session** (house rules). What was built and when: `docs/changelog.md`. Why: `docs/decisions.md` (start with its index).
 
-_Last updated: 2026-11-18._
+_Last updated: 2026-11-29._
 
 ## Phase
 
@@ -26,7 +26,7 @@ Nothing is marked approved unless the trainer said so. Record the date when they
 
 Nothing in flight — everything is merged to `main` (2026-11-03).
 
-**Recently shipped** (details in the changelog): UI overhaul (PRs #3, #5: Dashboards side by side, balances in words, Import tab 💳/🏦, searchable review queues, reconciliation runs redesign, in-app confirm dialogs everywhere) · reimbursement account's other activity: "In totals" categories, account-scoped rules, Money out to review (PR #2) · real DB transactions · Fix mapping after import (PR #1) · Windows dev environment + `dev.ps1`.
+**Recently shipped** (details in the changelog): reconciliation runs warn when a window skips days or overlaps a saved run; GitHub Actions CI · UI overhaul (PRs #3, #5: Dashboards side by side, balances in words, Import tab 💳/🏦, searchable review queues, reconciliation runs redesign, in-app confirm dialogs everywhere) · reimbursement account's other activity: "In totals" categories, account-scoped rules, Money out to review (PR #2) · real DB transactions · Fix mapping after import (PR #1) · Windows dev environment + `dev.ps1`.
 ## Verification owed (the ledger)
 
 Click-throughs the trainer still owes. **Gate (house rules): no new feature slice while more than 5 are open.** Tick off any you've already done in real use; the `e2e` column shows what the automated browser tests already cover.
@@ -51,14 +51,14 @@ Click-throughs the trainer still owes. **Gate (house rules): no new feature slic
 - **1B.2 is built on the Windows machine** (`C:\code\FamilyRecProject`, `.\dev.ps1`); the Mac can't produce the MSI. Tauri's CLI is a per-project npm dev dependency, added in 1B.2; WiX v3 is fetched by `tauri build` itself.
 - **§13.5 training-update flow** (`seed_rules_pack.json`, Verification step 14) is unbuilt. It's part of 1B, but whether v1 needs it is still open.
 - **MSI signing** (architecture §14 #9): recommend click-through for 1B; resolve at 1B.2.
-- **Lint:** `ruff` reports ~470 findings, nearly all style (`Optional[X]` → `X | None`, FastAPI `Depends` defaults). Non-blocking; a cleanup is in the backlog.
+- **Lint:** `ruff` reports ~560 findings (not run in CI yet), nearly all style (`Optional[X]` → `X | None`, FastAPI `Depends` defaults). Non-blocking; a cleanup is in the backlog.
 - **The repo lives on the iCloud-synced Desktop.** macOS has offloaded ("dataless") files inside `frontend/node_modules`, so builds and searches stall while files re-download; a first `tsc` took ~10 minutes on 2026-10-05. iCloud syncing `.git` and `node_modules` also risks repo corruption. **Recommend moving the project out of Desktop/Documents** (e.g. `~/code/`) or turning off "Optimize Mac Storage". This is the trainer's call; nothing in the app depends on the path.
 - **Imports made before 2026-10-06** have no stored file, so "Fix mapping" can't reach them; delete + re-import each once (in a regular browser).
 - **`best_effort_merchant`** returns the whole primary description column for single-column statements (the location parser works around it; decision 2026-07-21). Left as is because it feeds learned-map keys.
 
 ## Notes for next session
 
-- Run `make test` (pytest), `make typecheck`, `cd frontend && npx vite build`, and `make e2e` before calling a change done.
+- Run `make test` (pytest), `make typecheck`, `cd frontend && npx vite build`, and `make e2e` before calling a change done. CI runs the same (minus ruff) on every PR.
 - Migrations run to **`0019`**. A new migration must also be mirrored on the models (the test schema is built from them).
 - **One DB session at a time** (decision 2026-10-07): never open a second session inside a request; non-session engine use goes in `db_state.exclusive()`.
 - **One edit path:** every transaction edit goes through the manual-override endpoints (`PATCH /api/transactions/{id}`, `/bulk`, `/confirm`); they stamp green, write audit events, and teach the learned map.

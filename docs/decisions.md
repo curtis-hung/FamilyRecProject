@@ -11,11 +11,25 @@ A one-screen summary of what currently holds; each line names the entry with the
 - **Ingestion:** stdlib csv + JSON upload (2026-06-05) · dedupe key with reference/occurrence discriminator (2026-06-05) · live preview + notes column (2026-07-13) · `.xlsx` accepted, robust parsing (2026-07-13) · amount styles + reversed-sign warning (2026-10-05) · imports keep their file; an account's mapping can be fixed after import, in place (2026-10-06).
 - **Categorization:** category cascade before entity cascade; geography is a rule kind (2026-06-04) · rules may set one axis (2026-06-09) · learned map is category-only, global, confidence by repetition (2026-06-09) · card default is a soft prior (2026-06-04) · Claude API last, scrubbed payload, opt-in at ingest (2026-06-13) · sentinel colours by kind (2026-06-08) · stale-categorization queue dropped (2026-06-14).
 - **Workspace & UI:** AG Grid is the daily workspace (2026-06-04) · one manual-override backend path (2026-06-08) · shared list primitives (2026-06-05) · rule reorder is display-only (2026-06-21) · balances shown in words, all uploads on the Import tab, in-app dialogs instead of browser popups (2026-10-08).
-- **Reconciliation:** period-based per entity (2026-06-02) · one central account (2026-06-02) · idempotent runs + coverage gating (2026-07-13) · learnable deposit→building map (2026-07-14) · per-building threshold (2026-07-15) · carry-forward + write-offs (2026-07-18) · lump-sum split as child rows (2026-07-23) · editable reconciliation start date (2026-07-23) · central account's non-reimbursement activity: "left out of totals" categories, account-scoped rules first, money-out queue (2026-10-07).
+- **Reconciliation:** period-based per entity (2026-06-02) · one central account (2026-06-02) · idempotent runs + coverage gating (2026-07-13) · learnable deposit→building map (2026-07-14) · per-building threshold (2026-07-15) · carry-forward + write-offs (2026-07-18) · lump-sum split as child rows (2026-07-23) · editable reconciliation start date (2026-07-23) · runs must line up: a window that skips days or overlaps a saved run asks first (2026-11-29) · central account's non-reimbursement activity: "left out of totals" categories, account-scoped rules first, money-out queue (2026-10-07).
 - **Distribution:** Tauri + Python sidecar + Windows MSI, first-launch rekey (2026-06-04) · two-track build with `build/seed.db` (2026-06-04) · trainer (Mac) vs operator (Windows) (2026-06-04).
 - **Bank feeds (Phase 3, not started):** Teller primary, SimpleFIN fallback, Plaid rejected; cutover date per account; posted-only; provider category deferred (2026-10-05 Phase 3 audit) · never browser automation (2026-05).
 - **Database:** one shared SQLCipher connection; real transactions (explicit BEGIN) so a failed request leaves no partial writes, and sessions take turns on the connection (2026-10-07).
-- **Ways of working:** short `current-status.md` + `changelog.md` + verification ledger + backlog; browser end-to-end tests are the UI's safety net (2026-10-05 project management).
+- **Ways of working:** short `current-status.md` + `changelog.md` + verification ledger + backlog; browser end-to-end tests are the UI's safety net (2026-10-05 project management) · GitHub Actions CI runs pytest, typecheck + build, and e2e on every PR (2026-11-29).
+
+---
+
+## 2026-11-29 — Runs must line up (skipped/overlapping periods) + CI
+
+**Context:** A code review found that carry-forward links each run to the latest run *ending before it starts*. Running January and then March (a custom window) never counted February, and March opened from January's balance; an overlapping run (e.g. Jun 15 → Jul 15 next to June) didn't receive the earlier run's balance. Nothing warned. Separately, tests only ran when someone ran them by hand.
+
+**Decisions:**
+- **Same pattern as the coverage gate:** the pre-run check (`POST /api/reconciliation/coverage-check`) also lists **skipped periods** (days between the window and its neighbouring runs that no run covers) and **overlapping runs**; `POST /runs` returns 409 for either unless `ignore_period_check` is set. The Reconcile tab shows them in the same box with **Run anyway**. Re-running an identical window is still an update, not an overlap.
+- **A warning, not a hard block:** the operator may have a reason (e.g. starting fresh), and "Next unreconciled" never trips it.
+- **The gap before the first run** (between the reconciliation start date and the first run) is not checked yet; possible follow-up.
+- **CI:** `.github/workflows/ci.yml` runs backend pytest, `tsc` + `vite build`, and the Playwright e2e suite on every PR and push to `main`. `ruff` is left out until the style cleanup in the backlog (it would fail on ~560 existing findings).
+
+**Reasoning:** the reconciliation's promise is that every charge ends up matched, written off or carried forward; a skipped window broke that silently.
 
 ---
 
